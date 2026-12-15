@@ -278,6 +278,55 @@ export function changeUserPassword(
   return { ok: true };
 }
 
+/**
+ * 账号密码校验：支持「用户名 / 邮箱 / 手机号」三种标识 + 密码的组合。
+ * 先从用户名精确匹配，未命中再按邮箱/手机号绑定查找，便于用户用绑定的
+ * 邮箱或手机号直接登录，无需记住用户名。
+ */
+export function verifyCredentialsAny(identifier: string, password: string): StoredUser | null {
+  const value = String(identifier || '').trim();
+  if (!value) return null;
+  const user =
+    findByUsername(value) ||
+    (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+      ? findByContact('email', value)
+      : /^(\+?86)?1[3-9]\d{9}$/.test(value.replace(/[\s-]/g, ''))
+        ? findByContact('sms', value)
+        : null);
+  if (!user) return null;
+  const input = hashPassword(password, user.salt);
+  const a = Buffer.from(input);
+  const b = Buffer.from(user.passwordHash);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return user;
+}
+
+/**
+ * 找回密码：按已绑定的邮箱/手机号直接重置密码。
+ * 调用方（API 路由）必须先通过 1 分钟验证码校验该联系方式的所有权，
+ * 本函数只负责「确认该联系方式确实绑定到某个账号」并改密，不自行校验验证码。
+ */
+export function resetPasswordByContact(
+  channel: 'email' | 'sms',
+  target: string,
+  newPassword: string
+): { ok?: boolean; error?: string } {
+  if (newPassword.length < 6) return { error: '新密码至少 6 位' };
+  if (newPassword.length > 64) return { error: '新密码不能超过 64 位' };
+  const users = readUsers();
+  const idx = users.findIndex((u) =>
+    channel === 'email'
+      ? (u.email || '').toLowerCase() === target.trim().toLowerCase()
+      : (u.phone || '').replace(/\D/g, '') === target.replace(/\D/g, '')
+  );
+  if (idx < 0) return { error: '该邮箱/手机号未绑定任何账号' };
+  const salt = crypto.randomBytes(16).toString('hex');
+  users[idx].salt = salt;
+  users[idx].passwordHash = hashPassword(newPassword, salt);
+  writeUsers(users);
+  return { ok: true };
+}
+
 /** 修改角色：developer 可设置任意非 developer 账号；admin 只能设置普通用户为管理员/取消 */
 export function setUserRole(
   targetId: string,

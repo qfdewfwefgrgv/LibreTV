@@ -5,14 +5,14 @@ import tls from 'node:tls';
 
 /**
  * 邮箱 / 手机验证码：生成、校验、发送。
- * - 6 位数字，5 分钟有效，最多试 5 次，同一目标 60 秒冷却；
+ * - 6 位数字，1 分钟有效，最多试 5 次，同一目标 60 秒冷却；
  * - 发送通道按环境变量启用：SMTP_*（邮箱）、TENCENT_SMS_*（短信）；
  *   未配置时接口返回明确原因，前端据此提示「未开通」，不会静默失败。
  */
 
 export type OtpChannel = 'email' | 'sms';
 
-const TTL_MS = 5 * 60 * 1000;
+const TTL_MS = 60 * 1000;
 const COOLDOWN_MS = 60 * 1000;
 const MAX_ATTEMPTS = 5;
 
@@ -261,7 +261,7 @@ async function sendTencentSms(target: string, code: string): Promise<void> {
     SmsSdkAppId: process.env.TENCENT_SMS_SDK_APP_ID!.trim(),
     SignName: process.env.TENCENT_SMS_SIGN_NAME!.trim(),
     TemplateId: process.env.TENCENT_SMS_TEMPLATE_ID!.trim(),
-    TemplateParamSet: [code, '5'],
+    TemplateParamSet: [code, '1'],
   });
 
   const timestamp = Math.floor(Date.now() / 1000);
@@ -356,7 +356,7 @@ export async function sendOtp(channel: OtpChannel, target: string, code: string)
       cfg,
       target,
       'LibreTV 登录验证码',
-      `你的 LibreTV 登录验证码是 ${code}，5 分钟内有效。\r\n如非本人操作请忽略本邮件。`
+      `你的 LibreTV 验证码是 ${code}，1 分钟内有效。\r\n如非本人操作请忽略本邮件。`
     );
     return;
   }

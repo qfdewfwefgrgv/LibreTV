@@ -53,7 +53,7 @@ export async function POST(req: Request) {
     if (issued.error || !issued.code) {
       return NextResponse.json({ success: false, error: issued.error ?? '生成验证码失败' }, { status: 429 });
     }
-    console.log(`[OTP] ${channel === 'email' ? '邮箱' : '手机'} ${target} 验证码：${issued.code}（5 分钟内有效）`);
+    console.log(`[OTP] ${channel === 'email' ? '邮箱' : '手机'} ${target} 验证码：${issued.code}（1 分钟内有效）`);
     return NextResponse.json({ success: true, cooldown: 60, devMode: true });
   }
 

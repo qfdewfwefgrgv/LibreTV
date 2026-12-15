@@ -20,7 +20,7 @@ import {
   findById,
   registerUser,
   toIdentity,
-  verifyCredentials,
+  verifyCredentialsAny,
 } from '@/lib/users';
 
 export const runtime = 'nodejs';
@@ -188,10 +188,10 @@ export async function POST(req: Request) {
     return withSession(toIdentity(user), req);
   }
 
-  // login
-  const user = verifyCredentials(username, password);
+  // login：用户名 / 邮箱 / 手机号均可作为账号标识
+  const user = verifyCredentialsAny(username, password);
   if (!user) {
-    return NextResponse.json({ success: false, error: '用户名或密码错误' }, { status: 401 });
+    return NextResponse.json({ success: false, error: '账号或密码错误' }, { status: 401 });
   }
   clearRateLimit(ip);
   return withSession(toIdentity(user), req);

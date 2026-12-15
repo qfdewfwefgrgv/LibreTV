@@ -182,6 +182,34 @@ export const api = {
       body: JSON.stringify({ mode: 'login', username, password, captchaId, captchaCode }),
     }),
 
+  /** 找回密码-第一步：发送重置验证码（1 分钟有效） */
+  sendResetCode: (
+    channel: 'email' | 'sms',
+    target: string,
+    captchaId: string,
+    captchaCode: string
+  ) =>
+    request<{ success: boolean; message?: string; cooldown?: number; devMode?: boolean }>('/api/auth/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stage: 'send', channel, target, captchaId, captchaCode }),
+    }),
+
+  /** 找回密码-第二步：校验验证码并重置密码 */
+  resetPassword: (
+    channel: 'email' | 'sms',
+    target: string,
+    code: string,
+    newPassword: string,
+    captchaId: string,
+    captchaCode: string
+  ) =>
+    request<{ success: boolean; error?: string }>('/api/auth/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stage: 'reset', channel, target, code, newPassword, captchaId, captchaCode }),
+    }),
+
   /** 当前会话身份 */
   me: () => request<{ success: boolean; verified: boolean; user: SessionUser | null }>('/api/auth'),
 

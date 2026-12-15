@@ -197,6 +197,12 @@ function LoginModal({
   const [countdown, setCountdown] = useState(0);
   /** 验证码发送后是否处于「开发模式」（未配置真实通道，验证码已打印到服务端日志） */
   const [devMode, setDevMode] = useState(false);
+  /** 忘记密码流程：显示独立的重置表单 */
+  const [forgot, setForgot] = useState(false);
+  /** 找回密码的新密码 / 确认密码 */
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [resetDone, setResetDone] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const reloadCaptcha = useCallback(async () => {
@@ -260,7 +266,7 @@ function LoginModal({
       if (r.devMode) {
         toast(`验证码已生成，请查看服务端终端日志输出`, 'info');
       } else {
-        toast(`验证码已发送至 ${target.trim()}，5 分钟内有效`, 'success');
+        toast(`验证码已发送至 ${target.trim()}，1 分钟内有效`, 'success');
       }
       setCountdown(60);
       await reloadCaptcha();
@@ -271,6 +277,77 @@ function LoginModal({
     } finally {
       setSending(false);
     }
+  };
+
+  /** 找回密码第一步：发送重置验证码（复用图形验证码与倒计时） */
+  const sendResetCode = async () => {
+    if (sending || countdown > 0) return;
+    setError('');
+    if (captchaMissing()) return;
+    if (!target.trim()) {
+      setError(channel === 'email' ? '请输入邮箱地址' : '请输入手机号');
+      return;
+    }
+    setSending(true);
+    try {
+      const r = await api.sendResetCode(channel, target.trim(), captchaId, captchaInput);
+      setDevMode(Boolean(r.devMode));
+      if (r.devMode) {
+        toast('验证码已生成，请查看服务端终端日志输出', 'info');
+      } else {
+        toast(r.message ?? '若该联系方式已绑定账号，验证码已发送', 'success');
+      }
+      setCountdown(60);
+      await reloadCaptcha();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '验证码发送失败');
+      reloadCaptcha();
+    } finally {
+      setSending(false);
+    }
+  };
+
+  /** 找回密码第二步：校验验证码并设置新密码 */
+  const submitReset = async () => {
+    if (loading) return;
+    setError('');
+    if (captchaMissing()) return;
+    if (!target.trim()) return setError(channel === 'email' ? '请输入邮箱地址' : '请输入手机号');
+    if (!/^\d{6}$/.test(code.trim())) return setError('请输入 6 位数字验证码');
+    if (newPassword.length < 6) return setError('新密码至少 6 位');
+    if (newPassword !== confirmPassword) return setError('两次输入的新密码不一致');
+
+    setLoading(true);
+    try {
+      await api.resetPassword(channel, target.trim(), code.trim(), newPassword, captchaId, captchaInput);
+      setResetDone(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '重置密码失败');
+      setCode('');
+      reloadCaptcha();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const enterForgot = () => {
+    setForgot(true);
+    setResetDone(false);
+    setError('');
+    setTarget('');
+    setCode('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setDevMode(false);
+    setCountdown(0);
+    setChannel('email');
+    reloadCaptcha();
+  };
+
+  const exitForgot = () => {
+    setForgot(false);
+    setError('');
+    reloadCaptcha();
   };
 
   const submit = async () => {
@@ -378,8 +455,10 @@ function LoginModal({
           <>
             <div className="flex items-start justify-between gap-3 mb-4">
               <div>
-                <h2 className="text-lg font-semibold text-content">登录 / 注册</h2>
-                <p className="text-xs text-muted mt-1">访客输入 libretv 即可进入，也可使用账号或本机免密</p>
+                <h2 className="text-lg font-semibold text-content">{forgot ? '找回密码' : '登录 / 注册'}</h2>
+                <p className="text-xs text-muted mt-1">
+                  {forgot ? '通过绑定的邮箱或手机号验证身份后重设密码' : '访客输入 libretv 即可进入，也可使用账号或本机免密'}
+                </p>
               </div>
               <button
                 className="p-1.5 rounded-full text-muted hover:text-content hover:bg-hover"
@@ -392,6 +471,8 @@ function LoginModal({
               </button>
             </div>
 
+            {!forgot && (
+            <>
             <div className="flex rounded-lg bg-chip p-0.5 mb-4">
               {TABS.map((t) => (
                 <button
@@ -480,7 +561,7 @@ function LoginModal({
                   )}
                   {devMode && (
                     <p className="text-xs text-accent">
-                      验证码已生成，请查看服务端终端输出的 [OTP] 日志，5 分钟内有效。
+                      验证码已生成，请查看服务端终端输出的 [OTP] 日志，1 分钟内有效。
                     </p>
                   )}
                 </>
@@ -515,9 +596,16 @@ function LoginModal({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="input w-full"
-                  placeholder="密码"
+                  placeholder="密码（用户名 / 邮箱 / 手机号均可登录）"
                   autoComplete={tab === 'password' ? 'current-password' : 'new-password'}
                 />
+              )}
+              {tab === 'password' && (
+                <div className="flex justify-end -mt-1">
+                  <button type="button" onClick={enterForgot} className="text-xs text-accent hover:underline">
+                    忘记密码？
+                  </button>
+                </div>
               )}
               {tab === 'register' && (
                 <input
@@ -626,6 +714,140 @@ function LoginModal({
             <div className="mt-4 flex items-center justify-end">
               <span className="text-[11px] text-faint">登录即表示同意仅用于本站访问</span>
             </div>
+            </>
+            )}
+
+            {forgot && (
+              <>
+                {resetDone ? (
+                  <div className="space-y-4 text-center">
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-accent/15 text-accent">
+                      <svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                      </svg>
+                    </div>
+                    <p className="text-sm text-content">密码已重置，请使用新密码登录。</p>
+                    <button type="button" onClick={exitForgot} className="btn-primary w-full">
+                      返回登录
+                    </button>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      submitReset();
+                    }}
+                    className="space-y-3"
+                  >
+                    <div className="flex rounded-lg bg-chip p-0.5">
+                      {(['email', 'sms'] as ContactChannel[]).map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => {
+                            setChannel(c);
+                            setTarget('');
+                            setError('');
+                            setDevMode(false);
+                            setCountdown(0);
+                          }}
+                          className={cn(
+                            'flex-1 rounded-md py-1 text-xs transition-colors',
+                            channel === c
+                              ? 'bg-surface text-accent font-medium shadow-sm'
+                              : 'text-muted hover:text-content'
+                          )}
+                        >
+                          {c === 'email' ? '邮箱找回' : '手机找回'}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type={channel === 'email' ? 'email' : 'tel'}
+                        value={target}
+                        onChange={(e) => setTarget(e.target.value)}
+                        className="input flex-1"
+                        placeholder={channel === 'email' ? '绑定的邮箱' : '绑定的手机号'}
+                        autoComplete={channel === 'email' ? 'email' : 'tel'}
+                      />
+                      <button
+                        type="button"
+                        onClick={sendResetCode}
+                        disabled={sending || countdown > 0}
+                        className="btn-ghost btn-sm shrink-0 whitespace-nowrap min-w-[104px]"
+                      >
+                        {sending ? '发送中…' : countdown > 0 ? `${countdown} 秒后重发` : '获取验证码'}
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={code}
+                      onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+                      className="input w-full tracking-[0.4em] text-center"
+                      placeholder="6 位验证码（1 分钟内有效）"
+                      autoComplete="one-time-code"
+                    />
+                    <input
+                      type="password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      className="input w-full"
+                      placeholder="新密码（至少 6 位）"
+                      autoComplete="new-password"
+                    />
+                    <input
+                      type="password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className="input w-full"
+                      placeholder="确认新密码"
+                      autoComplete="new-password"
+                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={captchaInput}
+                        onChange={(e) => setCaptchaInput(e.target.value)}
+                        className="input flex-1 uppercase"
+                        placeholder="图片验证码"
+                        maxLength={4}
+                        autoComplete="off"
+                      />
+                      {captchaImage ? (
+                        <button
+                          type="button"
+                          onClick={reloadCaptcha}
+                          title="点击刷新验证码"
+                          className="shrink-0 rounded-md overflow-hidden ring-1 ring-line hover:ring-accent/50"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={captchaImage} alt="验证码，点击刷新" width={120} height={44} className="block h-11 w-[120px]" />
+                        </button>
+                      ) : (
+                        <button type="button" onClick={reloadCaptcha} className="btn-ghost btn-sm shrink-0">
+                          获取验证码图片
+                        </button>
+                      )}
+                    </div>
+                    {devMode && (
+                      <p className="text-xs text-accent">
+                        验证码已生成，请查看服务端终端输出的 [OTP-RESET] 日志，1 分钟内有效。
+                      </p>
+                    )}
+                    {error && <p className="text-sm text-danger">{error}</p>}
+                    <button type="submit" className="btn-primary w-full" disabled={loading}>
+                      {loading ? '处理中…' : '重置密码'}
+                    </button>
+                    <button type="button" onClick={exitForgot} className="btn-ghost w-full">
+                      返回登录
+                    </button>
+                  </form>
+                )}
+              </>
+            )}
           </>
         )}
       </div>
