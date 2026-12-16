@@ -438,7 +438,12 @@ body {
   display: none !important;
 }
 
-/* 登录、设置等面板打开时，藏起右下角三个入口和它们的弹层 */
+/* 离开首页，或登录、设置等功能打开时，藏起右下角三个入口和它们的弹层 */
+html[data-corner-hidden] #ltrv-gh,
+html[data-corner-hidden] #ltrv-home,
+html[data-corner-hidden] #ltrv-dl,
+html[data-corner-hidden] #ltrv-gh-mask,
+html[data-corner-hidden] #ltrv-dl-mask,
 html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-gh,
 html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-home,
 html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-dl,
