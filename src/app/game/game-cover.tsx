@@ -20,7 +20,8 @@ export type CoverKind =
   | 'carrot'
   | 'autochess'
   | 'jianghu'
-  | 'naiwa';
+  | 'naiwa'
+  | 'aimodels';
 
 function Frame({ id, accent, children }: { id: string; accent: string; children: ReactNode }) {
   return (
@@ -400,6 +401,48 @@ const SCENES: Record<CoverKind, (accent: string) => ReactNode> = {
         strokeOpacity="0.6"
         strokeDasharray="4 4"
       />
+    </>
+  ),
+
+  // —— AI 模型库：神经网络节点 + 对话气泡 ——
+  aimodels: (accent) => (
+    <>
+      <rect y="132" width="320" height="48" fill="#0b1220" />
+      {/* 神经网格连线 */}
+      <g stroke={accent} strokeWidth="1" opacity="0.28">
+        {[
+          [58, 118, 118, 76], [58, 118, 118, 132], [118, 76, 178, 96],
+          [118, 132, 178, 96], [178, 96, 236, 62], [178, 96, 236, 126],
+        ].map(([x1, y1, x2, y2]) => (
+          <line key={`${x1}-${x2}`} x1={x1} y1={y1} x2={x2} y2={y2} />
+        ))}
+      </g>
+      {/* 节点 */}
+      {[
+        { x: 58, y: 118, r: 6, c: '#64748b' },
+        { x: 118, y: 76, r: 7, c: '#64748b' },
+        { x: 118, y: 132, r: 7, c: '#64748b' },
+        { x: 178, y: 96, r: 10, c: accent },
+        { x: 236, y: 62, r: 6.5, c: '#64748b' },
+        { x: 236, y: 126, r: 6.5, c: '#64748b' },
+      ].map((p) => (
+        <g key={`${p.x}-${p.y}`}>
+          <circle cx={p.x} cy={p.y} r={p.r + 6} fill={p.c} opacity="0.12" />
+          <circle cx={p.x} cy={p.y} r={p.r} fill={p.c} />
+        </g>
+      ))}
+      {/* 对话气泡 */}
+      <g>
+        <rect x="186" y="18" width="94" height="30" rx="9" fill="#ffffff" opacity="0.9" />
+        <path d="M204 48 l-6 9 l12 -9 Z" fill="#ffffff" opacity="0.9" />
+        {[0, 1, 2].map((i) => (
+          <rect key={i} x={196 + i * 12} y="30" width="7" height="7" rx="3.5" fill={accent} opacity={0.85 - i * 0.2} />
+        ))}
+      </g>
+      <g opacity="0.55">
+        <rect x="34" y="30" width="72" height="24" rx="8" fill="#ffffff" opacity="0.12" />
+        <rect x="44" y="39" width="42" height="5" rx="2.5" fill="#ffffff" opacity="0.5" />
+      </g>
     </>
   ),
 };

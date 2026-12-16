@@ -4,6 +4,7 @@ import { Providers } from '@/components/providers';
 import { MobileNav } from '@/components/mobile-nav';
 import { WallpaperLayer } from '@/components/wallpaper';
 import { PetBar } from '@/components/pet-bar';
+import { HideFloatNav } from '@/components/hide-float-nav';
 
 export const metadata: Metadata = {
   title: {
@@ -57,6 +58,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* 用户壁纸层：显示与否由 html[data-wp] 决定，切换即时生效 */}
         <WallpaperLayer />
         <Providers>
+          {/* 观影 / 看电视 / 游戏页压掉右下角三个悬浮按钮 */}
+          <HideFloatNav />
           {children}
           {/* 桌宠（左/右壁贴，可关闭） */}
           <PetBar />
