@@ -7,6 +7,7 @@ import {
   issueOtp,
   normalizeTarget,
   sendOtp,
+  updateOtpCode,
   verifyOtp,
   type OtpChannel,
 } from '@/lib/otp';
@@ -97,7 +98,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: false, error: issued.error ?? '生成验证码失败' }, { status: 429 });
     }
     try {
-      await sendOtp(channel, target, issued.code);
+      const sentCode = await sendOtp(channel, target, issued.code);
+      if (sentCode) updateOtpCode(channel, target, sentCode);
     } catch (err) {
       cancelOtp(channel, target);
       return NextResponse.json(

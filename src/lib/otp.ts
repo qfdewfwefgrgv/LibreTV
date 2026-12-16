@@ -6,7 +6,8 @@ import tls from 'node:tls';
 /**
  * 邮箱 / 手机验证码：生成、校验、发送。
  * - 6 位数字，1 分钟有效，最多试 5 次，同一目标 60 秒冷却；
- * - 发送通道按环境变量启用：SMTP_*（邮箱）、TENCENT_SMS_*（短信）；
+ * - 发送通道按环境变量启用：SMTP_*（邮箱）、ALIYUN_DYPNS_*（短信认证，个人实名可用）、
+ *   ALIYUN_SMS_* / TENCENT_SMS_*（短信服务，需企业资质，作为备选）；
  *   未配置时接口返回明确原因，前端据此提示「未开通」，不会静默失败。
  */
 
@@ -39,6 +40,19 @@ function isTencentSmsConfigured(): boolean {
   );
 }
 
+/**
+ * 阿里云短信认证（号码认证服务 dypnsapi）：个人实名可用，签名/模板由系统赠送。
+ * 详见 https://help.aliyun.com/zh/document_detail/3000317.html
+ */
+function isAliyunDypnsConfigured(): boolean {
+  return Boolean(
+    process.env.ALIYUN_DYPNS_ACCESS_KEY_ID &&
+      process.env.ALIYUN_DYPNS_ACCESS_KEY_SECRET &&
+      process.env.ALIYUN_DYPNS_SIGN_NAME &&
+      process.env.ALIYUN_DYPNS_TEMPLATE_CODE
+  );
+}
+
 function isAliyunSmsConfigured(): boolean {
   return Boolean(
     process.env.ALIYUN_SMS_ACCESS_KEY_ID &&
@@ -48,9 +62,9 @@ function isAliyunSmsConfigured(): boolean {
   );
 }
 
-/** 短信通道：优先阿里云，其次腾讯云 */
+/** 短信通道：优先阿里云短信认证，其次阿里云短信服务，最后腾讯云 */
 export function isSmsConfigured(): boolean {
-  return isAliyunSmsConfigured() || isTencentSmsConfigured();
+  return isAliyunDypnsConfigured() || isAliyunSmsConfigured() || isTencentSmsConfigured();
 }
 
 export function channelConfigured(channel: OtpChannel): boolean {
@@ -95,6 +109,12 @@ export function verifyOtp(channel: OtpChannel, target: string, code: string): { 
   }
   store.delete(key);
   return { ok: true };
+}
+
+/** 短信平台代生成验证码时，用平台返回的真实验证码替换本地占位码 */
+export function updateOtpCode(channel: OtpChannel, target: string, code: string): void {
+  const entry = store.get(`${channel}:${target}`);
+  if (entry) entry.code = code.trim();
 }
 
 /** 目标格式校验 */
@@ -314,8 +334,68 @@ function percentEncode(value: string): string {
   return encodeURIComponent(value).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
 }
 
+/** 通用阿里云 RPC 请求（HMAC-SHA1 签名） */
+interface AliyunRpcResponse {
+  Code?: string;
+  Message?: string;
+  Model?: { VerifyCode?: string };
+}
+
+async function aliyunRpc(
+  endpoint: string,
+  params: Record<string, string>,
+  accessKeySecret: string
+): Promise<AliyunRpcResponse> {
+  const canonical = Object.keys(params)
+    .sort()
+    .map((key) => `${percentEncode(key)}=${percentEncode(params[key])}`)
+    .join('&');
+  const stringToSign = `GET&${percentEncode('/')}&${percentEncode(canonical)}`;
+  const signature = crypto.createHmac('sha1', `${accessKeySecret}&`).update(stringToSign).digest('base64');
+  const res = await fetch(`https://${endpoint}/?${canonical}&Signature=${percentEncode(signature)}`, {
+    signal: AbortSignal.timeout(12000),
+  });
+  const data = (await res.json().catch(() => null)) as AliyunRpcResponse | null;
+  if (!data) throw new Error('短信发送失败：阿里云返回内容无法解析');
+  return data;
+}
+
+/** 阿里云短信认证（号码认证服务）：个人实名可用，使用系统赠送签名与模板 */
+async function sendAliyunDypnsSms(target: string): Promise<string> {
+  const params: Record<string, string> = {
+    AccessKeyId: process.env.ALIYUN_DYPNS_ACCESS_KEY_ID!.trim(),
+    Action: 'SendSmsVerifyCode',
+    CodeLength: '6',
+    CodeType: '1',
+    CountryCode: '86',
+    Format: 'JSON',
+    PhoneNumber: target,
+    RegionId: (process.env.ALIYUN_DYPNS_REGION || 'cn-hangzhou').trim(),
+    ReturnVerifyCode: 'true',
+    SignName: process.env.ALIYUN_DYPNS_SIGN_NAME!.trim(),
+    SignatureMethod: 'HMAC-SHA1',
+    SignatureNonce: crypto.randomUUID(),
+    SignatureVersion: '1.0',
+    TemplateCode: process.env.ALIYUN_DYPNS_TEMPLATE_CODE!.trim(),
+    // 由阿里云生成验证码并返回，确保短信里的码与本地校验的码一致；min 对应短信里的 1 分钟
+    TemplateParam: JSON.stringify({ code: '##code##', min: '1' }),
+    Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    ValidTime: '60',
+    Version: '2017-05-25',
+  };
+  const data = await aliyunRpc(
+    'dypnsapi.aliyuncs.com',
+    params,
+    process.env.ALIYUN_DYPNS_ACCESS_KEY_SECRET!.trim()
+  );
+  if (data.Code !== 'OK') throw new Error(`短信发送失败：${data.Code || ''} ${data.Message || ''}`.trim());
+  const code = data.Model?.VerifyCode?.trim();
+  if (!code) throw new Error('短信发送失败：阿里云未返回验证码');
+  return code;
+}
+
+/** 阿里云短信服务（企业资质，备选通道） */
 async function sendAliyunSms(target: string, code: string): Promise<void> {
-  const accessKeySecret = process.env.ALIYUN_SMS_ACCESS_KEY_SECRET!.trim();
   const params: Record<string, string> = {
     AccessKeyId: process.env.ALIYUN_SMS_ACCESS_KEY_ID!.trim(),
     Action: 'SendSms',
@@ -331,24 +411,16 @@ async function sendAliyunSms(target: string, code: string): Promise<void> {
     Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
     Version: '2017-05-25',
   };
-
-  const canonical = Object.keys(params)
-    .sort()
-    .map((key) => `${percentEncode(key)}=${percentEncode(params[key])}`)
-    .join('&');
-  const stringToSign = `GET&${percentEncode('/')}&${percentEncode(canonical)}`;
-  const signature = crypto.createHmac('sha1', `${accessKeySecret}&`).update(stringToSign).digest('base64');
-
-  const res = await fetch(`https://dysmsapi.aliyuncs.com/?${canonical}&Signature=${percentEncode(signature)}`, {
-    signal: AbortSignal.timeout(12000),
-  });
-  const data = (await res.json().catch(() => null)) as { Code?: string; Message?: string } | null;
-  if (!data) throw new Error('短信发送失败：阿里云返回内容无法解析');
+  const data = await aliyunRpc(
+    'dysmsapi.aliyuncs.com',
+    params,
+    process.env.ALIYUN_SMS_ACCESS_KEY_SECRET!.trim()
+  );
   if (data.Code !== 'OK') throw new Error(`短信发送失败：${data.Code || ''} ${data.Message || ''}`.trim());
 }
 
 /** 发送验证码；未配置通道时抛出明确原因 */
-export async function sendOtp(channel: OtpChannel, target: string, code: string): Promise<void> {
+export async function sendOtp(channel: OtpChannel, target: string, code: string): Promise<string | void> {
   if (channel === 'email') {
     const cfg = getSmtp();
     if (!cfg) throw new Error('未配置邮件服务（SMTP_HOST / SMTP_USER / SMTP_PASS），无法发送验证码');
@@ -360,6 +432,9 @@ export async function sendOtp(channel: OtpChannel, target: string, code: string)
     );
     return;
   }
+  if (isAliyunDypnsConfigured()) {
+    return await sendAliyunDypnsSms(target);
+  }
   if (isAliyunSmsConfigured()) {
     await sendAliyunSms(target, code);
     return;
@@ -368,7 +443,7 @@ export async function sendOtp(channel: OtpChannel, target: string, code: string)
     await sendTencentSms(target, code);
     return;
   }
-  throw new Error('未配置短信服务（ALIYUN_SMS_* 或 TENCENT_SMS_*），无法发送验证码');
+  throw new Error('未配置短信服务（ALIYUN_DYPNS_* / ALIYUN_SMS_* / TENCENT_SMS_*），无法发送验证码');
 }
 
 if (typeof setInterval === 'function') {
