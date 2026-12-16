@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { verifyCaptcha } from '@/lib/captcha';
 import {
   cancelOtp,
   channelConfigured,
@@ -14,16 +13,14 @@ export const dynamic = 'force-dynamic';
 
 /**
  * 发送邮箱/手机验证码。
- * - 先校验图形验证码（一次性），通过后才允许发送；
- * - 通道未配置时返回 503 + 明确原因（前端据此提示管理员开通）；
- * - 同一目标 60 秒冷却，发送失败会撤销本次占位，不占用冷却。
+ * 只校验手机号或邮箱。图形验证码是一次性的，留到点击登录/注册时再校验，
+ * 避免用户还没登录就把图片验证码消耗掉。
+ * 同一目标 60 秒冷却，发送失败会撤销本次占位，不占用冷却。
  */
 export async function POST(req: Request) {
   let body: {
     channel?: OtpChannel;
     target?: string;
-    captchaId?: string;
-    captchaCode?: string;
   } = {};
   try {
     body = (await req.json()) as typeof body;
@@ -32,13 +29,6 @@ export async function POST(req: Request) {
   }
 
   const channel: OtpChannel = body.channel === 'sms' ? 'sms' : 'email';
-
-  if (!verifyCaptcha(body.captchaId, body.captchaCode)) {
-    return NextResponse.json(
-      { success: false, error: '图形验证码错误或已过期，请刷新验证码后重试', captcha: true },
-      { status: 400 }
-    );
-  }
 
   const normalized = normalizeTarget(channel, body.target ?? '');
   if (normalized.error || !normalized.target) {

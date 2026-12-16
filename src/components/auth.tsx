@@ -248,14 +248,15 @@ function LoginModal({
   const sendCode = async () => {
     if (sending || countdown > 0) return;
     setError('');
-    if (captchaMissing()) return;
+    // 获取手机/邮箱验证码只看联系方式。图片验证码留到点击登录时再和另外两项一起校验，
+    // 否则这里会把一次性图片验证码提前消耗掉。
     if (!target.trim()) {
       setError(channel === 'email' ? '请输入邮箱地址' : '请输入手机号');
       return;
     }
     setSending(true);
     try {
-      const r = await api.sendCode(channel, target.trim(), captchaId, captchaInput);
+      const r = await api.sendCode(channel, target.trim());
       setDevMode(Boolean(r.devMode));
       if (r.devMode) {
         toast(`验证码已生成，请查看服务端终端日志输出`, 'info');
@@ -263,11 +264,9 @@ function LoginModal({
         toast(`验证码已发送至 ${target.trim()}，5 分钟内有效`, 'success');
       }
       setCountdown(60);
-      await reloadCaptcha();
       inputRef.current?.focus();
     } catch (err) {
       setError(err instanceof Error ? err.message : '验证码发送失败');
-      reloadCaptcha();
     } finally {
       setSending(false);
     }
@@ -276,12 +275,14 @@ function LoginModal({
   const submit = async () => {
     if (loading) return;
     setError('');
-    // 访客登录只校验口令，不需要图形验证码
-    if (tab !== 'guest' && captchaMissing()) return;
 
     if (tab === 'code') {
       if (!target.trim()) return setError(channel === 'email' ? '请输入邮箱地址' : '请输入手机号');
       if (!/^\d{6}$/.test(code.trim())) return setError('请输入 6 位数字验证码');
+      if (captchaMissing()) return;
+    } else if (tab !== 'guest' && captchaMissing()) {
+      // 密码登录和注册没有「发送验证码」这一步，点提交时才要求图片验证码
+      return;
     }
     if (tab === 'password' || tab === 'register') {
       if (!username.trim()) return setError('请输入用户名');
@@ -545,7 +546,7 @@ function LoginModal({
                 </>
               )}
 
-              {/* 图形验证码：仅验证码/密码/注册登录需要 */}
+              {/* 图形验证码：点登录/注册时才校验，获取手机或邮箱验证码不需要 */}
               {tab !== 'guest' && (
               <div className="flex items-center gap-2">
                 <input
