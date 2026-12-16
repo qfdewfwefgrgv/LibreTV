@@ -24,6 +24,7 @@ const TABS: { href: string; label: string; icon: IconName }[] = [
   { href: '/music', label: '音乐', icon: 'music' },
   { href: '/live', label: '直播', icon: 'live' },
   { href: '/game', label: '游戏', icon: 'playCircle' },
+  { href: '/ai', label: 'AI', icon: 'bolt' },
   { href: '/comic', label: '漫画', icon: 'book' },
 ];
 

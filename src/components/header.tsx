@@ -173,6 +173,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <HeaderLink href="/game" active={pathname === '/game'} className="hidden sm:inline-flex" reload>
               游戏
             </HeaderLink>
+            <HeaderLink href="/ai" active={pathname === '/ai'}>
+              AI
+            </HeaderLink>
             <HeaderLink href="/comic" active={pathname === '/comic'} className="hidden sm:inline-flex">
               漫画
             </HeaderLink>
@@ -200,6 +203,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
                   {[
                     { href: '/space', label: '探索宇宙' },
                     { href: '/game', label: '游戏中心' },
+                    { href: '/ai', label: 'AI 模型库' },
                     { href: '/comic', label: '漫画' },
                     { href: '/github', label: 'GitHub 榜单' },
                     { href: '/short', label: '短视频' },

@@ -51,7 +51,6 @@ const Carrot      = dynamic(() => import('@/components/carrot').then((m) => m.Ca
 const AutoChess   = dynamic(() => import('@/components/autochess').then((m) => m.AutoChessGame),  { ssr: false, loading: () => <div className="text-center text-faint text-sm py-8">加载自走棋…</div> });
 const Jianghu     = dynamic(() => import('@/components/jianghu').then((m) => m.JianghuGame),      { ssr: false, loading: () => <JianghuLoading /> });
 const Naiwa       = dynamic(() => import('@/games/naiwa').then((m) => m.NaiwaGame),              { ssr: false, loading: () => <div className="text-center text-faint text-sm py-8">加载奶娃闯关…</div> });
-const AIModels    = dynamic(() => import('@/components/ai-models').then((m) => m.AIModelsGame),   { ssr: false, loading: () => <div className="text-center text-faint text-sm py-8">加载 AI 模型库…</div> });
 
 /** 外链 H5 小游戏：内嵌 iframe 播放，可原地全屏或跳到原站 */
 function ExternalGame({ src, title }: { src: string; title: string }) {
@@ -113,7 +112,7 @@ const BRAND_GRADIENT = 'linear-gradient(90deg, #FF7A18 0%, #E6352B 100%)';
 /** 游戏封面插画为手绘 SVG，见 game-cover.tsx */
 type GameComp = ComponentType;
 type GameStatus = 'live' | 'coming';
-type CategoryId = 'card' | 'casual' | 'parkour' | 'tower' | 'auto' | 'story' | 'action' | 'ai';
+type CategoryId = 'card' | 'casual' | 'parkour' | 'tower' | 'auto' | 'story' | 'action';
 
 interface GameDef {
   id: CoverKind;
@@ -148,13 +147,9 @@ const CATEGORIES: Category[] = [
   { id: 'auto',    name: '自走棋',     emoji: '♟️', desc: '摆阵对战 · 自动战斗 · 吃鸡' },
   { id: 'story',   name: '剧情 RPG',   emoji: '📖', desc: '江湖风云录 · 文字冒险 · 分支选择' },
   { id: 'action',  name: '横版动作',   emoji: '🍼', desc: '奶娃闯关 · 攻击时序 · 闪避无敌' },
-  { id: 'ai',      name: 'AI 工具',    emoji: '🧩', desc: '大模型官网直连 · 点开即用' },
 ];
 
 const GAMES: GameDef[] = [
-  // —— AI 工具 ——
-  { id: 'aimodels',   name: 'AI 模型库', emoji: '🧩', desc: '25 家主流大模型官网直连 · 国内/海外/视频图像 + 学生认证免费额度', accent: '#22D3EE', category: 'ai', status: 'live', Renderer: AIModels, tags: ['AI', '大模型', '学生额度', '官网直连'], rating: 9.0, heat: 168000 },
-
   // —— 牌类 ——
   { id: 'sanguosha', name: '三国杀（简化版）', emoji: '⚔️', desc: '身份局 5 人，主公 + 忠臣 + 内奸 + 反贼 × 2，其余 4 人机', accent: '#C62828', category: 'card', status: 'live', Renderer: Sanguosha, tags: ['卡牌', '身份局', '单机'], rating: 8.9, heat: 186000 },
 
@@ -357,50 +352,6 @@ function defaultZone(g: GameDef): ZoneContent {
 }
 
 const ZONE_CONTENT: Partial<Record<CoverKind, ZoneContent>> = {
-  // —— AI 模型库：不是游戏，专区只放说明 + 官网入口清单 ——
-  aimodels: {
-    slogan: '25 家主流大模型的官方网页版入口：国内直连 + 海外需代理 + 视频图像，下面还列了学生认证能免费领额度的平台。不用装客户端、不用配 Key。',
-    publisher: '各模型官方',
-    platform: '网页版 · 新标签打开',
-    features: [
-      '分三组收录：国内直连 12 家、海外需代理 7 家、视频图像 6 家',
-      '单列「学生认证 · 免费额度」：Copilot 学生免费、智谱 / 硅基流动 / 百炼 等送额度',
-      '全部指向官方站，不经第三方中转，账号与数据只留在各家平台',
-      '游戏内的「🧩 AI」按钮是精简版（7 家），这里是全量清单',
-    ],
-    controls: [
-      '点「开始游戏」打开模型清单，按分类挑一个',
-      '点任意模型卡片，会在新标签打开对应官网',
-      '部分站点（Gemini / Claude / GPT）需要代理网络才能访问',
-    ],
-    guides: [
-      {
-        title: '怎么选：二十多家模型各自擅长什么',
-        date: '2026-12-16',
-        views: '2.3万',
-        tag: '选购指南',
-        body: '国内直连组：DeepSeek 推理与代码最强，Kimi 长文本与资料总结，通义/文心/元宝偏办公与中文创作，智谱 GLM 开源生态好，讯飞星火语音强，海螺与跃问偏多模态。海外组：GPT-6.3 通用性与画图，Claude 长文写作与代码审阅，Gemini 多模态与谷歌生态，Grok 实时联网，Perplexity 带引用的搜索。视频图像组：Muse、可灵、即梦、Sora 做生成视频，Midjourney、Runway 偏图像与后期。',
-      },
-      {
-        title: '学生认证能白嫖什么（重点）',
-        date: '2026-12-16',
-        views: '3.1万',
-        tag: '省钱攻略',
-        body: '最稳的是 GitHub 学生包里的 Copilot Pro，全程免费；国内可领的是智谱 BigModel、硅基流动、阿里云百炼、百度千帆、讯飞星火，学生认证后送 tokens 额度；Gemini 与 Perplexity 的学生免费 Pro 属地区限定的活动，时有时无。认证普遍要实名 + 校园邮箱或学信网，一个身份只能领一次。',
-      },
-      {
-        title: '打不开 / 一直转圈怎么办',
-        date: '2026-12-16',
-        views: '1.1万',
-        tag: '常见问题',
-        body: '标了「需代理」的（GPT、Claude、Gemini、Grok、Copilot、Perplexity、Mistral、Sora、Midjourney、Runway）在国内网络下通常打不开；国内直连那 12 家可直接访问。若一直转圈，先换浏览器或关掉广告拦截插件再试。',
-      },
-    ],
-    gifts: [
-      { id: 'aimodels-gift-0', name: '新用户免费额度', items: '各家官网注册即送 · DeepSeek 500 万 tokens · 智谱 GLM 免费额度', remain: '以官网为准' },
-    ],
-  },
-
   // —— 江湖风云录：门户主推专区，攻略与礼包按 4399 专区结构编排 ——
   jianghu: {
     slogan: '水墨江湖，拳剑刀并立。四章主线（含第四章·余烬）、经脉与锻造、生活技能与连招 Boss，一个存档走遍江湖。',
@@ -1514,27 +1465,25 @@ export default function GameClient() {
               </div>
             </section>
 
-            {g.id !== 'aimodels' && (
-              <section className="card p-4">
-                <h2 className="mb-2 flex items-center gap-2 text-sm font-bold text-content">
-                  <span className="h-4 w-1 rounded-full" style={{ background: BRAND_GRADIENT }} />
-                  🎬 游戏截图
-                </h2>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <ZoneShot src={`/game/covers/${g.id}.webp`} alt={`${g.name} 封面`} label="游戏封面" />
-                  <ZoneShot src={`/game/shots/${g.id}.webp`} alt={`${g.name} 实机画面`} label="实机画面" />
-                  {g.id === 'jianghu' && (
-                    <>
-                      <ZoneShot src="/game/promo/schools.jpg" alt="拳法剑法刀法" label="拳 · 剑 · 刀" />
-                      <ZoneShot src="/game/promo/jianghu-more.jpg" alt="江湖不只有一种玩法" label="专区宣传" />
-                    </>
-                  )}
-                </div>
+            <section className="card p-4">
+              <h2 className="mb-2 flex items-center gap-2 text-sm font-bold text-content">
+                <span className="h-4 w-1 rounded-full" style={{ background: BRAND_GRADIENT }} />
+                🎬 游戏截图
+              </h2>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <ZoneShot src={`/game/covers/${g.id}.webp`} alt={`${g.name} 封面`} label="游戏封面" />
+                <ZoneShot src={`/game/shots/${g.id}.webp`} alt={`${g.name} 实机画面`} label="实机画面" />
                 {g.id === 'jianghu' && (
-                  <p className="mt-2 text-[10px] text-faint">拳 · 剑 · 刀三系并存；封面与实机画面体现水墨武侠氛围。</p>
+                  <>
+                    <ZoneShot src="/game/promo/schools.jpg" alt="拳法剑法刀法" label="拳 · 剑 · 刀" />
+                    <ZoneShot src="/game/promo/jianghu-more.jpg" alt="江湖不只有一种玩法" label="专区宣传" />
+                  </>
                 )}
-              </section>
-            )}
+              </div>
+              {g.id === 'jianghu' && (
+                <p className="mt-2 text-[10px] text-faint">拳 · 剑 · 刀三系并存；封面与实机画面体现水墨武侠氛围。</p>
+              )}
+            </section>
 
             <section className="card p-4">
               <div className="mb-2 flex items-center justify-between">

@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * AI 模型库：游戏专区里的独立模块。
+ * AI 模型库 —— 独立模块（/ai），与「游戏」「直播」平级的站点入口。
  * 分三组收录国内外主流大模型官网（国内直连 / 海外需代理 / 视频图像），
  * 下面单列一节「学生认证 · 免费额度」，写清哪些平台学生认证后能白嫖。
  * 数据口径：2026-12-16 整理，各家活动随时调整，以官网当期政策为准。
@@ -190,49 +190,55 @@ function SiteCard({ s }: { s: AiSite }) {
   );
 }
 
-export function AIModelsGame() {
+export function AIModelsLibrary() {
   const total = GROUPS.reduce((n, g) => n + g.sites.length, 0);
   return (
-    <div className="w-full max-w-3xl space-y-3">
-      <div className="rounded-2xl border border-line bg-surface-raised p-4 sm:p-5">
+    <div className="mx-auto w-full max-w-5xl space-y-4">
+      <header className="rounded-2xl border border-line bg-surface-raised p-4 sm:p-6">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h3 className="text-base font-bold text-content sm:text-lg">AI 模型库</h3>
-            <p className="mt-1 text-[11px] leading-relaxed text-muted sm:text-xs">
-              共 {total} 家主流模型，全部指向官方网页版，点卡片在新标签打开；不用装客户端、不用配 Key。
+            <h1 className="text-lg font-bold text-content sm:text-2xl">AI 模型库</h1>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-muted sm:text-sm">
+              收录 {total} 家主流大模型的官方网页版入口，按国内直连 / 海外需代理 / 视频图像分三组。
+              点卡片在新标签打开，不用装客户端、不用配 Key。
             </p>
           </div>
           <span className="shrink-0 rounded-full bg-accent/12 px-2.5 py-1 text-[10px] font-semibold text-accent">{total} 家</span>
         </div>
-
-        <div className="mt-4 space-y-4">
-          {GROUPS.map((group) => (
-            <div key={group.title}>
-              <div className="mb-2 flex items-baseline gap-2">
-                <span className="h-3 w-1 rounded-full bg-accent" />
-                <h4 className="text-xs font-bold text-content">{group.title}</h4>
-                <span className="text-[10px] text-faint">{group.hint}</span>
-              </div>
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                {group.sites.map((s) => (
-                  <SiteCard key={s.name} s={s} />
-                ))}
-              </div>
-            </div>
-          ))}
+        <div className="mt-3 flex flex-wrap gap-1.5 text-[10px] text-muted">
+          <span className="rounded-full border border-line px-2 py-0.5">对话 / 推理 / 写作</span>
+          <span className="rounded-full border border-line px-2 py-0.5">搜索 / 联网</span>
+          <span className="rounded-full border border-line px-2 py-0.5">视频 / 图像生成</span>
+          <span className="rounded-full border border-line px-2 py-0.5">学生认证免费额度</span>
         </div>
-      </div>
+      </header>
 
-      <div className="rounded-2xl border border-line bg-surface-raised p-4 sm:p-5">
-        <div className="flex items-center gap-2">
-          <h4 className="text-sm font-bold text-content">🎓 学生认证 · 免费额度</h4>
+      {GROUPS.map((group) => (
+        <section key={group.title} className="rounded-2xl border border-line bg-surface-raised p-4 sm:p-5">
+          <div className="mb-3 flex flex-wrap items-baseline gap-2">
+            <span className="h-3.5 w-1 rounded-full bg-accent" />
+            <h2 className="text-sm font-bold text-content sm:text-base">{group.title}</h2>
+            <span className="text-[11px] text-faint">{group.hint}</span>
+            <span className="ml-auto text-[10px] text-faint">{group.sites.length} 家</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+            {group.sites.map((s) => (
+              <SiteCard key={s.name} s={s} />
+            ))}
+          </div>
+        </section>
+      ))}
+
+      <section className="rounded-2xl border border-line bg-surface-raised p-4 sm:p-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-sm font-bold text-content sm:text-base">🎓 学生认证 · 免费额度</h2>
           <span className="rounded-full bg-line/70 px-1.5 py-0.5 text-[9px] text-muted">2026-12 整理</span>
         </div>
-        <p className="mt-1 text-[11px] leading-relaxed text-muted">
-          下面这些平台用学生身份认证后能白嫖额度，标了「稳定可领」的基本一直在开，「看当期政策」的过一段时间可能就没了，点进去以官网为准。
+        <p className="mt-1.5 text-[11px] leading-relaxed text-muted sm:text-xs">
+          下面这些平台用学生身份认证后能白嫖额度。标「稳定可领」的基本一直在开，「看当期政策」的过一段时间可能就没了，点进去以官网为准。
         </p>
 
-        <ul className="mt-3 space-y-2">
+        <ul className="mt-3 grid gap-2 sm:grid-cols-2">
           {STUDENT_PERKS.map((p) => {
             const lv = LEVEL_STYLE[p.level];
             return (
@@ -241,7 +247,7 @@ export function AIModelsGame() {
                   href={p.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-start gap-2.5 rounded-lg border border-line/70 bg-surface p-2.5 transition hover:border-accent/50"
+                  className="flex h-full items-start gap-2.5 rounded-lg border border-line/70 bg-surface p-2.5 transition hover:border-accent/50"
                 >
                   <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-line/50 text-sm">{p.icon}</span>
                   <div className="min-w-0 flex-1">
@@ -261,7 +267,7 @@ export function AIModelsGame() {
         <p className="mt-3 text-[10px] leading-relaxed text-faint">
           注意：学生认证一般要实名 + 校园邮箱/学信网，一个身份只能领一次；代领、倒卖额度会被封号。各家条款以官网为准，本页只做索引。
         </p>
-      </div>
+      </section>
     </div>
   );
 }
