@@ -433,8 +433,10 @@ body {
   to   { transform: scaleX(1); }
 }
 
-/* 登录、设置等面板打开时，右下角三个快捷入口不盖在功能上面 */
-html[data-hide-corner]:not([data-hide-corner='0']) [data-corner-actions] {
+/* 登录、设置等面板打开时，藏起外层注入的右下角三个入口 */
+html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-gh,
+html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-home,
+html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-dl {
   display: none !important;
 }
 

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ToastProvider } from './toast';
 import { AuthProvider } from './auth';
-import { CornerDock } from './corner-dock';
+import { HideInjectedCorner } from './hide-corner';
 import { ThemeProvider } from './theme';
 import { GlobalDownloadManager } from './download-manager';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
@@ -53,7 +53,7 @@ export function Providers({ children }: { children: ReactNode }) {
           <GlobalDownloadManager />
           <AuthProvider>
             {children}
-            <CornerDock />
+            <HideInjectedCorner />
           </AuthProvider>
         </ToastProvider>
       </ThemeProvider>
