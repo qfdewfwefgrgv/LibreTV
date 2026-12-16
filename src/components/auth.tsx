@@ -195,6 +195,10 @@ function LoginModal({
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
   const [countdown, setCountdown] = useState(0);
+  /** 验证码已通过、但是新用户：先设密码，再把联系方式和密码写入数据库 */
+  const [pendingSetup, setPendingSetup] = useState<{ token: string; channel: ContactChannel; target: string } | null>(
+    null
+  );
   /** 验证码发送后是否处于「开发模式」（未配置真实通道，验证码已打印到服务端日志） */
   const [devMode, setDevMode] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -216,7 +220,7 @@ function LoginModal({
 
   useEffect(() => {
     inputRef.current?.focus();
-  }, [tab, channel]);
+  }, [tab, channel, pendingSetup]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -276,6 +280,23 @@ function LoginModal({
     if (loading) return;
     setError('');
 
+    if (pendingSetup) {
+      if (password.length < 6) return setError('密码至少 6 位');
+      if (password !== confirm) return setError('两次输入的密码不一致');
+      setLoading(true);
+      try {
+        const r = await api.completeCodeSignup(pendingSetup.token, password, confirm);
+        onSuccess(r.user ?? null);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '注册失败';
+        setError(msg);
+        if (msg.includes('过期') || msg.includes('重新获取')) setPendingSetup(null);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     if (tab === 'code') {
       if (!target.trim()) return setError(channel === 'email' ? '请输入邮箱地址' : '请输入手机号');
       if (!/^\d{6}$/.test(code.trim())) return setError('请输入 6 位数字验证码');
@@ -284,9 +305,8 @@ function LoginModal({
       // 密码登录和注册没有「发送验证码」这一步，点提交时才要求图片验证码
       return;
     }
-    if (tab === 'password' || tab === 'register') {
-      if (!username.trim()) return setError('请输入用户名');
-    }
+    if (tab === 'password' && !username.trim()) return setError('请输入用户名、邮箱或手机号');
+    if (tab === 'register' && !username.trim()) return setError('请输入用户名');
     if ((tab === 'password' || tab === 'register' || tab === 'guest') && !password) {
       return setError('请输入密码');
     }
@@ -296,6 +316,17 @@ function LoginModal({
     try {
       if (tab === 'code') {
         const r = await api.loginByCode(channel, target.trim(), code.trim(), captchaId, captchaInput);
+        if (r.needsPassword) {
+          if (!r.setupToken) {
+            setError('请设置登录密码');
+            return;
+          }
+          setPendingSetup({ token: r.setupToken, channel, target: target.trim() });
+          setPassword('');
+          setConfirm('');
+          setError('');
+          return;
+        }
         onSuccess(r.user ?? null);
         return;
       }
@@ -401,6 +432,7 @@ function LoginModal({
                   onClick={() => {
                     setTab(t.key);
                     setError('');
+                    setPendingSetup(null);
                   }}
                   className={cn(
                     'flex-1 rounded-md py-1.5 text-sm transition-colors',
@@ -419,7 +451,47 @@ function LoginModal({
               }}
               className="space-y-3"
             >
-              {tab === 'code' && (
+              {tab === 'code' && pendingSetup && (
+                <>
+                  <p className="text-sm text-content">
+                    {pendingSetup.channel === 'email' ? '该邮箱' : '该手机号'}还未注册，请设置登录密码。
+                  </p>
+                  <p className="text-xs text-faint break-all">
+                    将保存 {pendingSetup.target} 和这个密码。已经注册过的账号，下次用验证码登录会直接进入。
+                  </p>
+                  <input
+                    ref={inputRef}
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="input w-full"
+                    placeholder="设置密码（至少 6 位）"
+                    autoComplete="new-password"
+                  />
+                  <input
+                    type="password"
+                    value={confirm}
+                    onChange={(e) => setConfirm(e.target.value)}
+                    className="input w-full"
+                    placeholder="确认密码"
+                    autoComplete="new-password"
+                  />
+                  <button
+                    type="button"
+                    className="text-xs text-muted hover:text-content"
+                    onClick={() => {
+                      setPendingSetup(null);
+                      setPassword('');
+                      setConfirm('');
+                      setError('');
+                    }}
+                  >
+                    返回重新验证
+                  </button>
+                </>
+              )}
+
+              {tab === 'code' && !pendingSetup && (
                 <>
                   <div className="flex rounded-lg bg-chip p-0.5">
                     {(['email', 'sms'] as ContactChannel[]).map((c) => (
@@ -431,6 +503,7 @@ function LoginModal({
                           setTarget('');
                           setError('');
                           setDevMode(false);
+                          setPendingSetup(null);
                         }}
                         className={cn(
                           'flex-1 rounded-md py-1 text-xs transition-colors',
@@ -494,7 +567,7 @@ function LoginModal({
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   className="input w-full"
-                  placeholder="用户名"
+                  placeholder={tab === 'password' ? '用户名 / 邮箱 / 手机号' : '用户名'}
                   autoComplete="username"
                 />
               )}
@@ -546,8 +619,8 @@ function LoginModal({
                 </>
               )}
 
-              {/* 图形验证码：点登录/注册时才校验，获取手机或邮箱验证码不需要 */}
-              {tab !== 'guest' && (
+              {/* 图形验证码：点登录/注册时才校验。新用户设密这一步已经验过，不再重复要。 */}
+              {tab !== 'guest' && !pendingSetup && (
               <div className="flex items-center gap-2">
                 <input
                   type="text"
@@ -579,7 +652,7 @@ function LoginModal({
               {error && <p className="text-sm text-danger">{error}</p>}
 
               <button type="submit" className="btn-primary w-full" disabled={loading}>
-                {loading ? '处理中…' : tab === 'register' ? '注册并登录' : '登录'}
+                {loading ? '处理中…' : pendingSetup ? '完成注册并登录' : tab === 'register' ? '注册并登录' : '登录'}
               </button>
             </form>
 

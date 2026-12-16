@@ -122,7 +122,10 @@ export const api = {
       body: JSON.stringify({ channel, target }),
     }),
 
-  /** 验证码登录（邮箱/手机号，未注册会自动建号） */
+  /**
+   * 验证码登录（邮箱/手机号）。
+   * 已注册用户直接登录；新用户返回 needsPassword + setupToken，先设密码再入库。
+   */
   loginByCode: (
     channel: 'email' | 'sms',
     target: string,
@@ -130,10 +133,25 @@ export const api = {
     captchaId: string,
     captchaCode: string
   ) =>
-    request<{ success: boolean; user?: SessionUser; token?: string; expiresAt?: number }>('/api/auth', {
+    request<{
+      success: boolean;
+      needsPassword?: boolean;
+      setupToken?: string;
+      user?: SessionUser;
+      token?: string;
+      expiresAt?: number;
+    }>('/api/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'code', channel, target, code, captchaId, captchaCode }),
+    }),
+
+  /** 新用户验证码通过后设置密码，写入邮箱/手机号和密码并登录 */
+  completeCodeSignup: (setupToken: string, password: string, confirm: string) =>
+    request<{ success: boolean; user?: SessionUser; token?: string; expiresAt?: number }>('/api/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'setup', setupToken, password, confirm }),
     }),
 
   /** 本机一键登录：用设备凭证换发会话 */

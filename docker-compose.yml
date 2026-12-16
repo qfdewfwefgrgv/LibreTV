@@ -10,7 +10,7 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"
-    # 账号数据持久化：注册账号写入 /app/data/users.json，重建容器不丢
+    # 账号数据持久化：邮箱、手机号、密码分表写入 /app/data/accounts.sqlite，重建容器不丢
     volumes:
       - libretv-data:/app/data
     environment:

@@ -13,19 +13,21 @@ import {
 } from '@/lib/auth';
 import { verifyCaptcha } from '@/lib/captcha';
 import { normalizeTarget, verifyOtp } from '@/lib/otp';
+import { consumeSignupTicket, issueSignupTicket, peekSignupTicket } from '@/lib/signup-ticket';
 import {
-  ensureContactUser,
   ensureDeveloper,
   ensureAdmin,
+  findByContact,
   findById,
   registerUser,
+  registerVerifiedContact,
   toIdentity,
   verifyCredentials,
 } from '@/lib/users';
 
 export const runtime = 'nodejs';
 
-type AuthMode = 'guest' | 'login' | 'register' | 'code' | 'device';
+type AuthMode = 'guest' | 'login' | 'register' | 'code' | 'setup' | 'device';
 
 interface AuthBody {
   mode?: AuthMode;
@@ -39,6 +41,9 @@ interface AuthBody {
   channel?: 'email' | 'sms';
   target?: string;
   code?: string;
+  /** 新用户设密：验证码通过后下发的一次性凭证 */
+  setupToken?: string;
+  confirm?: string;
   captchaId?: string;
   captchaCode?: string;
 }
@@ -135,6 +140,26 @@ export async function POST(req: Request) {
   const password = String(body.password ?? '');
   const username = String(body.username ?? '').trim();
 
+  // —— 新用户设密：验证码已经核销，凭一次性凭证写入账号，不再要图片验证码 ——
+  if (mode === 'setup') {
+    const ticket = peekSignupTicket(body.setupToken);
+    if (!ticket) {
+      return NextResponse.json({ success: false, error: '设置密码已过期，请重新获取验证码' }, { status: 400 });
+    }
+    const confirm = String(body.confirm ?? '');
+    if (password.length < 6) {
+      return NextResponse.json({ success: false, error: '密码至少 6 位' }, { status: 400 });
+    }
+    if (password !== confirm) {
+      return NextResponse.json({ success: false, error: '两次输入的密码不一致' }, { status: 400 });
+    }
+    const { user, error } = registerVerifiedContact(ticket.channel, ticket.target, password);
+    if (!user) return NextResponse.json({ success: false, error: error ?? '注册失败' }, { status: 400 });
+    consumeSignupTicket(body.setupToken);
+    clearRateLimit(ip);
+    return withSession(toIdentity(user), req);
+  }
+
   // —— 访客登录：只校验口令（默认 libretv），免图形验证码 ——
   if (mode === 'guest') {
     if (!checkGuestCode(password)) {
@@ -162,9 +187,15 @@ export async function POST(req: Request) {
     if (!verdict.ok) {
       return NextResponse.json({ success: false, error: verdict.error }, { status: 401 });
     }
-    const user = ensureContactUser(channel, normalized.target);
+    const existing = findByContact(channel, normalized.target);
+    if (existing) {
+      clearRateLimit(ip);
+      return withSession(toIdentity(existing), req);
+    }
+    // 新用户：先不入库。前端弹出设密，提交后再把邮箱/手机号和密码写入数据库。
+    const setupToken = issueSignupTicket(channel, normalized.target);
     clearRateLimit(ip);
-    return withSession(toIdentity(user), req);
+    return NextResponse.json({ success: true, needsPassword: true, setupToken });
   }
 
   if (mode === 'register') {
