@@ -45,6 +45,11 @@ services:
       # - 60S_API_BASE=https://60s.crystelf.top
       # 可选：访客口令（默认 libretv，访客输入该口令即可登录）
       # - GUEST_CODE=libretv
+      # 微信 / QQ 官方授权。只写在 .env 里还不够，必须传到容器里才会跳转授权。
+      - WECHAT_APP_ID=${WECHAT_APP_ID:-}
+      - WECHAT_APP_SECRET=${WECHAT_APP_SECRET:-}
+      - QQ_APP_ID=${QQ_APP_ID:-}
+      - QQ_APP_KEY=${QQ_APP_KEY:-}
 
 volumes:
   libretv-data:

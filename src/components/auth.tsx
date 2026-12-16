@@ -430,39 +430,31 @@ function LoginModal({
   };
 
   const startProvider = async (provider: 'wechat' | 'qq', mode: 'direct' | 'qr') => {
-    const official = provider === 'wechat' ? capabilities?.wechat : capabilities?.qq;
-    if (official) {
-      window.location.href = `/api/auth/oauth/${provider}`;
-      return;
-    }
-    // 手机上扫自己屏幕上的码没有意义，微信/QQ 按钮也是一点就登录。
-    const phone = window.matchMedia('(max-width: 768px)').matches;
-    if (mode === 'direct' || phone) {
+    if (mode === 'qr') {
       setError('');
       setLoading(true);
       try {
-        const r = await api.loginWithProvider(provider);
-        toast(provider === 'wechat' ? '微信登录成功' : 'QQ 登录成功', 'success');
-        onSuccess(r.user ?? null);
+        const r = await api.createScan(provider);
+        setAdminMode(false);
+        setPendingSetup(null);
+        setScan({ provider, ticket: r.ticket, image: r.image, url: r.url });
       } catch (err) {
-        setError(err instanceof Error ? err.message : '登录失败');
+        setError(err instanceof Error ? err.message : '二维码生成失败');
       } finally {
         setLoading(false);
       }
       return;
     }
-    setError('');
-    setLoading(true);
-    try {
-      const r = await api.createScan(provider);
-      setAdminMode(false);
-      setPendingSetup(null);
-      setScan({ provider, ticket: r.ticket, image: r.image, url: r.url });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '二维码生成失败');
-    } finally {
-      setLoading(false);
+    const official = provider === 'wechat' ? capabilities?.wechat : capabilities?.qq;
+    if (!official) {
+      setError(
+        provider === 'wechat'
+          ? '还不能跳转微信授权：服务器没有配置 WECHAT_APP_ID 和 WECHAT_APP_SECRET。未授权不会直接登录。'
+          : '还不能跳转 QQ 授权：服务器没有配置 QQ_APP_ID 和 QQ_APP_KEY。未授权不会直接登录。'
+      );
+      return;
     }
+    window.location.assign(`/api/auth/oauth/${provider}`);
   };
 
   return (
@@ -841,10 +833,10 @@ function LoginModal({
 
               <div className="grid grid-cols-2 gap-2">
                 <button type="button" onClick={() => startProvider('wechat', 'direct')} disabled={loading} className="btn-ghost w-full">
-                  微信登录
+                  微信授权登录
                 </button>
                 <button type="button" onClick={() => startProvider('qq', 'direct')} disabled={loading} className="btn-ghost w-full">
-                  QQ 登录
+                  QQ 授权登录
                 </button>
                 <button type="button" onClick={() => startProvider('wechat', 'qr')} disabled={loading} className="btn-ghost w-full">
                   微信扫码登录
@@ -853,6 +845,9 @@ function LoginModal({
                   QQ 扫码登录
                 </button>
               </div>
+              <p className="text-[11px] leading-relaxed text-faint">
+                授权登录会跳到微信或 QQ，用手机上已经登录的账号确认。没有完成授权不会登录成功。
+              </p>
               {!adminMode && (
                 <button
                   type="button"

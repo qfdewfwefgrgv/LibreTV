@@ -34,7 +34,41 @@ export function readOAuthState(state: string | undefined, provider: OAuthProvide
   }
 }
 
-export function oauthStartUrl(provider: OAuthProvider, redirectUri: string, state: string): string {
+export interface OAuthClient {
+  /** 手机浏览器 */
+  mobile: boolean;
+  /** 微信内置浏览器，才能拉起当前微信账号确认 */
+  inWechat: boolean;
+}
+
+export function readOAuthClient(req: Request): OAuthClient {
+  const ua = req.headers.get('user-agent') || '';
+  return {
+    mobile: /Android|iPhone|iPad|Mobile/i.test(ua),
+    inWechat: /MicroMessenger/i.test(ua),
+  };
+}
+
+/**
+ * 官方授权地址。
+ * 微信：在微信里打开时走网页授权，用当前登录的微信确认；电脑上走开放平台扫码。
+ * QQ：手机上带 display=mobile，由 QQ 拉起已登录的账号确认。
+ */
+export function oauthStartUrl(
+  provider: OAuthProvider,
+  redirectUri: string,
+  state: string,
+  client: OAuthClient = { mobile: false, inWechat: false }
+): string {
+  if (provider === 'wechat' && client.inWechat) {
+    const url = new URL('https://open.weixin.qq.com/connect/oauth2/authorize');
+    url.searchParams.set('appid', process.env.WECHAT_APP_ID || '');
+    url.searchParams.set('redirect_uri', redirectUri);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', 'snsapi_userinfo');
+    url.searchParams.set('state', state);
+    return `${url.toString()}#wechat_redirect`;
+  }
   if (provider === 'wechat') {
     const url = new URL('https://open.weixin.qq.com/connect/qrconnect');
     url.searchParams.set('appid', process.env.WECHAT_APP_ID || '');
@@ -50,6 +84,7 @@ export function oauthStartUrl(provider: OAuthProvider, redirectUri: string, stat
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('state', state);
   url.searchParams.set('scope', 'get_user_info');
+  if (client.mobile) url.searchParams.set('display', 'mobile');
   return url.toString();
 }
 
