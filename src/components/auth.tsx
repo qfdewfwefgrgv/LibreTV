@@ -201,6 +201,10 @@ function LoginModal({
   );
   /** 管理员账号登录，成功后才能看最近访客和平台参数 */
   const [adminMode, setAdminMode] = useState(false);
+  /** 站内扫码：电脑出示二维码，手机确认后轮询到同一账号 */
+  const [scan, setScan] = useState<{ provider: 'wechat' | 'qq'; ticket: string; image: string; url: string } | null>(
+    null
+  );
   /** 验证码发送后是否处于「开发模式」（未配置真实通道，验证码已打印到服务端日志） */
   const [devMode, setDevMode] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -223,6 +227,33 @@ function LoginModal({
   useEffect(() => {
     inputRef.current?.focus();
   }, [tab, channel, pendingSetup, adminMode]);
+
+  useEffect(() => {
+    if (!scan) return;
+    let stop = false;
+    const timer = setInterval(() => {
+      void api
+        .pollScan(scan.ticket)
+        .then((r) => {
+          if (stop) return;
+          if (r.status === 'confirmed') {
+            stop = true;
+            onSuccess(r.user ?? null);
+          } else if (r.status === 'expired') {
+            stop = true;
+            setScan(null);
+            setError('二维码已过期，请重新打开扫码登录');
+          }
+        })
+        .catch(() => {
+          // 轮询失败时下一拍再试，不打断二维码
+        });
+    }, 2000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, [scan, onSuccess]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -396,14 +427,24 @@ function LoginModal({
     }
   };
 
-  const oauthNotice = (label: '微信' | 'QQ') => {
-    const enabled = label === '微信' ? capabilities?.wechat : capabilities?.qq;
-    if (enabled) {
-      toast(`${label}登录已配置凭据，接入流程将在下一版本开放`, 'info');
+  const startScan = async (provider: 'wechat' | 'qq') => {
+    const official = provider === 'wechat' ? capabilities?.wechat : capabilities?.qq;
+    if (official) {
+      window.location.href = `/api/auth/oauth/${provider}`;
       return;
     }
-    const keys = label === '微信' ? 'WECHAT_APP_ID / WECHAT_APP_SECRET' : 'QQ_APP_ID / QQ_APP_KEY';
-    toast(`${label}登录未开通：需配置 ${keys}，且开放平台回调域名需已备案`, 'info');
+    setError('');
+    setLoading(true);
+    try {
+      const r = await api.createScan(provider);
+      setAdminMode(false);
+      setPendingSetup(null);
+      setScan({ provider, ticket: r.ticket, image: r.image, url: r.url });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '二维码生成失败');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -445,6 +486,33 @@ function LoginModal({
               </button>
             </div>
 
+            {scan ? (
+              <div className="text-center">
+                <button
+                  type="button"
+                  className="text-xs text-muted hover:text-content"
+                  onClick={() => setScan(null)}
+                >
+                  返回
+                </button>
+                <h3 className="text-sm font-medium text-content mt-2">
+                  {scan.provider === 'wechat' ? '微信扫码登录' : 'QQ 扫码登录'}
+                </h3>
+                <p className="text-xs text-faint mt-1">
+                  用手机扫码，在打开的页面登录并点确认。这台电脑会登录成同一个账号。
+                </p>
+                <div className="mx-auto mt-4 w-fit rounded-lg bg-white p-3">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={scan.image} alt="登录二维码" width={220} height={220} className="block h-[220px] w-[220px]" />
+                </div>
+                <p className="text-xs text-muted mt-3">等待手机确认…</p>
+                <a href={scan.url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-accent hover:underline">
+                  在本机打开确认页
+                </a>
+                {error && <p className="text-sm text-danger mt-3">{error}</p>}
+              </div>
+            ) : (
+            <>
             {adminMode ? (
               <div className="mb-4">
                 <button
@@ -754,16 +822,16 @@ function LoginModal({
               </button>
 
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={() => oauthNotice('微信')} className="btn-ghost w-full">
+                <button type="button" onClick={() => startScan('wechat')} disabled={loading} className="btn-ghost w-full">
                   微信登录
                 </button>
-                <button type="button" onClick={() => oauthNotice('QQ')} className="btn-ghost w-full">
+                <button type="button" onClick={() => startScan('qq')} disabled={loading} className="btn-ghost w-full">
                   QQ 登录
                 </button>
-                <button type="button" onClick={() => oauthNotice('微信')} className="btn-ghost w-full">
+                <button type="button" onClick={() => startScan('wechat')} disabled={loading} className="btn-ghost w-full">
                   微信扫码登录
                 </button>
-                <button type="button" onClick={() => oauthNotice('QQ')} className="btn-ghost w-full">
+                <button type="button" onClick={() => startScan('qq')} disabled={loading} className="btn-ghost w-full">
                   QQ 扫码登录
                 </button>
               </div>
@@ -787,6 +855,8 @@ function LoginModal({
             <div className="mt-4 flex items-center justify-end">
               <span className="text-[11px] text-faint">登录即表示同意仅用于本站访问</span>
             </div>
+            </>
+            )}
           </>
         )}
       </div>

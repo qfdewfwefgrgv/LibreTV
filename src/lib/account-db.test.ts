@@ -36,7 +36,14 @@ describe('账号库', () => {
     const tables = database
       .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
       .all() as { name: string }[];
-    expect(tables.map((t) => t.name)).toEqual(['user_emails', 'user_phones', 'users', 'visits']);
+    expect(tables.map((t) => t.name)).toEqual([
+      'scan_tickets',
+      'user_emails',
+      'user_oauth',
+      'user_phones',
+      'users',
+      'visits',
+    ]);
 
     const email = database.prepare('SELECT email, user_id FROM user_emails').get() as {
       email: string;

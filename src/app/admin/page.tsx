@@ -23,6 +23,10 @@ const METHOD_LABEL: Record<string, string> = {
   setup: '验证码注册',
   register: '注册',
   device: '本机登录',
+  wechat: '微信登录',
+  qq: 'QQ 登录',
+  'scan-wechat': '微信扫码',
+  'scan-qq': 'QQ 扫码',
 };
 
 function formatTime(ts: number) {

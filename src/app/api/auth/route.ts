@@ -1,18 +1,15 @@
 import { NextResponse } from 'next/server';
 import {
-  DEVICE_COOKIE,
   SESSION_COOKIE,
   checkGuestCode,
   checkRateLimit,
   clearRateLimit,
   readDeviceIdentity,
   sessionIdentityFromRequest,
-  signDeviceToken,
-  signSessionFor,
   type SessionIdentity,
 } from '@/lib/auth';
-import { recordVisit } from '@/lib/account-db';
 import { verifyCaptcha } from '@/lib/captcha';
+import { createSession, writeSessionCookies } from '@/lib/session-attach';
 import { normalizeTarget, verifyOtp } from '@/lib/otp';
 import { consumeSignupTicket, issueSignupTicket, peekSignupTicket } from '@/lib/signup-ticket';
 import {
@@ -49,47 +46,21 @@ interface AuthBody {
   captchaCode?: string;
 }
 
-function secureCookie(req: Request): boolean {
-  if (process.env.COOKIE_SECURE === 'true') return true;
-  if (process.env.COOKIE_SECURE === 'false') return false;
-  // 不能依赖 req.url（Next Route Handler 中是内部转发地址），按反代传来的协议判断
-  return (req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() ?? 'http') === 'https';
-}
-
 /**
  * 签发会话，并顺带下发「本机免密凭证」。
  * 设备凭证只用于下次点「本机一键登录」换发会话，不能直接当 session 使用。
  */
 function withSession(identity: SessionIdentity, req: Request, method: string) {
-  try {
-    recordVisit({
-      username: identity.username,
-      role: identity.role,
-      method,
-      ip: clientIp(req),
-    });
-  } catch {
-    // 访客记录写失败不影响登录
-  }
-  const { token, expiresAt } = signSessionFor(identity);
-  const device = signDeviceToken(identity);
+  const packed = createSession(identity, req, method);
   // token 同时下发到响应体，供外部/移动端存储后通过 Authorization: Bearer 调用 API；
   // 浏览器侧仍以 httpOnly Cookie 为准（防 XSS 窃取）。
-  const res = NextResponse.json({ success: true, user: identity, token, expiresAt });
-  res.cookies.set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: secureCookie(req),
-    maxAge: Math.floor((expiresAt - Date.now()) / 1000),
-    path: '/',
+  const res = NextResponse.json({
+    success: true,
+    user: identity,
+    token: packed.session.token,
+    expiresAt: packed.session.expiresAt,
   });
-  res.cookies.set(DEVICE_COOKIE, device.token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: secureCookie(req),
-    maxAge: Math.floor((device.expiresAt - Date.now()) / 1000),
-    path: '/',
-  });
+  writeSessionCookies(res, packed);
   return res;
 }
 
