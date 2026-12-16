@@ -1,0 +1,120 @@
+import crypto from 'node:crypto';
+import { getSessionSecret } from './auth';
+
+export type OAuthProvider = 'wechat' | 'qq';
+
+const STATE_TTL_MS = 10 * 60 * 1000;
+
+export function oauthConfigured(provider: OAuthProvider): boolean {
+  if (provider === 'wechat') return Boolean(process.env.WECHAT_APP_ID && process.env.WECHAT_APP_SECRET);
+  return Boolean(process.env.QQ_APP_ID && process.env.QQ_APP_KEY);
+}
+
+export function signOAuthState(provider: OAuthProvider): string {
+  const body = Buffer.from(
+    JSON.stringify({ provider, exp: Date.now() + STATE_TTL_MS, nonce: crypto.randomBytes(8).toString('hex') }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function readOAuthState(state: string | undefined, provider: OAuthProvider): boolean {
+  const [body, sig] = String(state || '').split('.');
+  if (!body || !sig) return false;
+  const expected = crypto.createHmac('sha256', getSessionSecret()).update(body).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { provider?: string; exp?: number };
+    return parsed.provider === provider && typeof parsed.exp === 'number' && parsed.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+export function oauthStartUrl(provider: OAuthProvider, redirectUri: string, state: string): string {
+  if (provider === 'wechat') {
+    const url = new URL('https://open.weixin.qq.com/connect/qrconnect');
+    url.searchParams.set('appid', process.env.WECHAT_APP_ID || '');
+    url.searchParams.set('redirect_uri', redirectUri);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', 'snsapi_login');
+    url.searchParams.set('state', state);
+    return `${url.toString()}#wechat_redirect`;
+  }
+  const url = new URL('https://graph.qq.com/oauth2.0/authorize');
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('client_id', process.env.QQ_APP_ID || '');
+  url.searchParams.set('redirect_uri', redirectUri);
+  url.searchParams.set('state', state);
+  url.searchParams.set('scope', 'get_user_info');
+  return url.toString();
+}
+
+async function readJson(res: Response): Promise<Record<string, unknown>> {
+  const data: unknown = await res.json();
+  return typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
+}
+
+/** 用授权码换 openid 和昵称。失败抛出中文原因，不返回令牌。 */
+export async function exchangeOAuthCode(
+  provider: OAuthProvider,
+  code: string,
+  redirectUri: string
+): Promise<{ openid: string; name: string }> {
+  if (provider === 'wechat') {
+    const tokenUrl = new URL('https://api.weixin.qq.com/sns/oauth2/access_token');
+    tokenUrl.searchParams.set('appid', process.env.WECHAT_APP_ID || '');
+    tokenUrl.searchParams.set('secret', process.env.WECHAT_APP_SECRET || '');
+    tokenUrl.searchParams.set('code', code);
+    tokenUrl.searchParams.set('grant_type', 'authorization_code');
+    const token = await readJson(await fetch(tokenUrl, { signal: AbortSignal.timeout(8000) }));
+    if (typeof token.openid !== 'string' || typeof token.access_token !== 'string') {
+      throw new Error('微信没有返回登录身份');
+    }
+    let name = '微信用户';
+    try {
+      const infoUrl = new URL('https://api.weixin.qq.com/sns/userinfo');
+      infoUrl.searchParams.set('access_token', token.access_token);
+      infoUrl.searchParams.set('openid', token.openid);
+      infoUrl.searchParams.set('lang', 'zh_CN');
+      const info = await readJson(await fetch(infoUrl, { signal: AbortSignal.timeout(8000) }));
+      if (typeof info.nickname === 'string' && info.nickname.trim()) name = info.nickname.trim();
+    } catch {
+      // 昵称拿不到也能登录
+    }
+    return { openid: token.openid, name };
+  }
+
+  const tokenUrl = new URL('https://graph.qq.com/oauth2.0/token');
+  tokenUrl.searchParams.set('grant_type', 'authorization_code');
+  tokenUrl.searchParams.set('client_id', process.env.QQ_APP_ID || '');
+  tokenUrl.searchParams.set('client_secret', process.env.QQ_APP_KEY || '');
+  tokenUrl.searchParams.set('code', code);
+  tokenUrl.searchParams.set('redirect_uri', redirectUri);
+  const tokenText = await (await fetch(tokenUrl, { signal: AbortSignal.timeout(8000) })).text();
+  const accessToken = new URLSearchParams(tokenText).get('access_token');
+  if (!accessToken) throw new Error('QQ 没有返回登录身份');
+  const meText = await (
+    await fetch(`https://graph.qq.com/oauth2.0/me?access_token=${encodeURIComponent(accessToken)}`, {
+      signal: AbortSignal.timeout(8000),
+    })
+  ).text();
+  const matched = meText.match(/\{[\s\S]*\}/);
+  const me = matched ? (JSON.parse(matched[0]) as { openid?: string }) : {};
+  if (!me.openid) throw new Error('QQ 没有返回登录身份');
+  let name = 'QQ用户';
+  try {
+    const infoUrl = new URL('https://graph.qq.com/user/get_user_info');
+    infoUrl.searchParams.set('access_token', accessToken);
+    infoUrl.searchParams.set('oauth_consumer_key', process.env.QQ_APP_ID || '');
+    infoUrl.searchParams.set('openid', me.openid);
+    const info = await readJson(await fetch(infoUrl, { signal: AbortSignal.timeout(8000) }));
+    if (typeof info.nickname === 'string' && info.nickname.trim()) name = info.nickname.trim();
+  } catch {
+    // 昵称拿不到也能登录
+  }
+  return { openid: me.openid, name };
+}

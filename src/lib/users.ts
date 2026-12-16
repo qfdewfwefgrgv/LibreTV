@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import {
+  getOAuthUser,
   getUserByEmail,
   getUserById,
   getUserByPhone,
   getUserByUsername,
   insertUser,
+  linkOAuth,
   listStoredUsers,
   updateUserRole,
 } from './account-db';
@@ -279,6 +281,26 @@ export function setUserRole(
   }
   updateUserRole(target.id, role);
   return { user: toPublic({ ...target, role }) };
+}
+
+/** 微信 / QQ 首次登录建号，再次登录返回同一个账号。密码是随机的，不交给用户。 */
+export function loginWithOAuth(provider: 'wechat' | 'qq', openid: string, displayName: string): StoredUser {
+  const existing = getOAuthUser(provider, openid);
+  if (existing) return existing;
+  const fallback = provider === 'wechat' ? '微信用户' : 'QQ用户';
+  const username = uniqueUsername(displayName.trim() || fallback);
+  const salt = crypto.randomBytes(16).toString('hex');
+  const user: StoredUser = {
+    id: crypto.randomUUID(),
+    username,
+    passwordHash: hashPassword(crypto.randomBytes(24).toString('base64url'), salt),
+    salt,
+    role: 'user',
+    createdAt: Date.now(),
+  };
+  insertUser(user);
+  linkOAuth(provider, openid, user.id);
+  return user;
 }
 
 export function toIdentity(u: StoredUser) {

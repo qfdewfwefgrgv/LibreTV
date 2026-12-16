@@ -20,9 +20,13 @@ export function isPasswordConfigured(): boolean {
   return getPassword().length > 0;
 }
 
-function getSecret(): string {
+export function getSessionSecret(): string {
   if (process.env.PROXY_SECRET) return process.env.PROXY_SECRET;
   return crypto.createHash('sha256').update(getPassword() + ':libretv::session-salt').digest('hex');
+}
+
+function getSecret(): string {
+  return getSessionSecret();
 }
 
 function hmac(payload: string): string {

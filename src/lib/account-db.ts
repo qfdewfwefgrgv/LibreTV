@@ -13,6 +13,7 @@ type AccountDatabase = InstanceType<typeof DatabaseSync>;
  * - users：账号与密码
  * - user_emails：已验证邮箱
  * - user_phones：已验证手机号
+ * - user_oauth：微信 / QQ 的 openid
  * 首次打开时，若旁边还有旧的 users.json，会导入一次。
  */
 
@@ -100,6 +101,21 @@ function createSchema(database: AccountDatabase) {
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS visits_created_at ON visits(created_at);
+    CREATE TABLE IF NOT EXISTS scan_tickets (
+      id TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      sub TEXT,
+      username TEXT,
+      role TEXT,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS user_oauth (
+      provider TEXT NOT NULL,
+      openid TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id),
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (provider, openid)
+    );
   `);
 }
 
@@ -199,6 +215,21 @@ export function getUserByEmail(email: string): StoredUser | null {
   if (!value) return null;
   const row = getAccountDb().prepare(`${USER_SELECT} WHERE e.email = ? COLLATE NOCASE`).get(value) as UserRow | undefined;
   return row ? rowToUser(row) : null;
+}
+
+export function getOAuthUser(provider: string, openid: string): StoredUser | null {
+  const row = getAccountDb()
+    .prepare(
+      `${USER_SELECT} INNER JOIN user_oauth o ON o.user_id = u.id WHERE o.provider = ? AND o.openid = ?`
+    )
+    .get(provider, openid) as UserRow | undefined;
+  return row ? rowToUser(row) : null;
+}
+
+export function linkOAuth(provider: string, openid: string, userId: string) {
+  getAccountDb()
+    .prepare('INSERT INTO user_oauth (provider, openid, user_id, created_at) VALUES (?, ?, ?, ?)')
+    .run(provider, openid, userId, Date.now());
 }
 
 export function getUserByPhone(phone: string): StoredUser | null {
