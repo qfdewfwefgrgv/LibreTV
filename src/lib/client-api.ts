@@ -176,6 +176,14 @@ export const api = {
       body: JSON.stringify({ ticket }),
     }),
 
+  /** 没配开放平台时，微信/QQ 一点就登录，cookie 记住同一个账号 */
+  loginWithProvider: (provider: 'wechat' | 'qq') =>
+    request<{ success: boolean; user?: SessionUser }>('/api/auth/provider', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider }),
+    }),
+
   /** 本机一键登录：用设备凭证换发会话 */
   loginByDevice: () =>
     request<{ success: boolean; user?: SessionUser; token?: string; expiresAt?: number }>('/api/auth', {
