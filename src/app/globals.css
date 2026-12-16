@@ -433,6 +433,11 @@ body {
   to   { transform: scaleX(1); }
 }
 
+/* 登录、设置等面板打开时，右下角三个快捷入口不盖在功能上面 */
+html[data-hide-corner]:not([data-hide-corner='0']) [data-corner-actions] {
+  display: none !important;
+}
+
 /* —— 无障碍：装饰性动效在「减少动态效果」下停掉，功能性反馈（spinner 等）保留 —— */
 @media (prefers-reduced-motion: reduce) {
   .aurora-layer::before,

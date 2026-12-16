@@ -15,6 +15,7 @@ import { applyEnvPresets } from '@/lib/subscription-sync';
 import type { AuthStatusResponse, SessionUser } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { useToast } from './toast';
+import { useHideCornerActions } from './hide-corner';
 
 /**
  * 认证上下文：
@@ -208,6 +209,7 @@ function LoginModal({
   /** 验证码发送后是否处于「开发模式」（未配置真实通道，验证码已打印到服务端日志） */
   const [devMode, setDevMode] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  useHideCornerActions(true);
 
   const reloadCaptcha = useCallback(async () => {
     try {
@@ -427,10 +429,26 @@ function LoginModal({
     }
   };
 
-  const startScan = async (provider: 'wechat' | 'qq') => {
+  const startProvider = async (provider: 'wechat' | 'qq', mode: 'direct' | 'qr') => {
     const official = provider === 'wechat' ? capabilities?.wechat : capabilities?.qq;
     if (official) {
       window.location.href = `/api/auth/oauth/${provider}`;
+      return;
+    }
+    // 手机上扫自己屏幕上的码没有意义，微信/QQ 按钮也是一点就登录。
+    const phone = window.matchMedia('(max-width: 768px)').matches;
+    if (mode === 'direct' || phone) {
+      setError('');
+      setLoading(true);
+      try {
+        const r = await api.loginWithProvider(provider);
+        toast(provider === 'wechat' ? '微信登录成功' : 'QQ 登录成功', 'success');
+        onSuccess(r.user ?? null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '登录失败');
+      } finally {
+        setLoading(false);
+      }
       return;
     }
     setError('');
@@ -822,16 +840,16 @@ function LoginModal({
               </button>
 
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={() => startScan('wechat')} disabled={loading} className="btn-ghost w-full">
+                <button type="button" onClick={() => startProvider('wechat', 'direct')} disabled={loading} className="btn-ghost w-full">
                   微信登录
                 </button>
-                <button type="button" onClick={() => startScan('qq')} disabled={loading} className="btn-ghost w-full">
+                <button type="button" onClick={() => startProvider('qq', 'direct')} disabled={loading} className="btn-ghost w-full">
                   QQ 登录
                 </button>
-                <button type="button" onClick={() => startScan('wechat')} disabled={loading} className="btn-ghost w-full">
+                <button type="button" onClick={() => startProvider('wechat', 'qr')} disabled={loading} className="btn-ghost w-full">
                   微信扫码登录
                 </button>
-                <button type="button" onClick={() => startScan('qq')} disabled={loading} className="btn-ghost w-full">
+                <button type="button" onClick={() => startProvider('qq', 'qr')} disabled={loading} className="btn-ghost w-full">
                   QQ 扫码登录
                 </button>
               </div>
