@@ -164,7 +164,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
           <div className="flex-1 sm:hidden" />
 
           <nav className="flex items-center gap-1 ml-auto">
-            <HeaderLink href="/space" active={pathname === '/space'} className="hidden sm:inline-flex">
+            <HeaderLink href="/space" active={pathname === '/space'} className="hidden lg:inline-flex">
               探索宇宙
             </HeaderLink>
             <HeaderLink href="/live" active={pathname === '/live'}>
@@ -174,25 +174,26 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               游戏
             </HeaderLink>
             <HeaderLink href="/ai" active={pathname === '/ai'}>
-              AI
+              拥抱AI
             </HeaderLink>
-            <HeaderLink href="/comic" active={pathname === '/comic'} className="hidden sm:inline-flex">
+            <HeaderLink href="/comic" active={pathname === '/comic'} className="hidden lg:inline-flex">
               漫画
             </HeaderLink>
-            <HeaderLink href="/github" active={pathname === '/github'} className="hidden sm:inline-flex">
+            <HeaderLink href="/github" active={pathname === '/github'} className="hidden lg:inline-flex">
               GitHub
             </HeaderLink>
-            {/* 小屏空间紧张：这两项与「关于」收进「更多」菜单，平板起直接平铺 */}
-            <HeaderLink href="/short" active={pathname === '/short'} className="hidden sm:inline-flex">
+            {/* 导航项多，窄屏平铺会挤到重叠：1920 以下只留「直播 / 游戏 / AI」，
+                其余全部收进「更多」菜单，lg 起才平铺 */}
+            <HeaderLink href="/short" active={pathname === '/short'} className="hidden lg:inline-flex">
               短视频
             </HeaderLink>
-            <HeaderLink href="/platform-live" active={pathname === '/platform-live'} className="hidden sm:inline-flex">
+            <HeaderLink href="/platform-live" active={pathname === '/platform-live'} className="hidden lg:inline-flex">
               平台直播
             </HeaderLink>
-            <HeaderLink href="/about" active={pathname === '/about'} className="hidden sm:inline-flex">
+            <HeaderLink href="/about" active={pathname === '/about'} className="hidden lg:inline-flex">
               关于
             </HeaderLink>
-            <div ref={moreRef} className="relative sm:hidden">
+            <div ref={moreRef} className="relative lg:hidden">
               <IconButton label="更多导航" onClick={() => setMoreOpen((v) => !v)}>
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
@@ -203,7 +204,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
                   {[
                     { href: '/space', label: '探索宇宙' },
                     { href: '/game', label: '游戏中心' },
-                    { href: '/ai', label: 'AI 模型库' },
+                    { href: '/ai', label: '拥抱AI' },
                     { href: '/comic', label: '漫画' },
                     { href: '/github', label: 'GitHub 榜单' },
                     { href: '/short', label: '短视频' },
@@ -281,7 +282,7 @@ function HeaderLink({
   reload?: boolean;
 }) {
   const classes = cn(
-    'px-2.5 py-1.5 rounded-md text-sm transition-colors',
+    'shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-md text-sm transition-colors',
     active ? 'text-content bg-hover' : 'text-muted hover:text-content',
     className
   );

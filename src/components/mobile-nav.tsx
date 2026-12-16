@@ -24,7 +24,7 @@ const TABS: { href: string; label: string; icon: IconName }[] = [
   { href: '/music', label: '音乐', icon: 'music' },
   { href: '/live', label: '直播', icon: 'live' },
   { href: '/game', label: '游戏', icon: 'playCircle' },
-  { href: '/ai', label: 'AI', icon: 'bolt' },
+  { href: '/ai', label: '拥抱AI', icon: 'bolt' },
   { href: '/comic', label: '漫画', icon: 'book' },
 ];
 
@@ -84,7 +84,7 @@ export function MobileNav() {
                   )}
                 />
                 <Icon name={tab.icon} className="h-[22px] w-[22px]" />
-                <span className="text-[11px] leading-none">{tab.label}</span>
+                <span className="whitespace-nowrap text-[11px] leading-none">{tab.label}</span>
               </Link>
             );
           })}
