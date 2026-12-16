@@ -31,12 +31,12 @@ afterAll(() => {
 });
 
 describe('账号库', () => {
-  it('分成 users、user_emails、user_phones 三张表，并导入旧的 users.json', () => {
+  it('分成账号表和访客表，并导入旧的 users.json', () => {
     const database = getAccountDb();
     const tables = database
       .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
       .all() as { name: string }[];
-    expect(tables.map((t) => t.name)).toEqual(['user_emails', 'user_phones', 'users']);
+    expect(tables.map((t) => t.name)).toEqual(['user_emails', 'user_phones', 'users', 'visits']);
 
     const email = database.prepare('SELECT email, user_id FROM user_emails').get() as {
       email: string;

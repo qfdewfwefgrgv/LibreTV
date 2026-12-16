@@ -1,6 +1,6 @@
 'use client';
 
-import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, SessionUser, ManagedUser } from './types';
+import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, SessionUser, ManagedUser, AdminOverview } from './types';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -199,6 +199,17 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'login', username, password, captchaId, captchaCode }),
     }),
+
+  /** 管理员登录：只有管理员或开发者能通过，成功后可看平台信息 */
+  loginAdmin: (username: string, password: string, captchaId: string, captchaCode: string) =>
+    request<{ success: boolean; user?: SessionUser; token?: string; expiresAt?: number }>('/api/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'admin', username, password, captchaId, captchaCode }),
+    }),
+
+  /** 最近访客和平台参数（仅管理员 / 开发者） */
+  adminOverview: () => request<AdminOverview & { success: boolean }>('/api/admin/overview'),
 
   /** 当前会话身份 */
   me: () => request<{ success: boolean; verified: boolean; user: SessionUser | null }>('/api/auth'),

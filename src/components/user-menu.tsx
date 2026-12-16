@@ -78,14 +78,24 @@ export function UserMenu() {
             <p className="text-[11px] text-faint">{ROLE_LABEL[role] ?? role}</p>
           </div>
           {isManager && (
-            <Link
-              href="/admin/users"
-              role="menuitem"
-              onClick={() => setOpen(false)}
-              className="block px-2 py-1.5 rounded-md text-sm text-muted hover:text-accent hover:bg-hover"
-            >
-              用户管理
-            </Link>
+            <>
+              <Link
+                href="/admin"
+                role="menuitem"
+                onClick={() => setOpen(false)}
+                className="block px-2 py-1.5 rounded-md text-sm text-muted hover:text-accent hover:bg-hover"
+              >
+                最近访客
+              </Link>
+              <Link
+                href="/admin/users"
+                role="menuitem"
+                onClick={() => setOpen(false)}
+                className="block px-2 py-1.5 rounded-md text-sm text-muted hover:text-accent hover:bg-hover"
+              >
+                用户管理
+              </Link>
+            </>
           )}
           <button
             role="menuitem"

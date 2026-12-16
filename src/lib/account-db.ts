@@ -91,6 +91,15 @@ function createSchema(database: AccountDatabase) {
       verified_at INTEGER NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS visits (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      role TEXT NOT NULL,
+      method TEXT NOT NULL,
+      ip TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS visits_created_at ON visits(created_at);
   `);
 }
 
@@ -227,4 +236,58 @@ export function insertUser(user: StoredUser) {
 
 export function updateUserRole(id: string, role: StoredRole) {
   getAccountDb().prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
+}
+
+export interface VisitRow {
+  id: string;
+  username: string;
+  role: string;
+  method: string;
+  ip: string;
+  createdAt: number;
+}
+
+const MAX_VISITS = 300;
+
+/** 登录成功记一条。只给管理员查看，失败不影响登录本身。 */
+export function recordVisit(input: { username: string; role: string; method: string; ip: string }) {
+  const database = getAccountDb();
+  const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  database
+    .prepare('INSERT INTO visits (id, username, role, method, ip, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(id, input.username.slice(0, 40), input.role, input.method, input.ip.slice(0, 64), Date.now());
+  database
+    .prepare(
+      `DELETE FROM visits WHERE id NOT IN (
+         SELECT id FROM visits ORDER BY created_at DESC LIMIT ?
+       )`
+    )
+    .run(MAX_VISITS);
+}
+
+export function listRecentVisits(limit = 40): VisitRow[] {
+  const rows = getAccountDb()
+    .prepare(
+      `SELECT id, username, role, method, ip, created_at AS createdAt
+       FROM visits ORDER BY created_at DESC LIMIT ?`
+    )
+    .all(limit) as unknown as VisitRow[];
+  return rows;
+}
+
+export function accountCounts(): {
+  total: number;
+  emails: number;
+  phones: number;
+  roles: { role: string; count: number }[];
+} {
+  const database = getAccountDb();
+  const total = (database.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
+  const emails = (database.prepare('SELECT COUNT(*) AS n FROM user_emails').get() as { n: number }).n;
+  const phones = (database.prepare('SELECT COUNT(*) AS n FROM user_phones').get() as { n: number }).n;
+  const roles = database.prepare('SELECT role, COUNT(*) AS count FROM users GROUP BY role').all() as {
+    role: string;
+    count: number;
+  }[];
+  return { total, emails, phones, roles };
 }

@@ -11,6 +11,7 @@ import {
   signSessionFor,
   type SessionIdentity,
 } from '@/lib/auth';
+import { recordVisit } from '@/lib/account-db';
 import { verifyCaptcha } from '@/lib/captcha';
 import { normalizeTarget, verifyOtp } from '@/lib/otp';
 import { consumeSignupTicket, issueSignupTicket, peekSignupTicket } from '@/lib/signup-ticket';
@@ -27,7 +28,7 @@ import {
 
 export const runtime = 'nodejs';
 
-type AuthMode = 'guest' | 'login' | 'register' | 'code' | 'setup' | 'device';
+type AuthMode = 'guest' | 'login' | 'register' | 'code' | 'setup' | 'device' | 'admin';
 
 interface AuthBody {
   mode?: AuthMode;
@@ -59,7 +60,17 @@ function secureCookie(req: Request): boolean {
  * 签发会话，并顺带下发「本机免密凭证」。
  * 设备凭证只用于下次点「本机一键登录」换发会话，不能直接当 session 使用。
  */
-function withSession(identity: SessionIdentity, req: Request) {
+function withSession(identity: SessionIdentity, req: Request, method: string) {
+  try {
+    recordVisit({
+      username: identity.username,
+      role: identity.role,
+      method,
+      ip: clientIp(req),
+    });
+  } catch {
+    // 访客记录写失败不影响登录
+  }
   const { token, expiresAt } = signSessionFor(identity);
   const device = signDeviceToken(identity);
   // token 同时下发到响应体，供外部/移动端存储后通过 Authorization: Bearer 调用 API；
@@ -134,7 +145,7 @@ export async function POST(req: Request) {
       ? toIdentity(stored)
       : { sub: device.sub, username: device.username, role: device.role };
     clearRateLimit(ip);
-    return withSession(identity, req);
+    return withSession(identity, req, 'device');
   }
 
   const password = String(body.password ?? '');
@@ -157,7 +168,7 @@ export async function POST(req: Request) {
     if (!user) return NextResponse.json({ success: false, error: error ?? '注册失败' }, { status: 400 });
     consumeSignupTicket(body.setupToken);
     clearRateLimit(ip);
-    return withSession(toIdentity(user), req);
+    return withSession(toIdentity(user), req, 'setup');
   }
 
   // —— 访客登录：只校验口令（默认 libretv），免图形验证码 ——
@@ -166,7 +177,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: false, error: '访客口令错误' }, { status: 401 });
     }
     clearRateLimit(ip);
-    return withSession({ sub: 'guest', username: '访客', role: 'guest' }, req);
+    return withSession({ sub: 'guest', username: '访客', role: 'guest' }, req, 'guest');
   }
 
   // —— 图形验证码：一次性，校验后即作废 ——
@@ -190,7 +201,7 @@ export async function POST(req: Request) {
     const existing = findByContact(channel, normalized.target);
     if (existing) {
       clearRateLimit(ip);
-      return withSession(toIdentity(existing), req);
+      return withSession(toIdentity(existing), req, 'code');
     }
     // 新用户：先不入库。前端弹出设密，提交后再把邮箱/手机号和密码写入数据库。
     const setupToken = issueSignupTicket(channel, normalized.target);
@@ -216,7 +227,16 @@ export async function POST(req: Request) {
     const { user, error } = registerUser(username, password, contact);
     if (!user) return NextResponse.json({ success: false, error: error ?? '注册失败' }, { status: 400 });
     clearRateLimit(ip);
-    return withSession(toIdentity(user), req);
+    return withSession(toIdentity(user), req, 'register');
+  }
+
+  if (mode === 'admin') {
+    const user = verifyCredentials(username, password);
+    if (!user || (user.role !== 'admin' && user.role !== 'developer')) {
+      return NextResponse.json({ success: false, error: '管理员账号或密码错误' }, { status: 401 });
+    }
+    clearRateLimit(ip);
+    return withSession(toIdentity(user), req, 'admin');
   }
 
   // login
@@ -225,7 +245,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ success: false, error: '用户名或密码错误' }, { status: 401 });
   }
   clearRateLimit(ip);
-  return withSession(toIdentity(user), req);
+  return withSession(toIdentity(user), req, 'password');
 }
 
 /** GET：当前会话身份（未登录返回 user: null）。兼容 Cookie 与 Authorization: Bearer */

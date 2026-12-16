@@ -199,6 +199,8 @@ function LoginModal({
   const [pendingSetup, setPendingSetup] = useState<{ token: string; channel: ContactChannel; target: string } | null>(
     null
   );
+  /** 管理员账号登录，成功后才能看最近访客和平台参数 */
+  const [adminMode, setAdminMode] = useState(false);
   /** 验证码发送后是否处于「开发模式」（未配置真实通道，验证码已打印到服务端日志） */
   const [devMode, setDevMode] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -220,7 +222,7 @@ function LoginModal({
 
   useEffect(() => {
     inputRef.current?.focus();
-  }, [tab, channel, pendingSetup]);
+  }, [tab, channel, pendingSetup, adminMode]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -279,6 +281,25 @@ function LoginModal({
   const submit = async () => {
     if (loading) return;
     setError('');
+
+    if (adminMode) {
+      if (!username.trim()) return setError('请输入管理员账号');
+      if (!password) return setError('请输入密码');
+      if (captchaMissing()) return;
+      setLoading(true);
+      try {
+        const r = await api.loginAdmin(username.trim(), password, captchaId, captchaInput);
+        onSuccess(r.user ?? null);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '登录失败';
+        setError(msg);
+        setPassword('');
+        reloadCaptcha();
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
 
     if (pendingSetup) {
       if (password.length < 6) return setError('密码至少 6 位');
@@ -424,6 +445,25 @@ function LoginModal({
               </button>
             </div>
 
+            {adminMode ? (
+              <div className="mb-4">
+                <button
+                  type="button"
+                  className="text-xs text-muted hover:text-content"
+                  onClick={() => {
+                    setAdminMode(false);
+                    setError('');
+                    setPassword('');
+                  }}
+                >
+                  返回普通登录
+                </button>
+                <h3 className="text-sm font-medium text-content mt-2">管理员登录</h3>
+                <p className="text-xs text-faint mt-1">
+                  登录后可查看最近访客和平台参数。普通用户和访客看不到这些信息。
+                </p>
+              </div>
+            ) : (
             <div className="flex rounded-lg bg-chip p-0.5 mb-4">
               {TABS.map((t) => (
                 <button
@@ -433,6 +473,7 @@ function LoginModal({
                     setTab(t.key);
                     setError('');
                     setPendingSetup(null);
+                    setAdminMode(false);
                   }}
                   className={cn(
                     'flex-1 rounded-md py-1.5 text-sm transition-colors',
@@ -443,6 +484,7 @@ function LoginModal({
                 </button>
               ))}
             </div>
+            )}
 
             <form
               onSubmit={(e) => {
@@ -451,7 +493,29 @@ function LoginModal({
               }}
               className="space-y-3"
             >
-              {tab === 'code' && pendingSetup && (
+              {adminMode && (
+                <>
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    className="input w-full"
+                    placeholder="管理员账号"
+                    autoComplete="username"
+                  />
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="input w-full"
+                    placeholder="管理员密码"
+                    autoComplete="current-password"
+                  />
+                </>
+              )}
+
+              {!adminMode && tab === 'code' && pendingSetup && (
                 <>
                   <p className="text-sm text-content">
                     {pendingSetup.channel === 'email' ? '该邮箱' : '该手机号'}还未注册，请设置登录密码。
@@ -491,7 +555,7 @@ function LoginModal({
                 </>
               )}
 
-              {tab === 'code' && !pendingSetup && (
+              {!adminMode && tab === 'code' && !pendingSetup && (
                 <>
                   <div className="flex rounded-lg bg-chip p-0.5">
                     {(['email', 'sms'] as ContactChannel[]).map((c) => (
@@ -560,7 +624,7 @@ function LoginModal({
                 </>
               )}
 
-              {(tab === 'password' || tab === 'register') && (
+              {!adminMode && (tab === 'password' || tab === 'register') && (
                 <input
                   ref={inputRef}
                   type="text"
@@ -572,7 +636,7 @@ function LoginModal({
                 />
               )}
 
-              {tab === 'register' && (
+              {!adminMode && tab === 'register' && (
                 <input
                   type="email"
                   value={email}
@@ -583,7 +647,7 @@ function LoginModal({
                 />
               )}
 
-              {(tab === 'password' || tab === 'register') && (
+              {!adminMode && (tab === 'password' || tab === 'register') && (
                 <input
                   type="password"
                   value={password}
@@ -593,7 +657,7 @@ function LoginModal({
                   autoComplete={tab === 'password' ? 'current-password' : 'new-password'}
                 />
               )}
-              {tab === 'register' && (
+              {!adminMode && tab === 'register' && (
                 <input
                   type="password"
                   value={confirm}
@@ -604,7 +668,7 @@ function LoginModal({
                 />
               )}
 
-              {tab === 'guest' && (
+              {!adminMode && tab === 'guest' && (
                 <>
                   <input
                     ref={inputRef}
@@ -620,7 +684,7 @@ function LoginModal({
               )}
 
               {/* 图形验证码：点登录/注册时才校验。新用户设密这一步已经验过，不再重复要。 */}
-              {tab !== 'guest' && !pendingSetup && (
+              {(adminMode || (tab !== 'guest' && !pendingSetup)) && (
               <div className="flex items-center gap-2">
                 <input
                   type="text"
@@ -652,7 +716,15 @@ function LoginModal({
               {error && <p className="text-sm text-danger">{error}</p>}
 
               <button type="submit" className="btn-primary w-full" disabled={loading}>
-                {loading ? '处理中…' : pendingSetup ? '完成注册并登录' : tab === 'register' ? '注册并登录' : '登录'}
+                {loading
+                  ? '处理中…'
+                  : adminMode
+                    ? '管理员登录'
+                    : pendingSetup
+                      ? '完成注册并登录'
+                      : tab === 'register'
+                        ? '注册并登录'
+                        : '登录'}
               </button>
             </form>
 
@@ -695,6 +767,21 @@ function LoginModal({
                   QQ 扫码登录
                 </button>
               </div>
+              {!adminMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminMode(true);
+                    setPendingSetup(null);
+                    setError('');
+                    setPassword('');
+                    setUsername('');
+                  }}
+                  className="btn-ghost w-full"
+                >
+                  管理员登录
+                </button>
+              )}
             </div>
 
             <div className="mt-4 flex items-center justify-end">
