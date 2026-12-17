@@ -10,7 +10,7 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"
-    # 账号数据持久化：注册账号写入 /app/data/users.json，重建容器不丢
+    # 账号数据持久化：邮箱、手机号、密码分表写入 /app/data/accounts.sqlite，重建容器不丢
     volumes:
       - libretv-data:/app/data
     environment:
@@ -45,6 +45,27 @@ services:
       # - 60S_API_BASE=https://60s.crystelf.top
       # 可选：访客口令（默认 libretv，访客输入该口令即可登录）
       # - GUEST_CODE=libretv
+      # 微信 / QQ 官方授权。只写在 .env 里还不够，必须传到容器里才会跳转授权。
+      - WECHAT_APP_ID=${WECHAT_APP_ID:-}
+      - WECHAT_APP_SECRET=${WECHAT_APP_SECRET:-}
+      - QQ_APP_ID=${QQ_APP_ID:-}
+      - QQ_APP_KEY=${QQ_APP_KEY:-}
+      # 邮箱验证码（SMTP）。三个必填项齐了才会真实发信，否则验证码只写日志。
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-465}
+      - SMTP_SECURE=${SMTP_SECURE:-}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASS=${SMTP_PASS:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      # 腾讯云短信验证码。五项必填，缺一项都会退回日志模式。
+      - TENCENT_SMS_SECRET_ID=${TENCENT_SMS_SECRET_ID:-}
+      - TENCENT_SMS_SECRET_KEY=${TENCENT_SMS_SECRET_KEY:-}
+      - TENCENT_SMS_SDK_APP_ID=${TENCENT_SMS_SDK_APP_ID:-}
+      - TENCENT_SMS_SIGN_NAME=${TENCENT_SMS_SIGN_NAME:-}
+      - TENCENT_SMS_TEMPLATE_ID=${TENCENT_SMS_TEMPLATE_ID:-}
+      - TENCENT_SMS_REGION=${TENCENT_SMS_REGION:-ap-guangzhou}
+      # 双变量短信模板（验证码 + 分钟）才填，例如 5；单变量模板留空
+      - TENCENT_SMS_TEMPLATE_MINUTES=${TENCENT_SMS_TEMPLATE_MINUTES:-}
 
 volumes:
   libretv-data:

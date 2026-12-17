@@ -15,6 +15,7 @@ import {
 import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-settings';
 import { detectSavingCapability, pickSaveTarget } from '@/lib/download-saver';
 import { Switch } from './settings-shared';
+import { useHideCornerActions } from './hide-corner';
 
 /**
  * 全局下载管理器（UI 采用本站 Drawer 模式）：
@@ -47,6 +48,7 @@ interface RunningHandle {
 
 export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const { toast } = useToast();
+  useHideCornerActions(isOpen);
   const [tasks, setTasks] = useState<DownloadTaskEntry[]>([]);
   const [capability, setCapability] = useState<'fs-access' | 'memory'>('memory');
   const [chunkCache, setChunkCache] = useState(true);

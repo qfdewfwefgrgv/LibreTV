@@ -16,6 +16,7 @@ import { categoryFromText, recordWatchCategory } from '@/lib/watch-cats';
 import { EmptyState, ErrorState, LoadingState } from './states';
 import { useFocusTrap } from './use-focus-trap';
 import { Icon } from './icon';
+import { useHideCornerActions } from './hide-corner';
 
 /**
  * 详情弹窗：剧集列表 + 排序 + 立即播放 + 复制链接。
@@ -35,6 +36,7 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
   const [posterFailed, setPosterFailed] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  useHideCornerActions(Boolean(item));
 
   // 打开时把焦点移入弹窗、Tab 圈闭在弹窗内、关闭后归还焦点
   useFocusTrap(Boolean(item), panelRef);

@@ -15,6 +15,7 @@ import { applyEnvPresets } from '@/lib/subscription-sync';
 import type { AuthStatusResponse, SessionUser } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { useToast } from './toast';
+import { useHideCornerActions } from './hide-corner';
 
 /**
  * 认证上下文：
@@ -195,9 +196,20 @@ function LoginModal({
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
   const [countdown, setCountdown] = useState(0);
+  /** 验证码已通过、但是新用户：先设密码，再把联系方式和密码写入数据库 */
+  const [pendingSetup, setPendingSetup] = useState<{ token: string; channel: ContactChannel; target: string } | null>(
+    null
+  );
+  /** 管理员账号登录，成功后才能看最近访客和平台参数 */
+  const [adminMode, setAdminMode] = useState(false);
+  /** 站内扫码：电脑出示二维码，手机确认后轮询到同一账号 */
+  const [scan, setScan] = useState<{ provider: 'wechat' | 'qq'; ticket: string; image: string; url: string } | null>(
+    null
+  );
   /** 验证码发送后是否处于「开发模式」（未配置真实通道，验证码已打印到服务端日志） */
   const [devMode, setDevMode] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  useHideCornerActions(true);
 
   const reloadCaptcha = useCallback(async () => {
     try {
@@ -216,7 +228,34 @@ function LoginModal({
 
   useEffect(() => {
     inputRef.current?.focus();
-  }, [tab, channel]);
+  }, [tab, channel, pendingSetup, adminMode]);
+
+  useEffect(() => {
+    if (!scan) return;
+    let stop = false;
+    const timer = setInterval(() => {
+      void api
+        .pollScan(scan.ticket)
+        .then((r) => {
+          if (stop) return;
+          if (r.status === 'confirmed') {
+            stop = true;
+            onSuccess(r.user ?? null);
+          } else if (r.status === 'expired') {
+            stop = true;
+            setScan(null);
+            setError('二维码已过期，请重新打开扫码登录');
+          }
+        })
+        .catch(() => {
+          // 轮询失败时下一拍再试，不打断二维码
+        });
+    }, 2000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, [scan, onSuccess]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -248,14 +287,15 @@ function LoginModal({
   const sendCode = async () => {
     if (sending || countdown > 0) return;
     setError('');
-    if (captchaMissing()) return;
+    // 获取手机/邮箱验证码只看联系方式。图片验证码留到点击登录时再和另外两项一起校验，
+    // 否则这里会把一次性图片验证码提前消耗掉。
     if (!target.trim()) {
       setError(channel === 'email' ? '请输入邮箱地址' : '请输入手机号');
       return;
     }
     setSending(true);
     try {
-      const r = await api.sendCode(channel, target.trim(), captchaId, captchaInput);
+      const r = await api.sendCode(channel, target.trim());
       setDevMode(Boolean(r.devMode));
       if (r.devMode) {
         toast(`验证码已生成，请查看服务端终端日志输出`, 'info');
@@ -263,11 +303,9 @@ function LoginModal({
         toast(`验证码已发送至 ${target.trim()}，5 分钟内有效`, 'success');
       }
       setCountdown(60);
-      await reloadCaptcha();
       inputRef.current?.focus();
     } catch (err) {
       setError(err instanceof Error ? err.message : '验证码发送失败');
-      reloadCaptcha();
     } finally {
       setSending(false);
     }
@@ -276,16 +314,53 @@ function LoginModal({
   const submit = async () => {
     if (loading) return;
     setError('');
-    // 访客登录只校验口令，不需要图形验证码
-    if (tab !== 'guest' && captchaMissing()) return;
+
+    if (adminMode) {
+      if (!username.trim()) return setError('请输入管理员账号');
+      if (!password) return setError('请输入密码');
+      if (captchaMissing()) return;
+      setLoading(true);
+      try {
+        const r = await api.loginAdmin(username.trim(), password, captchaId, captchaInput);
+        onSuccess(r.user ?? null);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '登录失败';
+        setError(msg);
+        setPassword('');
+        reloadCaptcha();
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    if (pendingSetup) {
+      if (password.length < 6) return setError('密码至少 6 位');
+      if (password !== confirm) return setError('两次输入的密码不一致');
+      setLoading(true);
+      try {
+        const r = await api.completeCodeSignup(pendingSetup.token, password, confirm);
+        onSuccess(r.user ?? null);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '注册失败';
+        setError(msg);
+        if (msg.includes('过期') || msg.includes('重新获取')) setPendingSetup(null);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
 
     if (tab === 'code') {
       if (!target.trim()) return setError(channel === 'email' ? '请输入邮箱地址' : '请输入手机号');
       if (!/^\d{6}$/.test(code.trim())) return setError('请输入 6 位数字验证码');
+      if (captchaMissing()) return;
+    } else if (tab !== 'guest' && captchaMissing()) {
+      // 密码登录和注册没有「发送验证码」这一步，点提交时才要求图片验证码
+      return;
     }
-    if (tab === 'password' || tab === 'register') {
-      if (!username.trim()) return setError('请输入用户名');
-    }
+    if (tab === 'password' && !username.trim()) return setError('请输入用户名、邮箱或手机号');
+    if (tab === 'register' && !username.trim()) return setError('请输入用户名');
     if ((tab === 'password' || tab === 'register' || tab === 'guest') && !password) {
       return setError('请输入密码');
     }
@@ -295,6 +370,17 @@ function LoginModal({
     try {
       if (tab === 'code') {
         const r = await api.loginByCode(channel, target.trim(), code.trim(), captchaId, captchaInput);
+        if (r.needsPassword) {
+          if (!r.setupToken) {
+            setError('请设置登录密码');
+            return;
+          }
+          setPendingSetup({ token: r.setupToken, channel, target: target.trim() });
+          setPassword('');
+          setConfirm('');
+          setError('');
+          return;
+        }
         onSuccess(r.user ?? null);
         return;
       }
@@ -343,14 +429,32 @@ function LoginModal({
     }
   };
 
-  const oauthNotice = (label: '微信' | 'QQ') => {
-    const enabled = label === '微信' ? capabilities?.wechat : capabilities?.qq;
-    if (enabled) {
-      toast(`${label}登录已配置凭据，接入流程将在下一版本开放`, 'info');
+  const startProvider = async (provider: 'wechat' | 'qq', mode: 'direct' | 'qr') => {
+    if (mode === 'qr') {
+      setError('');
+      setLoading(true);
+      try {
+        const r = await api.createScan(provider);
+        setAdminMode(false);
+        setPendingSetup(null);
+        setScan({ provider, ticket: r.ticket, image: r.image, url: r.url });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '二维码生成失败');
+      } finally {
+        setLoading(false);
+      }
       return;
     }
-    const keys = label === '微信' ? 'WECHAT_APP_ID / WECHAT_APP_SECRET' : 'QQ_APP_ID / QQ_APP_KEY';
-    toast(`${label}登录未开通：需配置 ${keys}，且开放平台回调域名需已备案`, 'info');
+    const official = provider === 'wechat' ? capabilities?.wechat : capabilities?.qq;
+    if (!official) {
+      setError(
+        provider === 'wechat'
+          ? '还不能跳转微信授权：服务器没有配置 WECHAT_APP_ID 和 WECHAT_APP_SECRET。未授权不会直接登录。'
+          : '还不能跳转 QQ 授权：服务器没有配置 QQ_APP_ID 和 QQ_APP_KEY。未授权不会直接登录。'
+      );
+      return;
+    }
+    window.location.assign(`/api/auth/oauth/${provider}`);
   };
 
   return (
@@ -392,6 +496,52 @@ function LoginModal({
               </button>
             </div>
 
+            {scan ? (
+              <div className="text-center">
+                <button
+                  type="button"
+                  className="text-xs text-muted hover:text-content"
+                  onClick={() => setScan(null)}
+                >
+                  返回
+                </button>
+                <h3 className="text-sm font-medium text-content mt-2">
+                  {scan.provider === 'wechat' ? '微信扫码登录' : 'QQ 扫码登录'}
+                </h3>
+                <p className="text-xs text-faint mt-1">
+                  用手机扫码，在打开的页面登录并点确认。这台电脑会登录成同一个账号。
+                </p>
+                <div className="mx-auto mt-4 w-fit rounded-lg bg-white p-3">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={scan.image} alt="登录二维码" width={220} height={220} className="block h-[220px] w-[220px]" />
+                </div>
+                <p className="text-xs text-muted mt-3">等待手机确认…</p>
+                <a href={scan.url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-accent hover:underline">
+                  在本机打开确认页
+                </a>
+                {error && <p className="text-sm text-danger mt-3">{error}</p>}
+              </div>
+            ) : (
+            <>
+            {adminMode ? (
+              <div className="mb-4">
+                <button
+                  type="button"
+                  className="text-xs text-muted hover:text-content"
+                  onClick={() => {
+                    setAdminMode(false);
+                    setError('');
+                    setPassword('');
+                  }}
+                >
+                  返回普通登录
+                </button>
+                <h3 className="text-sm font-medium text-content mt-2">管理员登录</h3>
+                <p className="text-xs text-faint mt-1">
+                  登录后可查看最近访客和平台参数。普通用户和访客看不到这些信息。
+                </p>
+              </div>
+            ) : (
             <div className="flex rounded-lg bg-chip p-0.5 mb-4">
               {TABS.map((t) => (
                 <button
@@ -400,6 +550,8 @@ function LoginModal({
                   onClick={() => {
                     setTab(t.key);
                     setError('');
+                    setPendingSetup(null);
+                    setAdminMode(false);
                   }}
                   className={cn(
                     'flex-1 rounded-md py-1.5 text-sm transition-colors',
@@ -410,6 +562,7 @@ function LoginModal({
                 </button>
               ))}
             </div>
+            )}
 
             <form
               onSubmit={(e) => {
@@ -418,7 +571,69 @@ function LoginModal({
               }}
               className="space-y-3"
             >
-              {tab === 'code' && (
+              {adminMode && (
+                <>
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    className="input w-full"
+                    placeholder="管理员账号"
+                    autoComplete="username"
+                  />
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="input w-full"
+                    placeholder="管理员密码"
+                    autoComplete="current-password"
+                  />
+                </>
+              )}
+
+              {!adminMode && tab === 'code' && pendingSetup && (
+                <>
+                  <p className="text-sm text-content">
+                    {pendingSetup.channel === 'email' ? '该邮箱' : '该手机号'}还未注册，请设置登录密码。
+                  </p>
+                  <p className="text-xs text-faint break-all">
+                    将保存 {pendingSetup.target} 和这个密码。已经注册过的账号，下次用验证码登录会直接进入。
+                  </p>
+                  <input
+                    ref={inputRef}
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="input w-full"
+                    placeholder="设置密码（至少 6 位）"
+                    autoComplete="new-password"
+                  />
+                  <input
+                    type="password"
+                    value={confirm}
+                    onChange={(e) => setConfirm(e.target.value)}
+                    className="input w-full"
+                    placeholder="确认密码"
+                    autoComplete="new-password"
+                  />
+                  <button
+                    type="button"
+                    className="text-xs text-muted hover:text-content"
+                    onClick={() => {
+                      setPendingSetup(null);
+                      setPassword('');
+                      setConfirm('');
+                      setError('');
+                    }}
+                  >
+                    返回重新验证
+                  </button>
+                </>
+              )}
+
+              {!adminMode && tab === 'code' && !pendingSetup && (
                 <>
                   <div className="flex rounded-lg bg-chip p-0.5">
                     {(['email', 'sms'] as ContactChannel[]).map((c) => (
@@ -430,6 +645,7 @@ function LoginModal({
                           setTarget('');
                           setError('');
                           setDevMode(false);
+                          setPendingSetup(null);
                         }}
                         className={cn(
                           'flex-1 rounded-md py-1 text-xs transition-colors',
@@ -486,19 +702,19 @@ function LoginModal({
                 </>
               )}
 
-              {(tab === 'password' || tab === 'register') && (
+              {!adminMode && (tab === 'password' || tab === 'register') && (
                 <input
                   ref={inputRef}
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   className="input w-full"
-                  placeholder="用户名"
+                  placeholder={tab === 'password' ? '用户名 / 邮箱 / 手机号' : '用户名'}
                   autoComplete="username"
                 />
               )}
 
-              {tab === 'register' && (
+              {!adminMode && tab === 'register' && (
                 <input
                   type="email"
                   value={email}
@@ -509,7 +725,7 @@ function LoginModal({
                 />
               )}
 
-              {(tab === 'password' || tab === 'register') && (
+              {!adminMode && (tab === 'password' || tab === 'register') && (
                 <input
                   type="password"
                   value={password}
@@ -519,7 +735,7 @@ function LoginModal({
                   autoComplete={tab === 'password' ? 'current-password' : 'new-password'}
                 />
               )}
-              {tab === 'register' && (
+              {!adminMode && tab === 'register' && (
                 <input
                   type="password"
                   value={confirm}
@@ -530,7 +746,7 @@ function LoginModal({
                 />
               )}
 
-              {tab === 'guest' && (
+              {!adminMode && tab === 'guest' && (
                 <>
                   <input
                     ref={inputRef}
@@ -545,8 +761,8 @@ function LoginModal({
                 </>
               )}
 
-              {/* 图形验证码：仅验证码/密码/注册登录需要 */}
-              {tab !== 'guest' && (
+              {/* 图形验证码：点登录/注册时才校验。新用户设密这一步已经验过，不再重复要。 */}
+              {(adminMode || (tab !== 'guest' && !pendingSetup)) && (
               <div className="flex items-center gap-2">
                 <input
                   type="text"
@@ -578,7 +794,15 @@ function LoginModal({
               {error && <p className="text-sm text-danger">{error}</p>}
 
               <button type="submit" className="btn-primary w-full" disabled={loading}>
-                {loading ? '处理中…' : tab === 'register' ? '注册并登录' : '登录'}
+                {loading
+                  ? '处理中…'
+                  : adminMode
+                    ? '管理员登录'
+                    : pendingSetup
+                      ? '完成注册并登录'
+                      : tab === 'register'
+                        ? '注册并登录'
+                        : '登录'}
               </button>
             </form>
 
@@ -608,24 +832,44 @@ function LoginModal({
               </button>
 
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={() => oauthNotice('微信')} className="btn-ghost w-full">
-                  微信登录
+                <button type="button" onClick={() => startProvider('wechat', 'direct')} disabled={loading} className="btn-ghost w-full">
+                  微信授权登录
                 </button>
-                <button type="button" onClick={() => oauthNotice('QQ')} className="btn-ghost w-full">
-                  QQ 登录
+                <button type="button" onClick={() => startProvider('qq', 'direct')} disabled={loading} className="btn-ghost w-full">
+                  QQ 授权登录
                 </button>
-                <button type="button" onClick={() => oauthNotice('微信')} className="btn-ghost w-full">
+                <button type="button" onClick={() => startProvider('wechat', 'qr')} disabled={loading} className="btn-ghost w-full">
                   微信扫码登录
                 </button>
-                <button type="button" onClick={() => oauthNotice('QQ')} className="btn-ghost w-full">
+                <button type="button" onClick={() => startProvider('qq', 'qr')} disabled={loading} className="btn-ghost w-full">
                   QQ 扫码登录
                 </button>
               </div>
+              <p className="text-[11px] leading-relaxed text-faint">
+                授权登录会跳到微信或 QQ，用手机上已经登录的账号确认。没有完成授权不会登录成功。
+              </p>
+              {!adminMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminMode(true);
+                    setPendingSetup(null);
+                    setError('');
+                    setPassword('');
+                    setUsername('');
+                  }}
+                  className="btn-ghost w-full"
+                >
+                  管理员登录
+                </button>
+              )}
             </div>
 
             <div className="mt-4 flex items-center justify-end">
               <span className="text-[11px] text-faint">登录即表示同意仅用于本站访问</span>
             </div>
+            </>
+            )}
           </>
         )}
       </div>

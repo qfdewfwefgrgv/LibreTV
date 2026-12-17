@@ -1,31 +1,31 @@
 import { NextResponse } from 'next/server';
 import {
-  DEVICE_COOKIE,
   SESSION_COOKIE,
   checkGuestCode,
   checkRateLimit,
   clearRateLimit,
   readDeviceIdentity,
   sessionIdentityFromRequest,
-  signDeviceToken,
-  signSessionFor,
   type SessionIdentity,
 } from '@/lib/auth';
 import { verifyCaptcha } from '@/lib/captcha';
+import { createSession, writeSessionCookies } from '@/lib/session-attach';
 import { normalizeTarget, verifyOtp } from '@/lib/otp';
+import { consumeSignupTicket, issueSignupTicket, peekSignupTicket } from '@/lib/signup-ticket';
 import {
-  ensureContactUser,
   ensureDeveloper,
   ensureAdmin,
+  findByContact,
   findById,
   registerUser,
+  registerVerifiedContact,
   toIdentity,
   verifyCredentials,
 } from '@/lib/users';
 
 export const runtime = 'nodejs';
 
-type AuthMode = 'guest' | 'login' | 'register' | 'code' | 'device';
+type AuthMode = 'guest' | 'login' | 'register' | 'code' | 'setup' | 'device' | 'admin';
 
 interface AuthBody {
   mode?: AuthMode;
@@ -39,41 +39,28 @@ interface AuthBody {
   channel?: 'email' | 'sms';
   target?: string;
   code?: string;
+  /** 新用户设密：验证码通过后下发的一次性凭证 */
+  setupToken?: string;
+  confirm?: string;
   captchaId?: string;
   captchaCode?: string;
-}
-
-function secureCookie(req: Request): boolean {
-  if (process.env.COOKIE_SECURE === 'true') return true;
-  if (process.env.COOKIE_SECURE === 'false') return false;
-  // 不能依赖 req.url（Next Route Handler 中是内部转发地址），按反代传来的协议判断
-  return (req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() ?? 'http') === 'https';
 }
 
 /**
  * 签发会话，并顺带下发「本机免密凭证」。
  * 设备凭证只用于下次点「本机一键登录」换发会话，不能直接当 session 使用。
  */
-function withSession(identity: SessionIdentity, req: Request) {
-  const { token, expiresAt } = signSessionFor(identity);
-  const device = signDeviceToken(identity);
+function withSession(identity: SessionIdentity, req: Request, method: string) {
+  const packed = createSession(identity, req, method);
   // token 同时下发到响应体，供外部/移动端存储后通过 Authorization: Bearer 调用 API；
   // 浏览器侧仍以 httpOnly Cookie 为准（防 XSS 窃取）。
-  const res = NextResponse.json({ success: true, user: identity, token, expiresAt });
-  res.cookies.set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: secureCookie(req),
-    maxAge: Math.floor((expiresAt - Date.now()) / 1000),
-    path: '/',
+  const res = NextResponse.json({
+    success: true,
+    user: identity,
+    token: packed.session.token,
+    expiresAt: packed.session.expiresAt,
   });
-  res.cookies.set(DEVICE_COOKIE, device.token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: secureCookie(req),
-    maxAge: Math.floor((device.expiresAt - Date.now()) / 1000),
-    path: '/',
-  });
+  writeSessionCookies(res, packed);
   return res;
 }
 
@@ -129,11 +116,31 @@ export async function POST(req: Request) {
       ? toIdentity(stored)
       : { sub: device.sub, username: device.username, role: device.role };
     clearRateLimit(ip);
-    return withSession(identity, req);
+    return withSession(identity, req, 'device');
   }
 
   const password = String(body.password ?? '');
   const username = String(body.username ?? '').trim();
+
+  // —— 新用户设密：验证码已经核销，凭一次性凭证写入账号，不再要图片验证码 ——
+  if (mode === 'setup') {
+    const ticket = peekSignupTicket(body.setupToken);
+    if (!ticket) {
+      return NextResponse.json({ success: false, error: '设置密码已过期，请重新获取验证码' }, { status: 400 });
+    }
+    const confirm = String(body.confirm ?? '');
+    if (password.length < 6) {
+      return NextResponse.json({ success: false, error: '密码至少 6 位' }, { status: 400 });
+    }
+    if (password !== confirm) {
+      return NextResponse.json({ success: false, error: '两次输入的密码不一致' }, { status: 400 });
+    }
+    const { user, error } = registerVerifiedContact(ticket.channel, ticket.target, password);
+    if (!user) return NextResponse.json({ success: false, error: error ?? '注册失败' }, { status: 400 });
+    consumeSignupTicket(body.setupToken);
+    clearRateLimit(ip);
+    return withSession(toIdentity(user), req, 'setup');
+  }
 
   // —— 访客登录：只校验口令（默认 libretv），免图形验证码 ——
   if (mode === 'guest') {
@@ -141,7 +148,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: false, error: '访客口令错误' }, { status: 401 });
     }
     clearRateLimit(ip);
-    return withSession({ sub: 'guest', username: '访客', role: 'guest' }, req);
+    return withSession({ sub: 'guest', username: '访客', role: 'guest' }, req, 'guest');
   }
 
   // —— 图形验证码：一次性，校验后即作废 ——
@@ -162,9 +169,15 @@ export async function POST(req: Request) {
     if (!verdict.ok) {
       return NextResponse.json({ success: false, error: verdict.error }, { status: 401 });
     }
-    const user = ensureContactUser(channel, normalized.target);
+    const existing = findByContact(channel, normalized.target);
+    if (existing) {
+      clearRateLimit(ip);
+      return withSession(toIdentity(existing), req, 'code');
+    }
+    // 新用户：先不入库。前端弹出设密，提交后再把邮箱/手机号和密码写入数据库。
+    const setupToken = issueSignupTicket(channel, normalized.target);
     clearRateLimit(ip);
-    return withSession(toIdentity(user), req);
+    return NextResponse.json({ success: true, needsPassword: true, setupToken });
   }
 
   if (mode === 'register') {
@@ -185,7 +198,16 @@ export async function POST(req: Request) {
     const { user, error } = registerUser(username, password, contact);
     if (!user) return NextResponse.json({ success: false, error: error ?? '注册失败' }, { status: 400 });
     clearRateLimit(ip);
-    return withSession(toIdentity(user), req);
+    return withSession(toIdentity(user), req, 'register');
+  }
+
+  if (mode === 'admin') {
+    const user = verifyCredentials(username, password);
+    if (!user || (user.role !== 'admin' && user.role !== 'developer')) {
+      return NextResponse.json({ success: false, error: '管理员账号或密码错误' }, { status: 401 });
+    }
+    clearRateLimit(ip);
+    return withSession(toIdentity(user), req, 'admin');
   }
 
   // login
@@ -194,7 +216,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ success: false, error: '用户名或密码错误' }, { status: 401 });
   }
   clearRateLimit(ip);
-  return withSession(toIdentity(user), req);
+  return withSession(toIdentity(user), req, 'password');
 }
 
 /** GET：当前会话身份（未登录返回 user: null）。兼容 Cookie 与 Authorization: Bearer */
