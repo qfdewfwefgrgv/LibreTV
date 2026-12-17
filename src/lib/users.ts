@@ -8,6 +8,7 @@ import {
   insertUser,
   linkOAuth,
   listStoredUsers,
+  updateUserPassword,
   updateUserRole,
 } from './account-db';
 
@@ -85,21 +86,33 @@ export function ensureDeveloper(): StoredUser {
 }
 
 /**
- * 内置管理员账号：不存在则创建（密码来自 ADMIN_PASSWORD，默认 19438）。
+ * 内置管理员账号：默认账号 admin / 密码 admin。
+ * 可用 ADMIN_USERNAME / ADMIN_PASSWORD 覆盖；显式配置密码时不覆盖已有密码。
  * 授予 developer 角色，拥有全部权限（用户管理、角色分配等）。
- * 若账号已存在但被降权，自动恢复为 developer。
  */
 export function ensureAdmin(): StoredUser {
   const existing = getUserByUsername(ADMIN_USERNAME);
+  const configuredPassword = process.env.ADMIN_PASSWORD?.trim();
+  const password = configuredPassword || 'admin';
   if (existing) {
     if (existing.role !== 'developer') {
       updateUserRole(existing.id, 'developer');
       existing.role = 'developer';
     }
+    // 未显式配置密码时，保证内置管理员始终是 admin/admin，
+    // 避免旧库里残留以前的默认密码导致用户进不去。
+    if (!configuredPassword) {
+      const expected = hashPassword(password, existing.salt);
+      const a = Buffer.from(expected);
+      const b = Buffer.from(existing.passwordHash);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        updateUserPassword(existing.id, expected);
+        existing.passwordHash = expected;
+      }
+    }
     return existing;
   }
   const salt = crypto.randomBytes(16).toString('hex');
-  const password = process.env.ADMIN_PASSWORD || '19438';
   const user: StoredUser = {
     id: crypto.randomUUID(),
     username: ADMIN_USERNAME,

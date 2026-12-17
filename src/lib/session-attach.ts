@@ -22,6 +22,41 @@ export function publicOrigin(req: Request): string {
   return `${proto}://${host}`;
 }
 
+/** 从 User-Agent 读出「设备类型 · 系统 · 浏览器」，给管理员看谁用什么设备访问。 */
+export function clientDevice(req: Request): string {
+  const ua = req.headers.get('user-agent') || '';
+  const type = /iPad|Tablet/i.test(ua)
+    ? '平板'
+    : /Android|iPhone|Mobile|Windows Phone/i.test(ua)
+      ? '手机'
+      : '电脑';
+  const os = /Windows/i.test(ua)
+    ? 'Windows'
+    : /Android/i.test(ua)
+      ? 'Android'
+      : /iPhone|iPad|iPod/i.test(ua)
+        ? 'iOS'
+        : /Mac OS X|Macintosh/i.test(ua)
+          ? 'macOS'
+          : /Linux/i.test(ua)
+            ? 'Linux'
+            : '未知系统';
+  const browser = /MicroMessenger/i.test(ua)
+    ? '微信'
+    : /QQ\//i.test(ua)
+      ? 'QQ'
+      : /Edg\//i.test(ua)
+        ? 'Edge'
+        : /Chrome\//i.test(ua)
+          ? 'Chrome'
+          : /Safari\//i.test(ua)
+            ? 'Safari'
+            : /Firefox\//i.test(ua)
+              ? 'Firefox'
+              : '其他浏览器';
+  return `${type} · ${os} · ${browser}`;
+}
+
 /** 有 Sec-Fetch-Site 且不是本站或直接导航时，拒绝改状态。缺这个头的请求照常处理。 */
 export function isCrossSiteWrite(req: Request): boolean {
   const site = req.headers.get('sec-fetch-site');
@@ -41,6 +76,7 @@ export function createSession(identity: SessionIdentity, req: Request, method: s
       role: identity.role,
       method,
       ip: clientIp(req),
+      device: clientDevice(req),
     });
   } catch {
     // 访客记录写失败不影响登录

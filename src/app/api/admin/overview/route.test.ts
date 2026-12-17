@@ -29,7 +29,11 @@ async function post(body: unknown) {
   return POST(
     new Request('http://localhost/api/auth', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.8' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-forwarded-for': '203.0.113.8',
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0 Safari/537.36',
+      },
       body: JSON.stringify(body),
     })
   );
@@ -80,7 +84,7 @@ describe('管理员平台信息', () => {
   });
 
   it('管理员登录后能看到最近访客和平台参数，响应里没有密钥原文', async () => {
-    const password = process.env.ADMIN_PASSWORD || '19438';
+    const password = process.env.ADMIN_PASSWORD || 'admin';
     const login = await post({ mode: 'admin', username: 'admin', password, ...captchaFields() });
     expect(login.status).toBe(200);
     const token = login.cookies.get(SESSION_COOKIE)?.value;
@@ -105,7 +109,8 @@ describe('管理员平台信息', () => {
       );
       expect(res.status).toBe(200);
       const data = (await res.json()) as {
-        visitors: { username: string; method: string; ip: string }[];
+        visitors: { username: string; method: string; ip: string; device: string }[];
+        stats: { today: number; last7Days: number; uniqueUsers7Days: number };
         platform: { email: boolean; proxySecret: string; passwordConfigured: boolean };
         accounts: { total: number };
       };
@@ -119,6 +124,8 @@ describe('管理员平台信息', () => {
       expect(data.visitors.some((v) => v.username === 'admin' && v.method === 'admin' && v.ip === '203.0.113.8')).toBe(
         true
       );
+      expect(data.visitors.some((v) => v.device.includes('Windows') && v.device.includes('Chrome'))).toBe(true);
+      expect(data.stats.today).toBeGreaterThan(0);
     } finally {
       restore('SMTP_HOST', prev.host);
       restore('SMTP_USER', prev.user);

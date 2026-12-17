@@ -117,6 +117,11 @@ function createSchema(database: AccountDatabase) {
       PRIMARY KEY (provider, openid)
     );
   `);
+  // 旧库升级：访客记录新增设备信息列，不重建表、不丢历史数据。
+  const visitColumns = database.prepare('PRAGMA table_info(visits)').all() as { name: string }[];
+  if (!visitColumns.some((column) => column.name === 'device')) {
+    database.exec("ALTER TABLE visits ADD COLUMN device TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 function importUsersJson(database: AccountDatabase) {
@@ -269,24 +274,49 @@ export function updateUserRole(id: string, role: StoredRole) {
   getAccountDb().prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
 }
 
+/** 重置内置账号密码（只在没有显式配置环境变量时使用） */
+export function updateUserPassword(id: string, passwordHash: string, salt?: string) {
+  const database = getAccountDb();
+  if (salt) {
+    database.prepare('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?').run(passwordHash, salt, id);
+  } else {
+    database.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, id);
+  }
+}
+
 export interface VisitRow {
   id: string;
   username: string;
   role: string;
   method: string;
   ip: string;
+  device: string;
   createdAt: number;
 }
 
 const MAX_VISITS = 300;
 
 /** 登录成功记一条。只给管理员查看，失败不影响登录本身。 */
-export function recordVisit(input: { username: string; role: string; method: string; ip: string }) {
+export function recordVisit(input: {
+  username: string;
+  role: string;
+  method: string;
+  ip: string;
+  device?: string;
+}) {
   const database = getAccountDb();
   const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   database
-    .prepare('INSERT INTO visits (id, username, role, method, ip, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(id, input.username.slice(0, 40), input.role, input.method, input.ip.slice(0, 64), Date.now());
+    .prepare('INSERT INTO visits (id, username, role, method, ip, device, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(
+      id,
+      input.username.slice(0, 40),
+      input.role,
+      input.method,
+      input.ip.slice(0, 64),
+      (input.device || '未知设备').slice(0, 120),
+      Date.now()
+    );
   database
     .prepare(
       `DELETE FROM visits WHERE id NOT IN (
@@ -299,11 +329,43 @@ export function recordVisit(input: { username: string; role: string; method: str
 export function listRecentVisits(limit = 40): VisitRow[] {
   const rows = getAccountDb()
     .prepare(
-      `SELECT id, username, role, method, ip, created_at AS createdAt
+      `SELECT id, username, role, method, ip, device, created_at AS createdAt
        FROM visits ORDER BY created_at DESC LIMIT ?`
     )
     .all(limit) as unknown as VisitRow[];
   return rows;
+}
+
+/** 管理员面板用：把最近 300 条登录记录聚合成可读指标。 */
+export function visitStats(): {
+  today: number;
+  last7Days: number;
+  uniqueUsers7Days: number;
+  topMethods: { name: string; count: number }[];
+  topDevices: { name: string; count: number }[];
+} {
+  const rows = listRecentVisits(MAX_VISITS);
+  const now = Date.now();
+  const startToday = new Date(new Date(now).setHours(0, 0, 0, 0)).getTime();
+  const start7 = now - 7 * 24 * 60 * 60 * 1000;
+  const week = rows.filter((row) => row.createdAt >= start7);
+  const countBy = (values: string[]) =>
+    Object.entries(
+      values.reduce<Record<string, number>>((acc, value) => {
+        acc[value] = (acc[value] || 0) + 1;
+        return acc;
+      }, {})
+    )
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5);
+  return {
+    today: rows.filter((row) => row.createdAt >= startToday).length,
+    last7Days: week.length,
+    uniqueUsers7Days: new Set(week.map((row) => row.username)).size,
+    topMethods: countBy(week.map((row) => row.method)),
+    topDevices: countBy(week.map((row) => row.device || '未知设备')),
+  };
 }
 
 export function accountCounts(): {

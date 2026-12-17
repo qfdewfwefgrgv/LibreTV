@@ -433,11 +433,45 @@ body {
   to   { transform: scaleX(1); }
 }
 
-/* 登录、设置等面板打开时，藏起外层注入的右下角三个入口 */
+/* 只控制外层注入的右下角入口本身，不改变页面主栏宽度或底部留白。 */
+[data-corner-actions] { display: none !important; }
+
+html[data-corner-hidden] #ltrv-gh,
+html[data-corner-hidden] #ltrv-home,
+html[data-corner-hidden] #ltrv-dl,
+html[data-corner-hidden] #ltrv-dl-btn,
+html[data-corner-hidden] #ltrv-gh-mask,
+html[data-corner-hidden] #ltrv-dl-mask,
 html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-gh,
 html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-home,
-html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-dl {
+html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-dl,
+html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-dl-btn,
+html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-gh-mask,
+html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-dl-mask {
   display: none !important;
+}
+
+html[data-corner-buttons-hidden] #ltrv-gh,
+html[data-corner-buttons-hidden] #ltrv-home,
+html[data-corner-buttons-hidden] #ltrv-dl-btn {
+  display: none !important;
+}
+
+/* 手机端把外层注入的三颗按钮缩小，避免占据过大面积或遮住海报。 */
+@media (max-width: 640px) {
+  #ltrv-gh,
+  #ltrv-home,
+  #ltrv-dl,
+  #ltrv-dl-btn {
+    min-width: 0 !important;
+    width: auto !important;
+    height: 36px !important;
+    padding: 0 10px !important;
+    font-size: 11px !important;
+    line-height: 36px !important;
+    border-radius: 999px !important;
+    box-shadow: 0 4px 14px rgb(0 0 0 / 18%) !important;
+  }
 }
 
 /* —— 无障碍：装饰性动效在「减少动态效果」下停掉，功能性反馈（spinner 等）保留 —— */

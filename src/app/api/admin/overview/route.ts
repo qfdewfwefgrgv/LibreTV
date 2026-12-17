@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { accountCounts, listRecentVisits } from '@/lib/account-db';
+import { accountCounts, listRecentVisits, visitStats } from '@/lib/account-db';
 import { sessionIdentityFromRequest } from '@/lib/auth';
 import { platformInfo } from '@/lib/platform-info';
 import { findById, listUsers } from '@/lib/users';
@@ -34,6 +34,7 @@ export async function GET(req: Request) {
   return NextResponse.json({
     success: true,
     visitors: listRecentVisits(30),
+    stats: visitStats(),
     platform: platformInfo(),
     accounts: { ...counts, recent },
   });

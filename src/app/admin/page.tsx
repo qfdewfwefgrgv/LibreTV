@@ -144,22 +144,71 @@ export default function AdminOverviewPage() {
           <p className="text-sm text-faint py-10 text-center">加载中…</p>
         ) : (
           <div className="space-y-6">
+            {data.stats && (
+              <section>
+                <h2 className="text-sm font-semibold text-content mb-2">访问概览</h2>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {[
+                    ['今日登录', data.stats.today],
+                    ['近 7 天登录', data.stats.last7Days],
+                    ['近 7 天活跃账号', data.stats.uniqueUsers7Days],
+                    ['最近记录', data.visitors.length],
+                  ].map(([label, value]) => (
+                    <div key={String(label)} className="rounded-xl border border-line bg-surface p-3">
+                      <p className="text-xs text-faint">{label}</p>
+                      <p className="mt-1 text-xl font-semibold text-content">{value}</p>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-xl border border-line bg-surface p-3">
+                    <p className="text-xs text-faint mb-2">常用登录方式（近 7 天）</p>
+                    <div className="flex flex-wrap gap-2">
+                      {data.stats.topMethods.length ? (
+                        data.stats.topMethods.map((item) => (
+                          <span key={item.name} className="tag bg-chip text-muted">
+                            {METHOD_LABEL[item.name] || item.name} · {item.count}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-xs text-faint">暂无记录</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-line bg-surface p-3">
+                    <p className="text-xs text-faint mb-2">常用设备（近 7 天）</p>
+                    <div className="flex flex-wrap gap-2">
+                      {data.stats.topDevices.length ? (
+                        data.stats.topDevices.map((item) => (
+                          <span key={item.name} className="tag bg-chip text-muted">
+                            {item.name} · {item.count}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-xs text-faint">暂无记录</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            )}
             <section>
               <h2 className="text-sm font-semibold text-content mb-2">最近访客</h2>
               <div className="card overflow-x-auto">
-                <table className="w-full min-w-[36rem] text-sm">
+                <table className="w-full min-w-[48rem] text-sm">
                   <thead>
                     <tr className="bg-chip text-left text-muted">
                       <th className="px-4 py-2.5 font-medium">时间</th>
                       <th className="px-4 py-2.5 font-medium">账号</th>
                       <th className="px-4 py-2.5 font-medium">方式</th>
+                      <th className="px-4 py-2.5 font-medium">设备</th>
                       <th className="px-4 py-2.5 font-medium">IP</th>
                     </tr>
                   </thead>
                   <tbody>
                     {data.visitors.length === 0 ? (
                       <tr>
-                        <td colSpan={4} className="px-4 py-10 text-center text-faint">
+                        <td colSpan={5} className="px-4 py-10 text-center text-faint">
                           还没有访客记录。有人登录后会出现在这里。
                         </td>
                       </tr>
@@ -172,6 +221,7 @@ export default function AdminOverviewPage() {
                             <span className="ml-1.5 text-[11px] text-faint">{ROLE_LABEL[v.role] ?? v.role}</span>
                           </td>
                           <td className="px-4 py-2.5 text-muted">{METHOD_LABEL[v.method] ?? v.method}</td>
+                          <td className="px-4 py-2.5 text-muted">{v.device || '未知设备'}</td>
                           <td className="px-4 py-2.5 text-muted">{v.ip}</td>
                         </tr>
                       ))

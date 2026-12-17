@@ -278,7 +278,16 @@ export interface AdminVisitor {
   role: string;
   method: string;
   ip: string;
+  device: string;
   createdAt: number;
+}
+
+export interface VisitStats {
+  today: number;
+  last7Days: number;
+  uniqueUsers7Days: number;
+  topMethods: { name: string; count: number }[];
+  topDevices: { name: string; count: number }[];
 }
 
 /** 平台参数。密钥只给「已配置 / 未配置」，不返回原文。 */
@@ -309,6 +318,7 @@ export interface PlatformInfo {
 
 export interface AdminOverview {
   visitors: AdminVisitor[];
+  stats: VisitStats;
   platform: PlatformInfo;
   accounts: {
     total: number;
