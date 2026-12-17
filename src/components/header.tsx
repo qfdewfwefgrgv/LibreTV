@@ -161,13 +161,13 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <HeaderLink href="/space" active={pathname === '/space'} className="hidden lg:inline-flex">
               观测宇宙
             </HeaderLink>
-            <HeaderLink href="/live" active={pathname === '/live'}>
+            <HeaderLink href="/live" active={pathname === '/live'} className="hidden lg:inline-flex">
               直播
             </HeaderLink>
-            <HeaderLink href="/game" active={pathname === '/game'} className="hidden sm:inline-flex" reload>
+            <HeaderLink href="/game" active={pathname === '/game'} className="hidden lg:inline-flex" reload>
               游戏
             </HeaderLink>
-            <HeaderLink href="/ai" active={pathname === '/ai'}>
+            <HeaderLink href="/ai" active={pathname === '/ai'} className="hidden lg:inline-flex">
               拥抱AI
             </HeaderLink>
             <HeaderLink href="/comic" active={pathname === '/comic'} className="hidden lg:inline-flex">
