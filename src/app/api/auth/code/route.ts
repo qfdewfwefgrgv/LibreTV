@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { verifyCaptcha } from '@/lib/captcha';
+import { checkSendLimit, requestIp } from '@/lib/send-limit';
 import {
   cancelOtp,
   channelConfigured,
@@ -15,16 +15,15 @@ export const dynamic = 'force-dynamic';
 
 /**
  * 发送邮箱/手机验证码。
- * - 先校验图形验证码（一次性），通过后才允许发送；
- * - 通道未配置时返回 503 + 明确原因（前端据此提示管理员开通）；
+ * - 图形验证码在最终提交（登录 / 重置密码）时校验，发送阶段只做限流与格式校验；
+ * - 发送端限流：单 IP 10 次/10 分钟、最多 5 个不同目标、全局每日上限；
+ * - 通道未配置时返回明确原因（前端据此提示管理员开通）；
  * - 同一目标 60 秒冷却，发送失败会撤销本次占位，不占用冷却。
  */
 export async function POST(req: Request) {
   let body: {
     channel?: OtpChannel;
     target?: string;
-    captchaId?: string;
-    captchaCode?: string;
   } = {};
   try {
     body = (await req.json()) as typeof body;
@@ -34,18 +33,17 @@ export async function POST(req: Request) {
 
   const channel: OtpChannel = body.channel === 'sms' ? 'sms' : 'email';
 
-  if (!verifyCaptcha(body.captchaId, body.captchaCode)) {
-    return NextResponse.json(
-      { success: false, error: '图形验证码错误或已过期，请刷新验证码后重试', captcha: true },
-      { status: 400 }
-    );
-  }
-
   const normalized = normalizeTarget(channel, body.target ?? '');
   if (normalized.error || !normalized.target) {
     return NextResponse.json({ success: false, error: normalized.error }, { status: 400 });
   }
   const target = normalized.target;
+
+  // 图形验证码挪到最终提交阶段，这里靠限流兜住付费短信接口
+  const limit = checkSendLimit(requestIp(req), `${channel}:${target}`);
+  if (!limit.ok) {
+    return NextResponse.json({ success: false, error: limit.error }, { status: 429 });
+  }
 
   if (!channelConfigured(channel)) {
     // 未配置邮件/短信通道：不阻断流程，而是把验证码打印到服务端日志，

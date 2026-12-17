@@ -6,6 +6,7 @@ import { getEnvLiveSources } from '@/lib/env-live-sources';
 import { getEnvSubscriptions } from '@/lib/env-subscriptions';
 import { getEnvRecommendSource } from '@/lib/env-recommend-source';
 import { getEnvImageMode } from '@/lib/env-image-mode';
+import { oauthCapabilities } from '@/lib/oauth';
 
 export const runtime = 'nodejs';
 
@@ -14,8 +15,7 @@ function authCapabilities() {
   return {
     email: isEmailConfigured(),
     sms: isSmsConfigured(),
-    wechat: Boolean(process.env.WECHAT_APP_ID && process.env.WECHAT_APP_SECRET),
-    qq: Boolean(process.env.QQ_APP_ID && process.env.QQ_APP_KEY),
+    ...oauthCapabilities(),
     device: true,
   };
 }

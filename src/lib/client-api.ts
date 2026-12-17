@@ -115,11 +115,12 @@ export const api = {
   captcha: () => request<{ id: string; image: string }>('/api/auth/captcha'),
 
   /** 发送邮箱/手机验证码（需先通过图形验证码）。devMode=true 表示未配置真实通道，验证码已打印到服务端日志 */
-  sendCode: (channel: 'email' | 'sms', target: string, captchaId: string, captchaCode: string) =>
+  /** 发送验证码：图形验证码在最终提交时校验，这里只需渠道与目标 */
+  sendCode: (channel: 'email' | 'sms', target: string) =>
     request<{ success: boolean; cooldown?: number; devMode?: boolean }>('/api/auth/code', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ channel, target, captchaId, captchaCode }),
+      body: JSON.stringify({ channel, target }),
     }),
 
   /** 验证码登录（邮箱/手机号，未注册会自动建号） */
@@ -183,16 +184,11 @@ export const api = {
     }),
 
   /** 找回密码-第一步：发送重置验证码（1 分钟有效） */
-  sendResetCode: (
-    channel: 'email' | 'sms',
-    target: string,
-    captchaId: string,
-    captchaCode: string
-  ) =>
+  sendResetCode: (channel: 'email' | 'sms', target: string) =>
     request<{ success: boolean; message?: string; cooldown?: number; devMode?: boolean }>('/api/auth/reset', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stage: 'send', channel, target, captchaId, captchaCode }),
+      body: JSON.stringify({ stage: 'send', channel, target }),
     }),
 
   /** 找回密码-第二步：校验验证码并重置密码 */

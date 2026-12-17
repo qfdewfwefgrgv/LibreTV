@@ -11,6 +11,7 @@ import {
   verifyOtp,
   type OtpChannel,
 } from '@/lib/otp';
+import { checkSendLimit, requestIp } from '@/lib/send-limit';
 import { findByContact, resetPasswordByContact } from '@/lib/users';
 
 export const runtime = 'nodejs';
@@ -25,16 +26,9 @@ export const dynamic = 'force-dynamic';
  *  - 发送前确认联系方式确实绑定账号，未绑定不发送（避免给任意邮箱发骚扰邮件）；
  *  - 统一错误文案，不区分「账号不存在」，避免账号枚举；
  *  - 验证码复用 otp.ts 的 1 分钟 TTL、5 次上限、60 秒冷却，成功即作废；
- *  - 两步都要求一次性图形验证码 + IP 限流，防止脚本爆破。
+ *  - 最终提交要求一次性图形验证码；发送阶段叠加 IP 限流、多目标限制与全局日发送上限，
+ *    防止付费短信接口被脚本刷量。
  */
-
-function clientIp(req: Request): string {
-  return (
-    req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-    req.headers.get('x-real-ip') ||
-    'unknown'
-  );
-}
 
 type ResetBody = {
   stage?: 'send' | 'reset';
@@ -47,7 +41,7 @@ type ResetBody = {
 };
 
 export async function POST(req: Request) {
-  const ip = clientIp(req);
+  const ip = requestIp(req);
   if (!checkRateLimit(ip)) {
     return NextResponse.json({ success: false, error: '尝试次数过多，请 10 分钟后再试' }, { status: 429 });
   }
@@ -62,8 +56,8 @@ export async function POST(req: Request) {
   const stage = body.stage === 'reset' ? 'reset' : 'send';
   const channel: OtpChannel = body.channel === 'sms' ? 'sms' : 'email';
 
-  // 两步都要图形验证码（一次性），防止自动化爆破
-  if (!verifyCaptcha(body.captchaId, body.captchaCode)) {
+  // 图形验证码只在最终提交（stage=reset）时校验；发送阶段靠限流防护付费短信接口
+  if (stage === 'reset' && !verifyCaptcha(body.captchaId, body.captchaCode)) {
     return NextResponse.json(
       { success: false, error: '图形验证码错误或已过期，请刷新验证码后重试', captcha: true },
       { status: 400 }
@@ -83,6 +77,10 @@ export async function POST(req: Request) {
   if (stage === 'send') {
     if (!bound) {
       return NextResponse.json({ success: true, message: genericError, cooldown: 60 });
+    }
+    const limit = checkSendLimit(ip, `${channel}:${target}`);
+    if (!limit.ok) {
+      return NextResponse.json({ success: false, error: limit.error }, { status: 429 });
     }
     if (!channelConfigured(channel)) {
       // 未配置通道：打印到服务端日志，前端提示开发模式

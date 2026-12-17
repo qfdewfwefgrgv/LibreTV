@@ -19,6 +19,12 @@ export interface StoredUser {
   email?: string;
   /** 手机号登录绑定（可选） */
   phone?: string;
+  /** 第三方登录绑定（可选）：provider -> unionid/openid，作为跨登录的稳定身份 */
+  oauth?: Partial<Record<'qq' | 'wechat', string>>;
+  /** 第三方昵称（展示用，不作为身份依据） */
+  oauthNickname?: string;
+  /** 第三方头像（展示用） */
+  oauthAvatar?: string;
   passwordHash: string;
   salt: string;
   role: StoredRole;
@@ -191,6 +197,59 @@ function uniqueUsername(base: string): string {
     candidate = `${name.slice(0, 17)}_${n++}`;
   }
   return candidate;
+}
+
+/** 第三方登录：按 provider+subject 查已绑定账号 */
+export function findByOAuth(provider: 'qq' | 'wechat', subject: string): StoredUser | null {
+  return readUsers().find((u) => u.oauth?.[provider] === subject) ?? null;
+}
+
+/**
+ * 第三方登录：查到绑定账号则直接返回，否则自动建一个普通账号并绑定。
+ * subject 统一存 unionid（无则用 openid），昵称/头像只做展示，不作为身份依据。
+ */
+export function ensureOAuthUser(
+  provider: 'qq' | 'wechat',
+  subject: string,
+  nickname: string,
+  avatar?: string
+): StoredUser {
+  ensureDeveloper();
+  ensureAdmin();
+  const bound = findByOAuth(provider, subject);
+  if (bound) {
+    // 昵称/头像变化时顺带更新，但不改变身份与角色
+    if (bound.oauthNickname !== nickname || bound.oauthAvatar !== avatar) {
+      const users = readUsers();
+      const target = users.find((u) => u.id === bound.id);
+      if (target) {
+        target.oauthNickname = nickname;
+        if (avatar) target.oauthAvatar = avatar;
+        writeUsers(users);
+        return target;
+      }
+    }
+    return bound;
+  }
+
+  const users = readUsers();
+  const base = nickname || (provider === 'qq' ? 'QQ用户' : '微信用户');
+  const username = uniqueUsername(`${provider}_${base}`);
+  const salt = crypto.randomBytes(16).toString('hex');
+  const user: StoredUser = {
+    id: crypto.randomUUID(),
+    username,
+    passwordHash: hashPassword(crypto.randomBytes(24).toString('hex'), salt),
+    salt,
+    role: 'user',
+    oauth: { [provider]: subject },
+    oauthNickname: nickname,
+    oauthAvatar: avatar,
+    createdAt: Date.now(),
+  };
+  users.push(user);
+  writeUsers(users);
+  return user;
 }
 
 /** 验证码登录：联系方式没注册过就自动建一个普通账号 */

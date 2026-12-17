@@ -32,6 +32,13 @@ services:
       # —— 以下为站点生产配置（与重建前运行中容器的环境一致，2026-10-24 重建） ——
       # 管理员账号密码（用户名 admin，拥有全部权限）
       - ADMIN_PASSWORD=19438
+      # —— 第三方登录（QQ / 微信开放平台网站应用，授权码模式）——
+      # 配对齐全才启用对应按钮；回调域需在开放平台登记（需备案），路径 /api/auth/oauth/callback
+      - QQ_APP_ID=${QQ_APP_ID:-}
+      - QQ_APP_KEY=${QQ_APP_KEY:-}
+      - WECHAT_APP_ID=${WECHAT_APP_ID:-}
+      - WECHAT_APP_SECRET=${WECHAT_APP_SECRET:-}
+      - OAUTH_REDIRECT_BASE=${OAUTH_REDIRECT_BASE:-}
       # —— 验证码发送通道（2026-10-25 新增） ——
       # 邮箱：QQ 邮箱 SMTP，SMTP_PASS 填 16 位授权码（非登录密码）
       - SMTP_HOST=${SMTP_HOST:-}

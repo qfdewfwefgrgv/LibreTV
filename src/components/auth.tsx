@@ -103,6 +103,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     []
   );
 
+  // 第三方登录回调后从首页 query 读取结果并清理地址栏
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const oauth = url.searchParams.get('oauth');
+    const oauthError = url.searchParams.get('oauth_error');
+    if (!oauth && !oauthError) return;
+    url.searchParams.delete('oauth');
+    url.searchParams.delete('oauth_error');
+    window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    if (oauthError) {
+      toast(oauthError, 'error');
+    } else if (oauth === 'success') {
+      // 让 /api/status 与 /api/me 的缓存失效，立即反映刚写入的会话 cookie
+      queryClient.invalidateQueries();
+      toast('第三方登录成功', 'success');
+    }
+  }, [toast, queryClient]);
+
   const openLogin = useCallback(() => setModalOpen(true), []);
 
   const logout = useCallback(async () => {
@@ -251,17 +269,17 @@ function LoginModal({
     return false;
   };
 
+  /** 发送验证码：只需渠道与目标，图形验证码留到最终登录时填写 */
   const sendCode = async () => {
     if (sending || countdown > 0) return;
     setError('');
-    if (captchaMissing()) return;
     if (!target.trim()) {
       setError(channel === 'email' ? '请输入邮箱地址' : '请输入手机号');
       return;
     }
     setSending(true);
     try {
-      const r = await api.sendCode(channel, target.trim(), captchaId, captchaInput);
+      const r = await api.sendCode(channel, target.trim());
       setDevMode(Boolean(r.devMode));
       if (r.devMode) {
         toast(`验证码已生成，请查看服务端终端日志输出`, 'info');
@@ -269,28 +287,25 @@ function LoginModal({
         toast(`验证码已发送至 ${target.trim()}，1 分钟内有效`, 'success');
       }
       setCountdown(60);
-      await reloadCaptcha();
       inputRef.current?.focus();
     } catch (err) {
       setError(err instanceof Error ? err.message : '验证码发送失败');
-      reloadCaptcha();
     } finally {
       setSending(false);
     }
   };
 
-  /** 找回密码第一步：发送重置验证码（复用图形验证码与倒计时） */
+  /** 找回密码第一步：发送重置验证码（复用倒计时，图形验证码留到最终提交时填写） */
   const sendResetCode = async () => {
     if (sending || countdown > 0) return;
     setError('');
-    if (captchaMissing()) return;
     if (!target.trim()) {
       setError(channel === 'email' ? '请输入邮箱地址' : '请输入手机号');
       return;
     }
     setSending(true);
     try {
-      const r = await api.sendResetCode(channel, target.trim(), captchaId, captchaInput);
+      const r = await api.sendResetCode(channel, target.trim());
       setDevMode(Boolean(r.devMode));
       if (r.devMode) {
         toast('验证码已生成，请查看服务端终端日志输出', 'info');
@@ -298,10 +313,8 @@ function LoginModal({
         toast(r.message ?? '若该联系方式已绑定账号，验证码已发送', 'success');
       }
       setCountdown(60);
-      await reloadCaptcha();
     } catch (err) {
       setError(err instanceof Error ? err.message : '验证码发送失败');
-      reloadCaptcha();
     } finally {
       setSending(false);
     }
@@ -420,14 +433,16 @@ function LoginModal({
     }
   };
 
-  const oauthNotice = (label: '微信' | 'QQ') => {
-    const enabled = label === '微信' ? capabilities?.wechat : capabilities?.qq;
-    if (enabled) {
-      toast(`${label}登录已配置凭据，接入流程将在下一版本开放`, 'info');
+  const startOAuth = (provider: 'wechat' | 'qq', mode: 'login' | 'qr') => {
+    const enabled = provider === 'wechat' ? capabilities?.wechat : capabilities?.qq;
+    if (!enabled) {
+      const keys = provider === 'wechat' ? 'WECHAT_APP_ID / WECHAT_APP_SECRET' : 'QQ_APP_ID / QQ_APP_KEY';
+      const label = provider === 'wechat' ? '微信' : 'QQ';
+      toast(`${label}登录未开通：需在服务器配置 ${keys}，且开放平台回调域名需已备案`, 'info');
       return;
     }
-    const keys = label === '微信' ? 'WECHAT_APP_ID / WECHAT_APP_SECRET' : 'QQ_APP_ID / QQ_APP_KEY';
-    toast(`${label}登录未开通：需配置 ${keys}，且开放平台回调域名需已备案`, 'info');
+    // 整页跳转到 OAuth 入口，回调后在首页以本站会话落地
+    window.location.assign(`/api/auth/oauth/start?provider=${provider}&mode=${mode}`);
   };
 
   return (
@@ -564,6 +579,9 @@ function LoginModal({
                       验证码已生成，请查看服务端终端输出的 [OTP] 日志，1 分钟内有效。
                     </p>
                   )}
+                  <p className="text-xs text-faint">
+                    获取验证码无需填写下方图片验证码，登录时与 6 位验证码一起填写即可。
+                  </p>
                 </>
               )}
 
@@ -696,16 +714,16 @@ function LoginModal({
               </button>
 
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={() => oauthNotice('微信')} className="btn-ghost w-full">
+                <button type="button" onClick={() => startOAuth('wechat', 'login')} className="btn-ghost w-full">
                   微信登录
                 </button>
-                <button type="button" onClick={() => oauthNotice('QQ')} className="btn-ghost w-full">
+                <button type="button" onClick={() => startOAuth('qq', 'login')} className="btn-ghost w-full">
                   QQ 登录
                 </button>
-                <button type="button" onClick={() => oauthNotice('微信')} className="btn-ghost w-full">
+                <button type="button" onClick={() => startOAuth('wechat', 'qr')} className="btn-ghost w-full">
                   微信扫码登录
                 </button>
-                <button type="button" onClick={() => oauthNotice('QQ')} className="btn-ghost w-full">
+                <button type="button" onClick={() => startOAuth('qq', 'qr')} className="btn-ghost w-full">
                   QQ 扫码登录
                 </button>
               </div>
@@ -790,6 +808,9 @@ function LoginModal({
                       placeholder="6 位验证码（1 分钟内有效）"
                       autoComplete="one-time-code"
                     />
+                    <p className="text-xs text-faint">
+                      获取验证码无需填写下方图片验证码，提交重置时一起填写即可。
+                    </p>
                     <input
                       type="password"
                       value={newPassword}
