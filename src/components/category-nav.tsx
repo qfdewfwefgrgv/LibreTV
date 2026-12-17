@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './icon';
 import { cn } from '@/lib/utils';
@@ -43,6 +43,19 @@ export const MORE_ITEMS = [
   { label: '国产剧', href: '/?cat=tv&tag=国产剧' },
   { label: '港剧', href: '/?cat=tv&tag=港剧' },
   { label: '关于本站', href: '/about' },
+  { label: '漫画', href: '/comic' },
+];
+
+/** 手机上横滑的模块入口。平板用顶栏，电脑用左侧菜单。 */
+export const MOBILE_MODULES = [
+  { label: '电影', href: '/?cat=movie&tag=热门' },
+  { label: '剧集', href: '/?cat=tv&tag=热门' },
+  { label: '综艺', href: '/?cat=tv&tag=综艺' },
+  { label: '动漫', href: '/?cat=tv&tag=日本动画' },
+  { label: '纪录片', href: '/?cat=tv&tag=纪录片' },
+  { label: '漫画', href: '/comic' },
+  { label: '直播', href: '/live' },
+  { label: '影库', href: '/#library' },
 ];
 
 /** 单项宽度估算（含左右内边距与间距），用于按像素宽度算能放几项 */
@@ -192,5 +205,65 @@ export function CategoryNav() {
         )}
       </div>
     </div>
+  );
+}
+
+/** 手机横滑模块条：电影、剧集、动漫、漫画等。平板及以上改用顶栏或左侧菜单。 */
+export function MobileCategoryBar() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const search = useSearchParams();
+  const cat = search.get('cat');
+  const tag = search.get('tag');
+
+  const activeHref = (href: string) => {
+    if (href === '/comic') return pathname === '/comic';
+    if (href === '/live') return pathname === '/live';
+    if (href.startsWith('/?')) {
+      const q = new URLSearchParams(href.slice(2));
+      return pathname === '/' && q.get('cat') === cat && q.get('tag') === tag;
+    }
+    return false;
+  };
+
+  const onClick = (e: React.MouseEvent, href: string) => {
+    if (href !== '/#library') return;
+    e.preventDefault();
+    const go = () => {
+      const el = document.getElementById('library');
+      if (!el) return;
+      const top = el.getBoundingClientRect().top + window.scrollY - 64;
+      window.scrollTo({ top, behavior: 'smooth' });
+    };
+    if (pathname === '/') {
+      go();
+      window.history.replaceState(null, '', '/#library');
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    } else {
+      router.push('/#library');
+      setTimeout(go, 500);
+    }
+  };
+
+  return (
+    <nav aria-label="手机分类" className="md:hidden -mx-4 mb-5">
+      <div className="flex gap-2 overflow-x-auto px-4 pb-1 scrollbar-thin">
+        {MOBILE_MODULES.map((item) => (
+          <Link
+            key={item.label}
+            href={item.href}
+            onClick={(e) => onClick(e, item.href)}
+            className={cn(
+              'shrink-0 rounded-full border px-3 py-1.5 text-sm whitespace-nowrap transition-colors',
+              activeHref(item.href)
+                ? 'border-transparent bg-accent text-on-accent'
+                : 'border-line bg-surface/80 text-content hover:border-accent/40'
+            )}
+          >
+            {item.label}
+          </Link>
+        ))}
+      </div>
+    </nav>
   );
 }

@@ -19,6 +19,7 @@ import { useToast } from '@/components/toast';
 import { EmptyState } from '@/components/states';
 import { Icon } from '@/components/icon';
 import { SiteFooter } from '@/components/site-footer';
+import { MobileCategoryBar } from '@/components/category-nav';
 
 /**
  * 首页：搜索（URL ?s= 驱动，可后退/分享）+ 豆瓣推荐。
@@ -277,7 +278,7 @@ function HomeContent() {
           )}
           {urlQuery && <h1 className="sr-only">LibreTV 视频搜索</h1>}
           {/* 定位容器比胶囊宽一圈：浮层按它的宽度对齐，接缝处不会与胶囊边框错位 1px */}
-          <div ref={searchHistory.containerRef} className="relative w-full max-w-2xl">
+          <div ref={searchHistory.containerRef} className="relative w-full max-w-2xl md:hidden">
             <form
               className="w-full"
               onSubmit={(e) => {
@@ -366,6 +367,7 @@ function HomeContent() {
               />
             )}
           </div>
+          {!urlQuery && <MobileCategoryBar />}
         </section>
 
         {/* 顶部大轮播：本地影库优先（点开即播），影库为空时退回豆瓣热门（点了就搜） */}

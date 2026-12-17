@@ -1,19 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import { cornerShouldHide } from './corner-hide';
+import { cornerVisibility } from './corner-hide';
 
-describe('cornerShouldHide', () => {
-  it('keeps the buttons on the home page', () => {
-    expect(cornerShouldHide('/', 0, false)).toBe(false);
+describe('cornerVisibility', () => {
+  it('keeps the buttons on the plain home page', () => {
+    expect(cornerVisibility('/', '', '', 0, false, false)).toBe('show');
   });
 
-  it('hides them on any other page', () => {
-    for (const path of ['/live', '/space', '/about', '/watch', '/game', '/admin']) {
-      expect(cornerShouldHide(path, 0, false)).toBe(true);
+  it('hides them on other pages, including comic and game', () => {
+    for (const path of ['/live', '/space', '/about', '/watch', '/game', '/comic', '/admin']) {
+      expect(cornerVisibility(path, '', '', 0, false, false)).toBe('hide-all');
     }
   });
 
+  it('hides them when a category, search, or library module is open', () => {
+    expect(cornerVisibility('/', '?cat=movie&tag=热门', '', 0, false, false)).toBe('hide-all');
+    expect(cornerVisibility('/', 'cat=tv&tag=日本动画', '', 0, false, false)).toBe('hide-all');
+    expect(cornerVisibility('/', '?s=海贼王', '', 0, false, false)).toBe('hide-all');
+    expect(cornerVisibility('/', '', '#library', 0, false, false)).toBe('hide-all');
+  });
+
   it('hides them when a feature panel is open on the home page', () => {
-    expect(cornerShouldHide('/', 1, false)).toBe(true);
-    expect(cornerShouldHide('/', 0, true)).toBe(true);
+    expect(cornerVisibility('/', '', '', 1, false, false)).toBe('hide-all');
+    expect(cornerVisibility('/', '', '', 0, true, false)).toBe('hide-all');
+  });
+
+  it('hides only the three buttons while the download client panel is open', () => {
+    expect(cornerVisibility('/', '', '', 0, false, true)).toBe('hide-buttons');
+    expect(cornerVisibility('/comic', '', '', 0, false, true)).toBe('hide-all');
   });
 });

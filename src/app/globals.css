@@ -452,6 +452,30 @@ html[data-hide-corner]:not([data-hide-corner='0']) #ltrv-dl-mask {
   display: none !important;
 }
 
+/* 下载客户端弹层打开时只藏三颗按钮，弹层本身留着 */
+html[data-corner-buttons-hidden] #ltrv-gh,
+html[data-corner-buttons-hidden] #ltrv-home,
+html[data-corner-buttons-hidden] #ltrv-dl-btn {
+  display: none !important;
+}
+
+/* 三个按钮还在时，窄屏给底部留空，中等宽度把主栏让出右侧，避免压住海报 */
+@media (max-width: 1023px) {
+  html:not([data-corner-hidden]):not([data-corner-buttons-hidden]) main {
+    padding-bottom: calc(10.5rem + env(safe-area-inset-bottom));
+  }
+}
+@media (min-width: 1024px) and (max-width: 1535px) {
+  html:not([data-corner-hidden]):not([data-corner-buttons-hidden]) main.max-w-6xl {
+    max-width: min(72rem, calc(100vw - 12rem));
+  }
+}
+
+/* 漫画页自己列出站点后，外层脚本再插的一份收起 */
+body:has([data-comic-catalog]) #ltrv-comic-more {
+  display: none !important;
+}
+
 /* —— 无障碍：装饰性动效在「减少动态效果」下停掉，功能性反馈（spinner 等）保留 —— */
 @media (prefers-reduced-motion: reduce) {
   .aurora-layer::before,
