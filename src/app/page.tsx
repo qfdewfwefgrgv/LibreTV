@@ -19,7 +19,6 @@ import { useToast } from '@/components/toast';
 import { EmptyState } from '@/components/states';
 import { Icon } from '@/components/icon';
 import { SiteFooter } from '@/components/site-footer';
-import { MobileCategoryBar } from '@/components/category-nav';
 
 /**
  * 首页：搜索（URL ?s= 驱动，可后退/分享）+ 豆瓣推荐。
@@ -367,7 +366,6 @@ function HomeContent() {
               />
             )}
           </div>
-          {!urlQuery && <MobileCategoryBar />}
         </section>
 
         {/* 顶部大轮播：本地影库优先（点开即播），影库为空时退回豆瓣热门（点了就搜） */}

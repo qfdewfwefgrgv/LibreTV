@@ -10,7 +10,7 @@ import { requestShowDownloadManager } from './download-manager';
  */
 export function CornerActions() {
   return (
-    <div className="fixed bottom-4 right-4 z-30 flex flex-col items-end gap-2">
+    <div className="fixed bottom-4 right-4 z-30 hidden md:flex flex-col items-end gap-2">
       <Link
         id="ltrv-gh"
         href="/github"

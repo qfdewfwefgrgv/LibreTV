@@ -433,6 +433,13 @@ body {
   to   { transform: scaleX(1); }
 }
 
+/* 手机底部导航占位：内容不被 58px 的底栏盖住（含 iOS 安全区） */
+@media (max-width: 767px) {
+  body {
+    padding-bottom: calc(58px + env(safe-area-inset-bottom));
+  }
+}
+
 /* 只控制外层注入的右下角入口本身，不改变页面主栏宽度或底部留白。 */
 [data-corner-actions] { display: none !important; }
 

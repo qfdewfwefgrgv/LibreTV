@@ -99,12 +99,12 @@ export function SideCategoryNav({ onExpandedChange }: { onExpandedChange?: (expa
         onClick={() => setPinned((v) => !v)}
         className={cn(
           'absolute left-0 top-1/2 -translate-y-1/2 z-10 flex h-24 w-3.5 items-center justify-center',
-          'rounded-r-lg border border-l-0 border-line/80 bg-surface/80 backdrop-blur-xl shadow-lg',
-          'transition-opacity duration-300',
+          'rounded-r-lg border border-l-0 border-line/25 bg-surface/5 backdrop-blur-[2px] shadow-none',
+          'transition-opacity duration-300 hover:bg-surface/15',
           expanded ? 'pointer-events-none opacity-0' : 'opacity-100'
         )}
       >
-        <Icon name="chevronDown" className="w-3 h-3 -rotate-90 text-muted" />
+        <Icon name="chevronDown" className="w-3 h-3 -rotate-90 text-muted/45" />
       </button>
 
       {/* 拉出层：整条菜单连同「更多」面板一起向右滑出 */}
@@ -116,7 +116,7 @@ export function SideCategoryNav({ onExpandedChange }: { onExpandedChange?: (expa
       >
         <nav
           aria-label="电影分类"
-          className="flex flex-col items-center gap-0.5 py-2.5 px-1 rounded-full bg-surface/75 backdrop-blur-xl border border-line/80 shadow-lg"
+          className="flex flex-col items-center gap-0.5 py-2.5 px-1 rounded-full bg-surface/35 backdrop-blur-2xl border border-line/40 shadow-xl"
         >
           {CATEGORIES.map((item) => (
             <Link

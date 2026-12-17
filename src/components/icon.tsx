@@ -25,7 +25,13 @@ export type IconName =
   | 'alert'
   | 'gear'
   | 'home'
-  | 'menu';
+  | 'menu'
+  | 'film'
+  | 'playCircle'
+  | 'live'
+  | 'user'
+  | 'music'
+  | 'book';
 
 const PATHS: Record<IconName, ReactNode> = {
   close: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />,
@@ -144,6 +150,53 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   menu: (
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 7h16M4 12h16M4 17h16" />
+  ),
+  film: (
+    <>
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={2}
+        d="M3.75 4.5h16.5A1.75 1.75 0 0 1 22 6.25v11.5a1.75 1.75 0 0 1-1.75 1.75H3.75A1.75 1.75 0 0 1 2 17.75V6.25A1.75 1.75 0 0 1 3.75 4.5Z"
+      />
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="m10 9.2 5 2.8-5 2.8V9.2Z" />
+    </>
+  ),
+  playCircle: (
+    <>
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="m10 8.8 5 3.2-5 3.2V8.8Z" />
+    </>
+  ),
+  live: (
+    <>
+      <circle cx="12" cy="12" r="2.25" fill="currentColor" stroke="none" />
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.47 8.47a5 5 0 0 0 0 7.06m7.06 0a5 5 0 0 0 0-7.06" />
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.64 5.64a9 9 0 0 0 0 12.72m12.72 0a9 9 0 0 0 0-12.72" />
+    </>
+  ),
+  user: (
+    <path
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth={2}
+      d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.5 20.12a7.5 7.5 0 0 1 15 0A17.9 17.9 0 0 1 12 21.75c-2.68 0-5.22-.58-7.5-1.63Z"
+    />
+  ),
+  music: (
+    <>
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 18V5l12-2v13" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="18" cy="16" r="3" />
+    </>
+  ),
+  book: (
+    <path
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth={2}
+      d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25"
+    />
   ),
 };
 

@@ -6,6 +6,7 @@ import { ToastProvider } from './toast';
 import { AuthProvider } from './auth';
 import { HideInjectedCorner } from './hide-corner';
 import { CornerActions } from './corner-actions';
+import { MobileNav } from './mobile-nav';
 import { ThemeProvider } from './theme';
 import { GlobalDownloadManager } from './download-manager';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
@@ -55,6 +56,7 @@ export function Providers({ children }: { children: ReactNode }) {
           <AuthProvider>
             {children}
             <CornerActions />
+            <MobileNav />
             <HideInjectedCorner />
           </AuthProvider>
         </ToastProvider>
