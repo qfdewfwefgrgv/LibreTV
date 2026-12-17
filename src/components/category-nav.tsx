@@ -246,8 +246,8 @@ export function MobileCategoryBar() {
   };
 
   return (
-    <nav aria-label="手机分类" className="md:hidden -mx-4 mb-5">
-      <div className="flex gap-2 overflow-x-auto px-4 pb-1 scrollbar-thin">
+    <nav aria-label="手机分类" className="md:hidden mb-5">
+      <div className="flex gap-2 overflow-x-auto px-1 pb-1 scrollbar-thin">
         {MOBILE_MODULES.map((item) => (
           <Link
             key={item.label}
