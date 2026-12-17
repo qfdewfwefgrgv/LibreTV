@@ -19,11 +19,16 @@ import { cn } from '@/lib/utils';
 export const CATEGORIES = [
   { label: '电影', href: '/?cat=movie&tag=热门' },
   { label: '剧集', href: '/?cat=tv&tag=热门' },
+  { label: '美剧', href: '/?cat=tv&tag=美剧' },
   { label: '综艺', href: '/?cat=tv&tag=综艺' },
   { label: '动漫', href: '/?cat=tv&tag=日本动画' },
+  { label: '漫威', href: '/?cat=movie&tag=漫威' },
+  { label: 'DC', href: '/?cat=movie&tag=DC' },
   { label: '纪录片', href: '/?cat=tv&tag=纪录片' },
-  { label: '我的影库', href: '/#library' },
+  { label: '最新上架', href: '/#library' },
   { label: '直播', href: '/live' },
+  { label: '平台直播', href: '/platform-live' },
+  { label: '短视频', href: '/short' },
 ];
 
 export const MORE_ITEMS = [
@@ -36,6 +41,9 @@ export const MORE_ITEMS = [
   { label: '韩国电影', href: '/?cat=movie&tag=韩国' },
   { label: '日本电影', href: '/?cat=movie&tag=日本' },
   { label: '动画电影', href: '/?cat=movie&tag=动画' },
+  { label: '漫威', href: '/?cat=movie&tag=漫威' },
+  { label: 'DC', href: '/?cat=movie&tag=DC' },
+  { label: '超级英雄', href: '/?cat=movie&tag=超级英雄' },
   { label: '美剧', href: '/?cat=tv&tag=美剧' },
   { label: '英剧', href: '/?cat=tv&tag=英剧' },
   { label: '韩剧', href: '/?cat=tv&tag=韩剧' },
@@ -44,6 +52,10 @@ export const MORE_ITEMS = [
   { label: '港剧', href: '/?cat=tv&tag=港剧' },
   { label: '关于本站', href: '/about' },
   { label: '漫画', href: '/comic' },
+  { label: '游戏中心', href: '/game' },
+  { label: '拥抱AI', href: '/ai' },
+  { label: 'GitHub 榜单', href: '/github' },
+  { label: '音乐', href: '/music' },
 ];
 
 /** 手机上横滑的模块入口。平板用顶栏，电脑用左侧菜单。 */
@@ -54,7 +66,13 @@ export const MOBILE_MODULES = [
   { label: '动漫', href: '/?cat=tv&tag=日本动画' },
   { label: '纪录片', href: '/?cat=tv&tag=纪录片' },
   { label: '漫画', href: '/comic' },
+  { label: '游戏', href: '/game' },
+  { label: '拥抱AI', href: '/ai' },
+  { label: 'GitHub', href: '/github' },
+  { label: '短视频', href: '/short' },
   { label: '直播', href: '/live' },
+  { label: '平台直播', href: '/platform-live' },
+  { label: '音乐', href: '/music' },
   { label: '影库', href: '/#library' },
 ];
 

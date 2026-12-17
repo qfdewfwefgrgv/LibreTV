@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useAuth } from '@/components/auth';
 import { useUpstreamUpdate, type UpstreamUpdate } from '@/lib/upstream-update';
 
@@ -37,6 +38,10 @@ export function SiteFooter() {
           LibreTV{version ? ` v${version}` : ''}
           {version && <UpdateTip update={upstreamUpdate} />}
         </a>
+        {' · '}
+        <Link href="/github" className="hover:text-accent">
+          GitHub 榜单
+        </Link>
         {' · '}
         AGPL-3.0 License
       </p>

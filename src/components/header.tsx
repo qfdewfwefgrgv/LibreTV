@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { ThemeToggle } from './theme';
 import { SourceManagerDrawer } from './source-manager';
@@ -13,14 +13,31 @@ import { CategoryNav } from './category-nav';
 import { UserMenu } from './user-menu';
 import { useAuth } from './auth';
 import { cn } from '@/lib/utils';
+import { useToast } from './toast';
 
 /** 顶部导航：Logo、分类菜单、搜索框（首页外）、历史、设置 */
 export function Header({ showSearch = false }: { showSearch?: boolean }) {
   const router = useRouter();
   const pathname = usePathname();
   const { verified, openLogin } = useAuth();
+  const { toast } = useToast();
+  /** 刷新动效：Logo 旋转中 */
+  const [logoSpinning, setLogoSpinning] = useState(false);
+
+  const handleRefresh = useCallback(() => {
+    setLogoSpinning(true);
+    toast('已刷新', 'success', { duration: 1400 });
+    router.refresh();
+    const sep = pathname.includes('?') ? '&' : '?';
+    router.push(`${pathname}${sep}_=${Date.now()}`, { scroll: false });
+    setTimeout(() => setLogoSpinning(false), 1200);
+  }, [router, pathname, toast]);
+
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  /** 小屏「更多」菜单：短视频 / 平台直播 / 频道直播 / 关于 */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   // 与首页搜索框共用同一套「最近搜索」下拉逻辑
   const searchHistory = useSearchHistory(query);
@@ -39,14 +56,51 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
     submitSearch(text);
   };
 
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreOpen]);
+
   return (
     <>
       <header className="glass sticky top-0 z-40 border-b">
         <div className="max-w-6xl lg:max-w-7xl mx-auto px-4 h-14 flex items-center gap-3">
-          <Link href="/" aria-label="LibreTV 首页" className="flex items-center shrink-0">
+          <button
+            type="button"
+            onClick={handleRefresh}
+            aria-label="刷新页面（点击 Logo）"
+            title="刷新页面"
+            className="flex items-center shrink-0 rounded-lg p-0.5 hover:bg-hover transition-colors"
+          >
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/icons/icon-512.png" alt="LibreTV" className="w-7 h-7 rounded-lg transition-transform hover:scale-105" />
-          </Link>
+            <img
+              src="/icons/icon-512.png"
+              alt="LibreTV"
+              className={cn(
+                'w-7 h-7 rounded-lg transition-transform',
+                logoSpinning ? 'animate-[spin_0.9s_ease-in-out]' : 'hover:scale-105'
+              )}
+            />
+          </button>
+
+          <IconButton label="刷新页面" onClick={handleRefresh}>
+            <Icon name="refresh" className={cn('w-5 h-5', logoSpinning && 'animate-spin')} />
+          </IconButton>
 
           {/* 分类菜单：手机隐藏、平板按宽度裁剪（电脑端改用左侧竖排，见 side-category-nav.tsx） */}
           <CategoryNav />
@@ -104,18 +158,74 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
           <div className="flex-1 sm:hidden" />
 
           <nav className="flex items-center gap-0.5 sm:gap-1 ml-auto">
-            <div className="hidden lg:flex items-center gap-1">
-              <HeaderLink href="/space" active={pathname === '/space'}>
-                观测宇宙
-              </HeaderLink>
-              <HeaderLink href="/live" active={pathname === '/live'}>
-                直播
-              </HeaderLink>
-              <HeaderLink href="/about" active={pathname === '/about'}>
-                关于
-              </HeaderLink>
+            <HeaderLink href="/space" active={pathname === '/space'} className="hidden lg:inline-flex">
+              观测宇宙
+            </HeaderLink>
+            <HeaderLink href="/live" active={pathname === '/live'}>
+              直播
+            </HeaderLink>
+            <HeaderLink href="/game" active={pathname === '/game'} className="hidden sm:inline-flex" reload>
+              游戏
+            </HeaderLink>
+            <HeaderLink href="/ai" active={pathname === '/ai'}>
+              拥抱AI
+            </HeaderLink>
+            <HeaderLink href="/comic" active={pathname === '/comic'} className="hidden lg:inline-flex">
+              漫画
+            </HeaderLink>
+            <HeaderLink href="/github" active={pathname === '/github'} className="hidden lg:inline-flex">
+              GitHub
+            </HeaderLink>
+            <HeaderLink href="/short" active={pathname === '/short'} className="hidden lg:inline-flex">
+              短视频
+            </HeaderLink>
+            <HeaderLink href="/platform-live" active={pathname === '/platform-live'} className="hidden lg:inline-flex">
+              平台直播
+            </HeaderLink>
+            <HeaderLink href="/about" active={pathname === '/about'} className="hidden lg:inline-flex">
+              关于
+            </HeaderLink>
+            <div ref={moreRef} className="relative lg:hidden">
+              <IconButton label="更多导航" onClick={() => setMoreOpen((v) => !v)}>
+                <Icon name="menu" className="w-5 h-5" />
+              </IconButton>
+              {moreOpen && (
+                <div className="absolute right-0 top-full mt-1 w-36 rounded-lg border border-line bg-surface shadow-xl p-1 z-50 animate-fade-in">
+                  {[
+                    { href: '/space', label: '观测宇宙' },
+                    { href: '/game', label: '游戏中心' },
+                    { href: '/ai', label: '拥抱AI' },
+                    { href: '/comic', label: '漫画' },
+                    { href: '/github', label: 'GitHub 榜单' },
+                    { href: '/short', label: '短视频' },
+                    { href: '/platform-live', label: '平台直播' },
+                    { href: '/live', label: '频道直播' },
+                    { href: '/music', label: '音乐' },
+                    { href: '/about', label: '关于' },
+                  ].map((item) => (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={(e) => {
+                        setMoreOpen(false);
+                        if (item.href === '/game') {
+                          e.preventDefault();
+                          window.location.href = '/game';
+                        }
+                      }}
+                      className={cn(
+                        'block px-2.5 py-2 rounded-md text-sm transition-colors',
+                        pathname === item.href
+                          ? 'text-content bg-hover'
+                          : 'text-muted hover:text-content hover:bg-hover'
+                      )}
+                    >
+                      {item.label}
+                    </Link>
+                  ))}
+                </div>
+              )}
             </div>
-            <SiteMenu />
             <ThemeToggle />
             <IconButton label="观看历史" onClick={() => setHistoryOpen(true)}>
               <Icon name="clock" />
@@ -146,83 +256,38 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   );
 }
 
-function HeaderLink({ href, active, children }: { href: string; active: boolean; children: React.ReactNode }) {
+function HeaderLink({
+  href,
+  active,
+  children,
+  className,
+  reload = false,
+}: {
+  href: string;
+  active: boolean;
+  children: React.ReactNode;
+  className?: string;
+  /** 强制整页导航：用于依赖较多动态 chunk 的页面，避免客户端路由加载失败 */
+  reload?: boolean;
+}) {
+  const classes = cn(
+    'shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-md text-sm transition-colors',
+    active ? 'text-content bg-hover' : 'text-muted hover:text-content',
+    className
+  );
+
+  if (reload) {
+    return (
+      <a href={href} className={classes}>
+        {children}
+      </a>
+    );
+  }
+
   return (
-    <Link
-      href={href}
-      className={cn(
-        'px-2.5 py-1.5 rounded-md text-sm whitespace-nowrap transition-colors',
-        active ? 'text-content bg-hover' : 'text-muted hover:text-content'
-      )}
-    >
+    <Link href={href} className={classes}>
       {children}
     </Link>
-  );
-}
-
-const MENU_LINKS = [
-  { href: '/space', label: '观测宇宙' },
-  { href: '/live', label: '直播' },
-  { href: '/about', label: '关于' },
-  { href: '/comic', label: '漫画' },
-];
-
-/** 窄屏装不下「观测宇宙」这类文字时，收进一个菜单，顶栏保持一行。 */
-function SiteMenu() {
-  const pathname = usePathname();
-  const [open, setOpen] = useState(false);
-  const boxRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
-
-  return (
-    <div ref={boxRef} className="relative lg:hidden">
-      <button
-        type="button"
-        className="p-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
-        aria-label="打开菜单"
-        aria-expanded={open}
-        aria-haspopup="menu"
-        onClick={() => setOpen((v) => !v)}
-      >
-        <Icon name="menu" className="w-5 h-5" />
-      </button>
-      {open && (
-        <div
-          role="menu"
-          className="absolute right-0 top-full z-50 mt-1.5 w-40 rounded-xl border border-line bg-surface p-1.5 shadow-xl"
-        >
-          {MENU_LINKS.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              role="menuitem"
-              onClick={() => setOpen(false)}
-              className={cn(
-                'block rounded-lg px-3 py-2 text-sm whitespace-nowrap',
-                pathname === item.href ? 'bg-hover text-content' : 'text-muted hover:bg-hover hover:text-content'
-              )}
-            >
-              {item.label}
-            </Link>
-          ))}
-        </div>
-      )}
-    </div>
   );
 }
 
