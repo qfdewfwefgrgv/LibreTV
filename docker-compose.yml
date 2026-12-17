@@ -64,6 +64,8 @@ services:
       - TENCENT_SMS_SIGN_NAME=${TENCENT_SMS_SIGN_NAME:-}
       - TENCENT_SMS_TEMPLATE_ID=${TENCENT_SMS_TEMPLATE_ID:-}
       - TENCENT_SMS_REGION=${TENCENT_SMS_REGION:-ap-guangzhou}
+      # 双变量短信模板（验证码 + 分钟）才填，例如 5；单变量模板留空
+      - TENCENT_SMS_TEMPLATE_MINUTES=${TENCENT_SMS_TEMPLATE_MINUTES:-}
 
 volumes:
   libretv-data:

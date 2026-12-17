@@ -21,6 +21,7 @@ describe('验证码部署配置', () => {
       'TENCENT_SMS_SIGN_NAME',
       'TENCENT_SMS_TEMPLATE_ID',
       'TENCENT_SMS_REGION',
+      'TENCENT_SMS_TEMPLATE_MINUTES',
     ]) {
       expect(compose).toContain(`- ${name}=`);
       expect(example).toContain(`${name}=`);

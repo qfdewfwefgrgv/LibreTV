@@ -241,13 +241,19 @@ async function sendTencentSms(target: string, code: string): Promise<void> {
   const action = 'SendSms';
   const version = '2021-01-11';
   const region = (process.env.TENCENT_SMS_REGION || 'ap-guangzhou').trim();
+  // 腾讯云要求参数个数与审核通过的模板变量个数完全一致。
+  // 单变量模板「您的验证码是{1}」只发 code；双变量模板「{1}，{2}分钟内有效」
+  // 需要再设置 TENCENT_SMS_TEMPLATE_MINUTES（例如 5）。
+  const templateParams = [code];
+  const minutes = process.env.TENCENT_SMS_TEMPLATE_MINUTES?.trim();
+  if (minutes) templateParams.push(minutes);
 
   const payload = JSON.stringify({
     PhoneNumberSet: [target.startsWith('+') ? target : `+86${target}`],
     SmsSdkAppId: process.env.TENCENT_SMS_SDK_APP_ID!.trim(),
     SignName: process.env.TENCENT_SMS_SIGN_NAME!.trim(),
     TemplateId: process.env.TENCENT_SMS_TEMPLATE_ID!.trim(),
-    TemplateParamSet: [code, '5'],
+    TemplateParamSet: templateParams,
   });
 
   const timestamp = Math.floor(Date.now() / 1000);
