@@ -12,11 +12,11 @@ describe('cornerVisibility', () => {
     }
   });
 
-  it('hides them when a category, search, or library module is open', () => {
-    expect(cornerVisibility('/', '?cat=movie&tag=热门', '', 0, false, false)).toBe('hide-all');
-    expect(cornerVisibility('/', 'cat=tv&tag=日本动画', '', 0, false, false)).toBe('hide-all');
-    expect(cornerVisibility('/', '?s=海贼王', '', 0, false, false)).toBe('hide-all');
-    expect(cornerVisibility('/', '', '#library', 0, false, false)).toBe('hide-all');
+  it('keeps them while browsing home search, category, tag, or library', () => {
+    expect(cornerVisibility('/', '?cat=movie&tag=热门', '', 0, false, false)).toBe('show');
+    expect(cornerVisibility('/', 'cat=tv&tag=日本动画', '', 0, false, false)).toBe('show');
+    expect(cornerVisibility('/', '?s=海贼王', '', 0, false, false)).toBe('show');
+    expect(cornerVisibility('/', '', '#library', 0, false, false)).toBe('show');
   });
 
   it('hides them when a feature panel is open on the home page', () => {

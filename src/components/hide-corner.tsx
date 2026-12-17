@@ -41,11 +41,21 @@ function explicitCount(): number {
 }
 
 /** 登录、设置、历史、下载、详情等面板。外层三个按钮自己的弹层不算。 */
+function isVisibleDialog(node: Element): boolean {
+  if (node.getAttribute('aria-hidden') === 'true') return false;
+  const style = getComputedStyle(node);
+  if (style.display === 'none' || style.visibility === 'hidden') return false;
+  return node.getClientRects().length > 0;
+}
+
 function foreignDialogOpen(): boolean {
   const nodes = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]');
   for (const node of nodes) {
     if (!(node instanceof Element)) continue;
     if (node.closest(`${CANONICAL},#ltrv-gh-mask,#ltrv-dl-mask`)) continue;
+    // 有些面板关闭后仍留在 DOM 里，只是 display:none / aria-hidden。
+    // 之前它们也会被算成「弹层打开」，导致 PC 端按钮一直不出现。
+    if (!isVisibleDialog(node)) continue;
     return true;
   }
   return false;

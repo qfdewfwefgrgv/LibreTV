@@ -50,6 +50,20 @@ services:
       - WECHAT_APP_SECRET=${WECHAT_APP_SECRET:-}
       - QQ_APP_ID=${QQ_APP_ID:-}
       - QQ_APP_KEY=${QQ_APP_KEY:-}
+      # 邮箱验证码（SMTP）。三个必填项齐了才会真实发信，否则验证码只写日志。
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-465}
+      - SMTP_SECURE=${SMTP_SECURE:-}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASS=${SMTP_PASS:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      # 腾讯云短信验证码。五项必填，缺一项都会退回日志模式。
+      - TENCENT_SMS_SECRET_ID=${TENCENT_SMS_SECRET_ID:-}
+      - TENCENT_SMS_SECRET_KEY=${TENCENT_SMS_SECRET_KEY:-}
+      - TENCENT_SMS_SDK_APP_ID=${TENCENT_SMS_SDK_APP_ID:-}
+      - TENCENT_SMS_SIGN_NAME=${TENCENT_SMS_SIGN_NAME:-}
+      - TENCENT_SMS_TEMPLATE_ID=${TENCENT_SMS_TEMPLATE_ID:-}
+      - TENCENT_SMS_REGION=${TENCENT_SMS_REGION:-ap-guangzhou}
 
 volumes:
   libretv-data:
