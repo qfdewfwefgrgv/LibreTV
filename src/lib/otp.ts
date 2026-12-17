@@ -3,12 +3,13 @@ import net from 'node:net';
 import os from 'node:os';
 import tls from 'node:tls';
 import { buildAliyunSmsRequest, buildAliyunTemplateParam, readAliyunSmsConfig } from './aliyun-sms';
+import { readAliyunDypnsConfig, sendAliyunDypnsVerifyCode } from './aliyun-dypns';
 
 /**
  * 邮箱 / 手机验证码：生成、校验、发送。
  * - 6 位数字，5 分钟有效，最多试 5 次，同一目标 60 秒冷却；
- * - 发送通道按环境变量启用：SMTP_*（邮箱）、ALIYUN_SMS_*（短信，优先），
- *   兼容旧的 TENCENT_SMS_*（仅当阿里云未配置时使用）；
+ * - 发送通道按环境变量启用：SMTP_*（邮箱）、ALIYUN_DYPNS_*（号码认证「短信认证」，优先）、
+ *   ALIYUN_SMS_*（短信服务 Dysmsapi，备选）、TENCENT_SMS_*（旧通道兜底）；
  *   未配置时接口返回明确原因，前端据此提示「未开通」，不会静默失败。
  */
 
@@ -35,6 +36,11 @@ export function isAliyunSmsConfigured(): boolean {
   return readAliyunSmsConfig() !== null;
 }
 
+/** 阿里云号码认证服务「短信认证」：个人实名可用，优先于短信服务与腾讯云 */
+export function isAliyunDypnsConfigured(): boolean {
+  return readAliyunDypnsConfig() !== null;
+}
+
 function isTencentSmsConfigured(): boolean {
   return Boolean(
     process.env.TENCENT_SMS_SECRET_ID &&
@@ -46,7 +52,7 @@ function isTencentSmsConfigured(): boolean {
 }
 
 export function isSmsConfigured(): boolean {
-  return isAliyunSmsConfigured() || isTencentSmsConfigured();
+  return isAliyunDypnsConfigured() || isAliyunSmsConfigured() || isTencentSmsConfigured();
 }
 
 export function channelConfigured(channel: OtpChannel): boolean {
@@ -70,6 +76,12 @@ export function issueOtp(channel: OtpChannel, target: string): { code?: string; 
 /** 发送失败时撤销本次占位，避免用户被冷却卡住却收不到码 */
 export function cancelOtp(channel: OtpChannel, target: string): void {
   store.delete(`${channel}:${target}`);
+}
+
+/** 短信平台代生成验证码时，用平台返回的真实验证码替换本地占位码 */
+export function updateOtpCode(channel: OtpChannel, target: string, code: string): void {
+  const entry = store.get(`${channel}:${target}`);
+  if (entry) entry.code = code.trim();
 }
 
 /** 核对验证码：成功即作废；失败累计次数，超限作废 */
@@ -243,7 +255,14 @@ async function sendMail(cfg: SmtpConfig, to: string, subject: string, text: stri
   }
 }
 
-/** 阿里云短信：V3 自签名 POST，返回 Code=OK 才算成功，错误码直接透出便于排查。 */
+/** 阿里云号码认证「短信认证」：由阿里云生成验证码并返回，返回真实验证码。 */
+async function sendAliyunDypnsSms(target: string): Promise<string> {
+  const config = readAliyunDypnsConfig();
+  if (!config) throw new Error('未配置阿里云短信认证（ALIYUN_DYPNS_*），无法发送验证码');
+  return sendAliyunDypnsVerifyCode(config, target);
+}
+
+/** 阿里云短信服务：V3 自签名 POST，返回 Code=OK 才算成功，错误码直接透出便于排查。 */
 async function sendAliyunSms(target: string, code: string): Promise<void> {
   const config = readAliyunSmsConfig();
   if (!config) throw new Error('未配置阿里云短信（ALIYUN_SMS_*），无法发送验证码');
@@ -338,8 +357,8 @@ async function sendTencentSms(target: string, code: string): Promise<void> {
   if (status && status !== 'Ok') throw new Error(`短信发送失败：${status}`);
 }
 
-/** 发送验证码；未配置通道时抛出明确原因 */
-export async function sendOtp(channel: OtpChannel, target: string, code: string): Promise<void> {
+/** 发送验证码；未配置通道时抛出明确原因。短信通道若由平台生成验证码则返回真实值。 */
+export async function sendOtp(channel: OtpChannel, target: string, code: string): Promise<string | void> {
   if (channel === 'email') {
     const cfg = getSmtp();
     if (!cfg) throw new Error('未配置邮件服务（SMTP_HOST / SMTP_USER / SMTP_PASS），无法发送验证码');
@@ -352,7 +371,10 @@ export async function sendOtp(channel: OtpChannel, target: string, code: string)
     return;
   }
   if (!isSmsConfigured()) {
-    throw new Error('未配置短信服务（ALIYUN_SMS_* 或 TENCENT_SMS_*），无法发送验证码');
+    throw new Error('未配置短信服务（ALIYUN_DYPNS_* / ALIYUN_SMS_* / TENCENT_SMS_*），无法发送验证码');
+  }
+  if (isAliyunDypnsConfigured()) {
+    return await sendAliyunDypnsSms(target);
   }
   if (isAliyunSmsConfigured()) {
     await sendAliyunSms(target, code);

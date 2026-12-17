@@ -1,11 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { channelConfigured, isAliyunSmsConfigured, isSmsConfigured } from './otp';
+import { channelConfigured, isAliyunDypnsConfigured, isAliyunSmsConfigured, isSmsConfigured } from './otp';
 
 describe('短信通道能力判定', () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it('只配阿里云号码认证四项就能开启手机验证码', () => {
+    vi.stubEnv('ALIYUN_DYPNS_ACCESS_KEY_ID', 'ak');
+    vi.stubEnv('ALIYUN_DYPNS_ACCESS_KEY_SECRET', 'sk');
+    vi.stubEnv('ALIYUN_DYPNS_SIGN_NAME', '恒创联众');
+    vi.stubEnv('ALIYUN_DYPNS_TEMPLATE_CODE', '100001');
+    vi.stubEnv('ALIYUN_SMS_ACCESS_KEY_ID', '');
+    vi.stubEnv('TENCENT_SMS_SECRET_ID', '');
+    expect(isAliyunDypnsConfigured()).toBe(true);
+    expect(isSmsConfigured()).toBe(true);
+    expect(channelConfigured('sms')).toBe(true);
+  });
+
   it('只配阿里云四项就能开启手机验证码', () => {
     vi.stubEnv('SMTP_HOST', '');
+    vi.stubEnv('ALIYUN_DYPNS_ACCESS_KEY_ID', '');
     vi.stubEnv('ALIYUN_SMS_ACCESS_KEY_ID', 'ak');
     vi.stubEnv('ALIYUN_SMS_ACCESS_KEY_SECRET', 'sk');
     vi.stubEnv('ALIYUN_SMS_SIGN_NAME', '已审核签名');

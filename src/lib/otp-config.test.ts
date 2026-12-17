@@ -13,7 +13,22 @@ describe('验证码部署配置', () => {
     }
   });
 
-  it('把阿里云短信变量传进容器', () => {
+  it('把阿里云号码认证短信认证变量传进容器', () => {
+    for (const name of [
+      'ALIYUN_DYPNS_ACCESS_KEY_ID',
+      'ALIYUN_DYPNS_ACCESS_KEY_SECRET',
+      'ALIYUN_DYPNS_SIGN_NAME',
+      'ALIYUN_DYPNS_TEMPLATE_CODE',
+      'ALIYUN_DYPNS_REGION',
+      'ALIYUN_DYPNS_ENDPOINT',
+      'ALIYUN_DYPNS_TEMPLATE_MINUTES',
+    ]) {
+      expect(compose).toContain(`- ${name}=`);
+      expect(example).toContain(`${name}=`);
+    }
+  });
+
+  it('把阿里云短信服务变量传进容器', () => {
     for (const name of [
       'ALIYUN_SMS_ACCESS_KEY_ID',
       'ALIYUN_SMS_ACCESS_KEY_SECRET',

@@ -24,6 +24,10 @@ describe('POST /api/auth/code 使用阿里云短信', () => {
 
   beforeEach(() => {
     calls = [];
+    vi.stubEnv('ALIYUN_DYPNS_ACCESS_KEY_ID', '');
+    vi.stubEnv('ALIYUN_DYPNS_ACCESS_KEY_SECRET', '');
+    vi.stubEnv('ALIYUN_DYPNS_SIGN_NAME', '');
+    vi.stubEnv('ALIYUN_DYPNS_TEMPLATE_CODE', '');
     vi.stubEnv('ALIYUN_SMS_ACCESS_KEY_ID', 'test-ak');
     vi.stubEnv('ALIYUN_SMS_ACCESS_KEY_SECRET', 'test-sk');
     vi.stubEnv('ALIYUN_SMS_SIGN_NAME', '测试签名');

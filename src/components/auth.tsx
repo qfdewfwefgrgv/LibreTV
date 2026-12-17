@@ -691,7 +691,7 @@ function LoginModal({
                     <p className="text-xs text-faint">
                       {channel === 'email'
                         ? '未配置邮件服务，验证码已打印到服务端终端日志（配置 SMTP_* 后自动改为真实发送）。'
-                        : '未配置短信服务，验证码已打印到服务端终端日志（配置 ALIYUN_SMS_* 后自动改为真实发送）。'}
+                        : '未配置短信服务，验证码已打印到服务端终端日志（配置 ALIYUN_DYPNS_* 后自动改为真实发送）。'}
                     </p>
                   )}
                   {devMode && (

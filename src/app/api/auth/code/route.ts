@@ -5,6 +5,7 @@ import {
   issueOtp,
   normalizeTarget,
   sendOtp,
+  updateOtpCode,
   type OtpChannel,
 } from '@/lib/otp';
 
@@ -38,7 +39,7 @@ export async function POST(req: Request) {
 
   if (!channelConfigured(channel)) {
     // 未配置邮件/短信通道：不阻断流程，而是把验证码打印到服务端日志，
-    // 前端据此提示用户去终端查看。配置好 SMTP_* / ALIYUN_SMS_* 后自动切回真实发送。
+    // 前端据此提示用户去终端查看。配置好 SMTP_* / ALIYUN_DYPNS_* / ALIYUN_SMS_* 后自动切回真实发送。
     const issued = issueOtp(channel, target);
     if (issued.error || !issued.code) {
       return NextResponse.json({ success: false, error: issued.error ?? '生成验证码失败' }, { status: 429 });
@@ -53,7 +54,9 @@ export async function POST(req: Request) {
   }
 
   try {
-    await sendOtp(channel, target, issued.code);
+    const sentCode = await sendOtp(channel, target, issued.code);
+    // 阿里云号码认证「短信认证」由平台生成验证码并返回，需覆盖本地占位码
+    if (sentCode) updateOtpCode(channel, target, sentCode);
   } catch (err) {
     cancelOtp(channel, target);
     return NextResponse.json(
