@@ -2,11 +2,13 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import os from 'node:os';
 import tls from 'node:tls';
+import { buildAliyunSmsRequest, buildAliyunTemplateParam, readAliyunSmsConfig } from './aliyun-sms';
 
 /**
  * 邮箱 / 手机验证码：生成、校验、发送。
  * - 6 位数字，5 分钟有效，最多试 5 次，同一目标 60 秒冷却；
- * - 发送通道按环境变量启用：SMTP_*（邮箱）、TENCENT_SMS_*（短信）；
+ * - 发送通道按环境变量启用：SMTP_*（邮箱）、ALIYUN_SMS_*（短信，优先），
+ *   兼容旧的 TENCENT_SMS_*（仅当阿里云未配置时使用）；
  *   未配置时接口返回明确原因，前端据此提示「未开通」，不会静默失败。
  */
 
@@ -29,7 +31,11 @@ export function isEmailConfigured(): boolean {
   return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
 }
 
-export function isSmsConfigured(): boolean {
+export function isAliyunSmsConfigured(): boolean {
+  return readAliyunSmsConfig() !== null;
+}
+
+function isTencentSmsConfigured(): boolean {
   return Boolean(
     process.env.TENCENT_SMS_SECRET_ID &&
       process.env.TENCENT_SMS_SECRET_KEY &&
@@ -37,6 +43,10 @@ export function isSmsConfigured(): boolean {
       process.env.TENCENT_SMS_SIGN_NAME &&
       process.env.TENCENT_SMS_TEMPLATE_ID
   );
+}
+
+export function isSmsConfigured(): boolean {
+  return isAliyunSmsConfigured() || isTencentSmsConfigured();
 }
 
 export function channelConfigured(channel: OtpChannel): boolean {
@@ -233,6 +243,33 @@ async function sendMail(cfg: SmtpConfig, to: string, subject: string, text: stri
   }
 }
 
+/** 阿里云短信：V3 自签名 POST，返回 Code=OK 才算成功，错误码直接透出便于排查。 */
+async function sendAliyunSms(target: string, code: string): Promise<void> {
+  const config = readAliyunSmsConfig();
+  if (!config) throw new Error('未配置阿里云短信（ALIYUN_SMS_*），无法发送验证码');
+  const { url, headers } = buildAliyunSmsRequest({
+    config,
+    phone: target,
+    templateParam: buildAliyunTemplateParam(config, code),
+  });
+  // host 由底层 HTTP 客户端自动设置且与签名中的 host 一致，这里不重复传。
+  const { host: _host, ...fetchHeaders } = headers;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: fetchHeaders,
+    signal: AbortSignal.timeout(12000),
+  });
+  const data = (await res.json().catch(() => null)) as
+    | { Code?: string; Message?: string; RequestId?: string }
+    | null;
+  if (data?.Code !== 'OK') {
+    const detail = [data?.Code || `HTTP ${res.status}`, data?.Message, data?.RequestId && `RequestId=${data.RequestId}`]
+      .filter(Boolean)
+      .join(' ');
+    throw new Error(`短信发送失败：${detail}`);
+  }
+}
+
 async function sendTencentSms(target: string, code: string): Promise<void> {
   const secretId = process.env.TENCENT_SMS_SECRET_ID!.trim();
   const secretKey = process.env.TENCENT_SMS_SECRET_KEY!.trim();
@@ -315,7 +352,11 @@ export async function sendOtp(channel: OtpChannel, target: string, code: string)
     return;
   }
   if (!isSmsConfigured()) {
-    throw new Error('未配置短信服务（TENCENT_SMS_*），无法发送验证码');
+    throw new Error('未配置短信服务（ALIYUN_SMS_* 或 TENCENT_SMS_*），无法发送验证码');
+  }
+  if (isAliyunSmsConfigured()) {
+    await sendAliyunSms(target, code);
+    return;
   }
   await sendTencentSms(target, code);
 }

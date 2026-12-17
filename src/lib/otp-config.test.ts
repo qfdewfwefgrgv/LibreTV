@@ -13,7 +13,24 @@ describe('验证码部署配置', () => {
     }
   });
 
-  it('把腾讯云短信变量传进容器', () => {
+  it('把阿里云短信变量传进容器', () => {
+    for (const name of [
+      'ALIYUN_SMS_ACCESS_KEY_ID',
+      'ALIYUN_SMS_ACCESS_KEY_SECRET',
+      'ALIYUN_SMS_SIGN_NAME',
+      'ALIYUN_SMS_TEMPLATE_CODE',
+      'ALIYUN_SMS_ENDPOINT',
+      'ALIYUN_SMS_CODE_PARAM',
+      'ALIYUN_SMS_MINUTES_PARAM',
+      'ALIYUN_SMS_TEMPLATE_MINUTES',
+      'ALIYUN_SMS_SECURITY_TOKEN',
+    ]) {
+      expect(compose).toContain(`- ${name}=`);
+      expect(example).toContain(`${name}=`);
+    }
+  });
+
+  it('兼容旧的腾讯云短信变量传进容器', () => {
     for (const name of [
       'TENCENT_SMS_SECRET_ID',
       'TENCENT_SMS_SECRET_KEY',

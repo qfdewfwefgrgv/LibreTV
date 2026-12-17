@@ -38,7 +38,7 @@ export async function POST(req: Request) {
 
   if (!channelConfigured(channel)) {
     // 未配置邮件/短信通道：不阻断流程，而是把验证码打印到服务端日志，
-    // 前端据此提示用户去终端查看。配置好 SMTP_* / TENCENT_SMS_* 后自动切回真实发送。
+    // 前端据此提示用户去终端查看。配置好 SMTP_* / ALIYUN_SMS_* 后自动切回真实发送。
     const issued = issueOtp(channel, target);
     if (issued.error || !issued.code) {
       return NextResponse.json({ success: false, error: issued.error ?? '生成验证码失败' }, { status: 429 });
