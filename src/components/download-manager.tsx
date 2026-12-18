@@ -202,6 +202,8 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         await db.downloads.put(entry);
         refresh();
         scheduleNext();
+        // 入队后直接打开下载管理抽屉，用户马上看到进度条（百分比 / 分片数 / 合并中）
+        window.dispatchEvent(new CustomEvent(SHOW_MANAGER_EVENT));
         toast(`《${detail.title}》已加入下载队列`, 'success');
       })();
     };
@@ -304,61 +306,101 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
             暂无下载任务。在播放页点击「下载本集」开始。
           </div>
         )}
-        {tasks.map((t) => (
-          <div key={t.id} className="card p-3 space-y-2">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-sm text-content truncate">{t.title}</p>
-                <p className="text-xs text-faint">
-                  {t.format.toUpperCase()} · {statusLabel[t.status]}
-                  {t.status === 'downloading' && t.total > 100000
-                    ? ` · ${Math.round((t.finished / t.total) * 100)}%（${(t.finished / 1048576).toFixed(1)}/${(t.total / 1048576).toFixed(1)} MB）`
-                    : t.status === 'downloading' && t.total > 0
-                      ? ` · ${t.finished}/${t.total} 分片`
-                      : t.status === 'downloading' && t.finished > 0
-                        ? ` · 已下 ${(t.finished / 1048576).toFixed(1)} MB`
-                        : ''}
-                </p>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                {t.status === 'downloading' && (
+        {tasks.map((t) => {
+          const pct = t.total > 0 ? Math.min(100, Math.max(0, Math.round((t.finished / t.total) * 100))) : 0;
+          const isByteMode = t.total > 100000;
+          // 分片全部下完后进入合并/转封装阶段：finished===total 但任务还没到 completed
+          const merging = t.status === 'downloading' && t.total > 0 && t.finished >= t.total;
+          const showBar =
+            t.status === 'downloading' || t.status === 'paused' || t.status === 'completed' || t.status === 'error';
+          const barPct = t.status === 'completed' ? 100 : pct;
+          const barText =
+            t.status === 'error'
+              ? '下载中断'
+              : t.status === 'completed'
+                ? '已完成'
+                : merging
+                  ? '分片已下完，正在合并生成视频…'
+                  : t.total > 0
+                    ? isByteMode
+                      ? `${(t.finished / 1048576).toFixed(1)} / ${(t.total / 1048576).toFixed(1)} MB`
+                      : `${t.finished} / ${t.total} 分片`
+                    : t.finished > 0
+                      ? `已下 ${(t.finished / 1048576).toFixed(1)} MB`
+                      : '准备中…';
+          return (
+            <div key={t.id} className="card p-3 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm text-content truncate">{t.title}</p>
+                  <p className="text-xs text-faint">
+                    {t.format.toUpperCase()} · {statusLabel[t.status]}
+                    {t.status === 'downloading' && t.total > 0 && !merging ? ` · ${pct}%` : ''}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {t.status === 'downloading' && (
+                    <button
+                      type="button"
+                      className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
+                      onClick={() => void onPauseResume(t)}
+                    >
+                      暂停
+                    </button>
+                  )}
+                  {(t.status === 'paused' || t.status === 'waiting' || t.status === 'error') && (
+                    <button
+                      type="button"
+                      className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
+                      onClick={() => void onPauseResume(t)}
+                    >
+                      继续
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
-                    onClick={() => void onPauseResume(t)}
+                    aria-label="删除下载任务"
+                    className="p-1.5 rounded bg-chip hover:bg-hover text-content transition-colors"
+                    onClick={() => void onCancel(t)}
                   >
-                    暂停
+                    <Icon name="close" className="w-4 h-4" />
                   </button>
-                )}
-                {(t.status === 'paused' || t.status === 'waiting' || t.status === 'error') && (
-                  <button
-                    type="button"
-                    className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
-                    onClick={() => void onPauseResume(t)}
-                  >
-                    继续
-                  </button>
-                )}
-                <button
-                  type="button"
-                  aria-label="删除下载任务"
-                  className="p-1.5 rounded bg-chip hover:bg-hover text-content transition-colors"
-                  onClick={() => void onCancel(t)}
-                >
-                  <Icon name="close" className="w-4 h-4" />
-                </button>
+                </div>
               </div>
+              {showBar && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px] leading-none">
+                    <span className="text-muted truncate">{barText}</span>
+                    <span
+                      className={`shrink-0 font-semibold tabular-nums ${
+                        t.status === 'error' ? 'text-red-400' : 'text-accent'
+                      }`}
+                    >
+                      {barPct}%
+                    </span>
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={barPct}
+                    aria-label={`${t.title} 下载进度`}
+                    className="h-2.5 w-full rounded-full bg-chip border border-line overflow-hidden"
+                  >
+                    <div
+                      className={`h-full rounded-full transition-[width] duration-300 ease-out ${
+                        t.status === 'error'
+                          ? 'bg-red-500/80'
+                          : 'bg-gradient-to-r from-accent via-accent3 to-accent2'
+                      }`}
+                      style={{ width: `${barPct}%` }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
-            {(t.status === 'downloading' || t.status === 'paused' || t.status === 'completed') && t.total > 0 && (
-              <div className="h-1.5 rounded-full bg-chip overflow-hidden">
-                <div
-                  className="h-full bg-accent transition-all"
-                  style={{ width: `${t.total > 0 ? Math.min(100, Math.round((t.finished / t.total) * 100)) : 0}%` }}
-                />
-              </div>
-            )}
-          </div>
-        ))}
+          );
+        })}
       </div>
     </Drawer>
   );
