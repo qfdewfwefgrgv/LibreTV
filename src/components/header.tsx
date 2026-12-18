@@ -1,5 +1,6 @@
 'use client';
 
+import { WallpaperMenu } from './wallpaper';
 import Link from 'next/link';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
@@ -11,7 +12,6 @@ import { Icon } from './icon';
 import { SearchHistoryDropdown, useSearchHistory } from './search-history';
 import { CategoryNav } from './category-nav';
 import { UserMenu } from './user-menu';
-import { useAuth } from './auth';
 import { cn } from '@/lib/utils';
 import { useToast } from './toast';
 
@@ -19,7 +19,6 @@ import { useToast } from './toast';
 export function Header({ showSearch = false }: { showSearch?: boolean }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { verified, openLogin } = useAuth();
   const { toast } = useToast();
   /** 刷新动效：Logo 旋转中 */
   const [logoSpinning, setLogoSpinning] = useState(false);
@@ -97,7 +96,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               )}
             />
           </button>
-
+          <WallpaperMenu />
           <IconButton label="刷新页面" onClick={handleRefresh}>
             <Icon name="refresh" className={cn('w-5 h-5', logoSpinning && 'animate-spin')} />
           </IconButton>
@@ -232,13 +231,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             </IconButton>
             <IconButton
               label="下载管理"
-              onClick={() => {
-                if (!verified) {
-                  openLogin();
-                  return;
-                }
-                requestShowDownloadManager();
-              }}
+              onClick={() => requestShowDownloadManager()}
             >
               <Icon name="download" />
             </IconButton>

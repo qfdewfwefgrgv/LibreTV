@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { parseEndpoint, percentEncode } from './aliyun-sms';
+import { OtpProviderError } from './otp-error';
 
 /**
  * 阿里云号码认证服务「短信认证」dypnsapi / 2017-05-25 / SendSmsVerifyCode。
@@ -118,15 +119,39 @@ interface AliyunDypnsResponse {
 export async function sendAliyunDypnsVerifyCode(config: AliyunDypnsConfig, phone: string): Promise<string> {
   const { url } = buildAliyunDypnsRequest({ config, phone });
   const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
-  const data = (await res.json().catch(() => null)) as AliyunDypnsResponse | null;
-  if (!data) throw new Error(`短信发送失败：阿里云返回内容无法解析（HTTP ${res.status}）`);
-  if (data.Code !== 'OK') {
-    const detail = [data.Code || `HTTP ${res.status}`, data.Message, data.RequestId && `RequestId=${data.RequestId}`]
-      .filter(Boolean)
-      .join(' ');
-    throw new Error(`短信发送失败：${detail}`);
+  const raw = await res.text();
+  let data: AliyunDypnsResponse | null = null;
+  try {
+    data = JSON.parse(raw) as AliyunDypnsResponse;
+  } catch {
+    data = null;
   }
-  const code = data.Model?.VerifyCode?.trim();
-  if (!code) throw new Error('短信发送失败：阿里云未返回验证码（请确认 ReturnVerifyCode=true 且模板为赠送模板）');
-  return code;
+  if (!data) {
+    const snippet = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+    throw new OtpProviderError(
+      `HTTP_${res.status}`,
+      `短信发送失败：阿里云返回内容无法解析（HTTP ${res.status}）${snippet ? `：${snippet}` : ''}`,
+      res.status,
+      snippet
+    );
+  }
+  const code = (data.Code || '').trim();
+  if (code !== 'OK') {
+    const providerMessage = (data.Message || '').trim();
+    throw new OtpProviderError(
+      code || `HTTP_${res.status}`,
+      `短信发送失败：${code || `HTTP ${res.status}`}${providerMessage ? ` ${providerMessage}` : ''}`,
+      res.status,
+      providerMessage
+    );
+  }
+  const verifyCode = data.Model?.VerifyCode?.trim();
+  if (!verifyCode) {
+    throw new OtpProviderError(
+      'NO_VERIFY_CODE',
+      '短信发送失败：阿里云未返回验证码（请确认 ReturnVerifyCode=true 且模板为赠送模板）',
+      res.status
+    );
+  }
+  return verifyCode;
 }

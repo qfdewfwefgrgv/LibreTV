@@ -20,7 +20,6 @@ import { DoubanCard } from '@/components/video-card';
 import { SwitchSourceModal } from '@/components/switch-source';
 import { enqueueDownload } from '@/components/download-manager';
 import { Icon } from '@/components/icon';
-import { useAuth } from '@/components/auth';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
 import {
@@ -50,7 +49,6 @@ function WatchContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const store = useAppStore();
-  const { verified, openLogin } = useAuth();
 
   const sourceKey = searchParams.get('source') || '';
   const vodId = searchParams.get('id') || '';
@@ -202,42 +200,37 @@ function WatchContent() {
     );
   }
 
+  const handleDownloadClick = () => {
+    if (!currentUrl) return;
+    // 下载不再要求登录：访客也能直接下载本集（直链影片按文件流写盘，m3u8 走分片下载）
+    enqueueDownload({
+      url: currentUrl,
+      // 多集才带集数后缀；单集影片（含电影）文件名就是纯标题
+      title: `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`,
+      format: 'MP4',
+    });
+    // 「已加入下载队列」由 DownloadManager 在真正入队后提示：
+    // 这里先提示的话，用户随后取消保存位置会出现「已加入→已取消」的矛盾
+  };
+
   return (
-    <div className="min-h-screen flex flex-col">
-      <header className="sticky top-0 z-40 bg-surface/90 backdrop-blur border-b border-line">
-        <div className="max-w-7xl mx-auto px-4 h-14 flex items-center gap-3">
+    <div className="watch-page-root min-h-screen flex flex-col">
+      <header className="watch-header sticky top-0 z-40 bg-surface/90 backdrop-blur border-b border-line">
+        <div className="watch-header-inner max-w-7xl mx-auto px-4 h-14 flex items-center gap-3">
           <BackButton />
           <HomeButton />
-          <div className="min-w-0">
+          <div className="watch-heading min-w-0 flex-1">
             <h1 className="text-sm font-medium text-content truncate">{videoTitle}</h1>
-            <p className="text-xs text-faint">
+            <p className="text-xs text-faint truncate">
               {source.name}
               {episodes.length > 0 && ` · 第 ${currentIndex + 1}/${episodes.length} 集`}
             </p>
           </div>
-          <div className="ml-auto flex items-center gap-2">
-            <button
-              className="btn-ghost btn-sm"
-              onClick={() => {
-                if (!currentUrl) return;
-                // 下载需要登录（访客/账号会话均可）
-                if (!verified) {
-                  openLogin();
-                  return;
-                }
-                enqueueDownload({
-                  url: currentUrl,
-                  // 多集才带集数后缀；单集影片（含电影）文件名就是纯标题
-                  title: `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`,
-                  format: 'MP4',
-                });
-                // 「已加入下载队列」由 DownloadManager 在真正入队后提示：
-                // 这里先提示的话，用户随后取消保存位置会出现「已加入→已取消」的矛盾
-              }}
-            >
+          <div className="watch-head-actions ml-auto hidden sm:flex items-center gap-2 shrink-0">
+            <button className="btn-ghost btn-sm whitespace-nowrap" onClick={handleDownloadClick}>
               下载本集
             </button>
-            <button className="btn-ghost btn-sm" onClick={() => setSwitchOpen(true)}>
+            <button className="btn-ghost btn-sm whitespace-nowrap" onClick={() => setSwitchOpen(true)}>
               切换资源
             </button>
           </div>
@@ -280,6 +273,16 @@ function WatchContent() {
                   )}
                 </div>
               )}
+            </div>
+
+            {/* 手机端操作：下载本集 / 切换资源，避免挤在顶栏 */}
+            <div className="watch-mobile-actions sm:hidden flex items-center gap-2 mt-3">
+              <button className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap" style={{ minHeight: 36 }} onClick={handleDownloadClick}>
+                下载本集
+              </button>
+              <button className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap" style={{ minHeight: 36 }} onClick={() => setSwitchOpen(true)}>
+                切换资源
+              </button>
             </div>
 
             {/* 操作栏 */}

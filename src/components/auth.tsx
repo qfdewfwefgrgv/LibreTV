@@ -194,8 +194,10 @@ function LoginModal({
   const [captchaInput, setCaptchaInput] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [countdown, setCountdown] = useState(0);
+  const [sendingChannel, setSendingChannel] = useState<ContactChannel | null>(null);
+  const [countdowns, setCountdowns] = useState<Record<ContactChannel, number>>({ email: 0, sms: 0 });
+  const sending = sendingChannel !== null;
+  const countdown = countdowns[channel];
   /** 验证码已通过、但是新用户：先设密码，再把联系方式和密码写入数据库 */
   const [pendingSetup, setPendingSetup] = useState<{ token: string; channel: ContactChannel; target: string } | null>(
     null
@@ -208,6 +210,8 @@ function LoginModal({
   );
   /** 验证码发送后是否处于「开发模式」（未配置真实通道，验证码已打印到服务端日志） */
   const [devMode, setDevMode] = useState(false);
+  /** 短信通道报错后，给出「改用邮箱验证码」的快捷入口 */
+  const [smsBlocked, setSmsBlocked] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   useHideCornerActions(true);
 
@@ -265,12 +269,17 @@ function LoginModal({
     return () => window.removeEventListener('keydown', handler);
   }, [onClose]);
 
-  // 发送验证码倒计时
+  // 发送验证码倒计时：邮箱与手机号各自独立计时，互不影响
   useEffect(() => {
-    if (countdown <= 0) return;
-    const timer = setTimeout(() => setCountdown((n) => n - 1), 1000);
+    if (countdowns.email <= 0 && countdowns.sms <= 0) return;
+    const timer = setTimeout(() => {
+      setCountdowns((prev) => ({
+        email: Math.max(0, prev.email - 1),
+        sms: Math.max(0, prev.sms - 1),
+      }));
+    }, 1000);
     return () => clearTimeout(timer);
-  }, [countdown]);
+  }, [countdowns]);
 
   const captchaMissing = () => {
     if (!captchaInput.trim()) {
@@ -285,29 +294,35 @@ function LoginModal({
   };
 
   const sendCode = async () => {
-    if (sending || countdown > 0) return;
+    const ch = channel;
+    const to = target.trim();
+    if (sending || countdowns[ch] > 0) return;
     setError('');
     // 获取手机/邮箱验证码只看联系方式。图片验证码留到点击登录时再和另外两项一起校验，
     // 否则这里会把一次性图片验证码提前消耗掉。
-    if (!target.trim()) {
-      setError(channel === 'email' ? '请输入邮箱地址' : '请输入手机号');
+    if (!to) {
+      setError(ch === 'email' ? '请输入邮箱地址' : '请输入手机号');
       return;
     }
-    setSending(true);
+    setSendingChannel(ch);
     try {
-      const r = await api.sendCode(channel, target.trim());
+      const r = await api.sendCode(ch, to);
       setDevMode(Boolean(r.devMode));
+      setSmsBlocked(false);
       if (r.devMode) {
         toast(`验证码已生成，请查看服务端终端日志输出`, 'info');
+      } else if (r.viaEmail) {
+        toast(r.note ? `${r.note}（${r.viaEmail}）` : `验证码已发送至 ${r.viaEmail}，5 分钟内有效`, 'info');
       } else {
-        toast(`验证码已发送至 ${target.trim()}，5 分钟内有效`, 'success');
+        toast(`验证码已发送至 ${to}，5 分钟内有效`, 'success');
       }
-      setCountdown(60);
+      setCountdowns((prev) => ({ ...prev, [ch]: 60 }));
       inputRef.current?.focus();
     } catch (err) {
       setError(err instanceof Error ? err.message : '验证码发送失败');
+      setSmsBlocked(ch === 'sms');
     } finally {
-      setSending(false);
+      setSendingChannel(null);
     }
   };
 
@@ -459,13 +474,13 @@ function LoginModal({
 
   return (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 animate-fade-in px-4"
+      className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/50 animate-fade-in px-0 sm:px-4 pb-0 sm:pb-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className="bg-surface-raised rounded-xl p-6 w-full max-w-md shadow-2xl max-h-[92vh] overflow-y-auto"
+        className="bg-surface-raised rounded-t-2xl sm:rounded-xl p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 w-full max-w-md shadow-2xl max-h-[88dvh] sm:max-h-[92vh] overflow-y-auto overscroll-contain"
         role="dialog"
         aria-modal="true"
         aria-label={setupRequired ? '需要配置密码' : '登录 / 注册'}
@@ -645,6 +660,7 @@ function LoginModal({
                           setTarget('');
                           setError('');
                           setDevMode(false);
+                          setSmsBlocked(false);
                           setPendingSetup(null);
                         }}
                         className={cn(
@@ -673,9 +689,24 @@ function LoginModal({
                       disabled={sending || countdown > 0}
                       className="btn-ghost btn-sm shrink-0 whitespace-nowrap min-w-[104px]"
                     >
-                      {sending ? '发送中…' : countdown > 0 ? `${countdown} 秒后重发` : '获取验证码'}
+                      {sendingChannel === channel ? '发送中…' : countdown > 0 ? `${countdown} 秒后重发` : '获取验证码'}
                     </button>
                   </div>
+                  {smsBlocked && channel === 'sms' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setChannel('email');
+                        setSmsBlocked(false);
+                        setTarget('');
+                        setError('');
+                        setDevMode(false);
+                      }}
+                      className="self-start text-xs text-accent hover:underline"
+                    >
+                      短信通道不可用？改用邮箱验证码 →
+                    </button>
+                  )}
                   <input
                     ref={inputRef}
                     type="text"

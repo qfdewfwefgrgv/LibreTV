@@ -1,2 +1,7 @@
 User-agent: *
 Allow: /
+Disallow: /api/
+Disallow: /admin
+Disallow: /watch
+
+Sitemap: https://dianying.online/sitemap.xml

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
+import { useHideCornerActions } from '@/components/hide-corner';
 import { GameCover, type CoverKind } from './game-cover';
 
 /** 江湖风云录 dynamic 加载骨架：拳剑刀氛围 + 进度提示 */
@@ -748,6 +749,9 @@ export default function GameClient() {
   const playingGame = openId ? GAMES.find((g) => g.id === openId) : undefined;
   const zoneGame = zoneId ? GAMES.find((g) => g.id === zoneId) : undefined;
   const zone = zoneGame ? zoneOf(zoneGame) : undefined;
+
+  // 云顶自走棋等游戏开局后，强制隐藏右下角「GitHub 热榜 / 电影 / 下载客户端」三颗悬浮键，避免挡住游戏画面
+  useHideCornerActions(Boolean(playingGame && playingGame.Renderer));
 
   const showToast = (msg: string) => {
     setToast(msg);

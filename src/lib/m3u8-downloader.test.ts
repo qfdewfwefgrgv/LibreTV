@@ -281,3 +281,78 @@ describe('runDownloadJob · 源站缺片与存储错误', () => {
     );
   });
 });
+
+describe('runDownloadJob · 直链影片与自动代理回退', () => {
+  it('直链 mp4（Content-Type: video/mp4）：按文件流直接写入保存目标，不走 m3u8 分片', async () => {
+    stubCaches();
+    const payload = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        calls.push(String(input));
+        return new Response(payload.slice(0).buffer, {
+          status: 200,
+          headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(payload.byteLength) },
+        });
+      })
+    );
+    const chunks: Uint8Array[] = [];
+    const progress: DownloadProgress[] = [];
+    let closed = 0;
+    await runDownloadJob(
+      jobOptions({
+        url: 'https://cdn.example.com/movie.mp4',
+        format: 'MP4',
+        target: {
+          kind: 'memory',
+          write: async (d) => void chunks.push(d),
+          close: async () => { closed += 1; },
+          abort: async () => {},
+        },
+        onProgress: (p) => progress.push(p),
+      })
+    );
+
+    expect(calls).toEqual(['https://cdn.example.com/movie.mp4']);
+    const total = chunks.reduce((s, c) => s + c.byteLength, 0);
+    expect(total).toBe(payload.byteLength);
+    expect(new Uint8Array(chunks[0]).slice(0, payload.byteLength)).toEqual(payload);
+    expect(closed).toBe(1);
+    expect(progress.at(-1)?.status).toBe('done');
+    expect(progress.at(-1)?.percentage).toBe(100);
+  });
+
+  it('直连被跨域拦下（Failed to fetch）时自动改用 /api/proxy 重试并成功', async () => {
+    stubCaches();
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push(url);
+        if (url === 'https://cdn.example.com/index.m3u8') throw new TypeError('Failed to fetch');
+        if (url.startsWith('/api/proxy?') && url.includes('index.m3u8')) return new Response(PLAYLIST, { status: 200 });
+        return new Response(new Uint8Array([0x47, 0x41]), { status: 200 });
+      })
+    );
+    const written: number[] = [];
+    const progress: DownloadProgress[] = [];
+    await runDownloadJob(
+      jobOptions({
+        target: {
+          kind: 'memory',
+          write: async (d) => void written.push(d.byteLength),
+          close: async () => {},
+          abort: async () => {},
+        },
+        onProgress: (p) => progress.push(p),
+      })
+    );
+
+    expect(calls[0]).toBe('https://cdn.example.com/index.m3u8');
+    expect(calls[1]).toBe(`/api/proxy?url=${encodeURIComponent('https://cdn.example.com/index.m3u8')}`);
+    expect(written).toHaveLength(3);
+    expect(progress.at(-1)?.status).toBe('done');
+  });
+});

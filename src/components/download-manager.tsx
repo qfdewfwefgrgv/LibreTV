@@ -311,7 +311,13 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
                 <p className="text-sm text-content truncate">{t.title}</p>
                 <p className="text-xs text-faint">
                   {t.format.toUpperCase()} · {statusLabel[t.status]}
-                  {t.status === 'downloading' && t.total > 0 ? ` · ${t.finished}/${t.total} 分片` : ''}
+                  {t.status === 'downloading' && t.total > 100000
+                    ? ` · ${Math.round((t.finished / t.total) * 100)}%（${(t.finished / 1048576).toFixed(1)}/${(t.total / 1048576).toFixed(1)} MB）`
+                    : t.status === 'downloading' && t.total > 0
+                      ? ` · ${t.finished}/${t.total} 分片`
+                      : t.status === 'downloading' && t.finished > 0
+                        ? ` · 已下 ${(t.finished / 1048576).toFixed(1)} MB`
+                        : ''}
                 </p>
               </div>
               <div className="flex items-center gap-1 shrink-0">

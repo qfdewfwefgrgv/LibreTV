@@ -15,3 +15,11 @@ data/
 .zcode/
 .codebuddy/
 generated-images/
+# 本地备份/临时文件（不要提交进仓库）
+.env.bak*
+*.bak
+*.bak-*
+*.bak.*
+.auth-backup-*/
+.dypns-backup-*/
+*.bak*

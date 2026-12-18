@@ -4,6 +4,7 @@ import os from 'node:os';
 import tls from 'node:tls';
 import { buildAliyunSmsRequest, buildAliyunTemplateParam, readAliyunSmsConfig } from './aliyun-sms';
 import { readAliyunDypnsConfig, sendAliyunDypnsVerifyCode } from './aliyun-dypns';
+import { OtpProviderError } from './otp-error';
 
 /**
  * 邮箱 / 手机验证码：生成、校验、发送。
@@ -11,6 +12,8 @@ import { readAliyunDypnsConfig, sendAliyunDypnsVerifyCode } from './aliyun-dypns
  * - 发送通道按环境变量启用：SMTP_*（邮箱）、ALIYUN_DYPNS_*（号码认证「短信认证」，优先）、
  *   ALIYUN_SMS_*（短信服务 Dysmsapi，备选）、TENCENT_SMS_*（旧通道兜底）；
  *   未配置时接口返回明确原因，前端据此提示「未开通」，不会静默失败。
+ * - 短信侧再加一层本地节流（同号码每天 5 条 / 账号 5 秒 1 条），
+ *   避免连续点击把阿里云账号级频控打满，导致所有人都收不到验证码。
  */
 
 export type OtpChannel = 'email' | 'sms';
@@ -18,6 +21,10 @@ export type OtpChannel = 'email' | 'sms';
 const TTL_MS = 5 * 60 * 1000;
 const COOLDOWN_MS = 60 * 1000;
 const MAX_ATTEMPTS = 5;
+/** 同一手机号每天最多发几条（阿里云侧还有自己的频控，这里先挡一层） */
+const SMS_DAILY_MAX = 5;
+/** 整个站点两分钟内最多 1 条短信请求，防止并发把账号频控打满 */
+const SMS_ACCOUNT_GAP_MS = 60 * 1000;
 
 interface OtpEntry {
   code: string;
@@ -27,6 +34,35 @@ interface OtpEntry {
 }
 
 const store = new Map<string, OtpEntry>();
+
+const smsDaily = new Map<string, { day: string; count: number }>();
+let lastSmsAttemptAt = 0;
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/** 短信本地节流：返回中文拦截原因，null 表示放行 */
+function smsQuotaBlocked(target: string): string | null {
+  const day = today();
+  const rec = smsDaily.get(target);
+  if (rec && rec.day === day && rec.count >= SMS_DAILY_MAX) {
+    return `该手机号今天已发送 ${SMS_DAILY_MAX} 条验证码，请明天再试，或改用邮箱验证码`;
+  }
+  const gap = Date.now() - lastSmsAttemptAt;
+  if (lastSmsAttemptAt && gap < SMS_ACCOUNT_GAP_MS) {
+    const wait = Math.ceil((SMS_ACCOUNT_GAP_MS - gap) / 1000);
+    return `短信通道刚发过一条，为避免运营商频控请 ${wait} 秒后再试，或改用邮箱验证码`;
+  }
+  return null;
+}
+
+function markSmsAttempt(target: string): void {
+  const day = today();
+  const rec = smsDaily.get(target);
+  smsDaily.set(target, rec && rec.day === day ? { day, count: rec.count + 1 } : { day, count: 1 });
+  lastSmsAttemptAt = Date.now();
+}
 
 export function isEmailConfigured(): boolean {
   return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
@@ -282,10 +318,12 @@ async function sendAliyunSms(target: string, code: string): Promise<void> {
     | { Code?: string; Message?: string; RequestId?: string }
     | null;
   if (data?.Code !== 'OK') {
-    const detail = [data?.Code || `HTTP ${res.status}`, data?.Message, data?.RequestId && `RequestId=${data.RequestId}`]
-      .filter(Boolean)
-      .join(' ');
-    throw new Error(`短信发送失败：${detail}`);
+    throw new OtpProviderError(
+      data?.Code || `HTTP_${res.status}`,
+      `短信发送失败：${data?.Code || `HTTP ${res.status}`}${data?.Message ? ` ${data.Message}` : ''}`,
+      res.status,
+      data?.Message
+    );
   }
 }
 
@@ -352,9 +390,16 @@ async function sendTencentSms(target: string, code: string): Promise<void> {
     | { Response?: { Error?: { Code?: string; Message?: string }; SendStatusSet?: { Code?: string }[] } }
     | null;
   const error = data?.Response?.Error;
-  if (error) throw new Error(`短信发送失败：${error.Code || ''} ${error.Message || ''}`.trim());
+  if (error) {
+    throw new OtpProviderError(
+      error.Code || 'TENCENT_ERROR',
+      `短信发送失败：${error.Code || ''} ${error.Message || ''}`.trim(),
+      res.status,
+      error.Message
+    );
+  }
   const status = data?.Response?.SendStatusSet?.[0]?.Code;
-  if (status && status !== 'Ok') throw new Error(`短信发送失败：${status}`);
+  if (status && status !== 'Ok') throw new OtpProviderError(status, `短信发送失败：${status}`, res.status);
 }
 
 /** 发送验证码；未配置通道时抛出明确原因。短信通道若由平台生成验证码则返回真实值。 */
@@ -373,6 +418,9 @@ export async function sendOtp(channel: OtpChannel, target: string, code: string)
   if (!isSmsConfigured()) {
     throw new Error('未配置短信服务（ALIYUN_DYPNS_* / ALIYUN_SMS_* / TENCENT_SMS_*），无法发送验证码');
   }
+  const blocked = smsQuotaBlocked(target);
+  if (blocked) throw new OtpProviderError('LOCAL_QUOTA', blocked, 429);
+  markSmsAttempt(target);
   if (isAliyunDypnsConfigured()) {
     return await sendAliyunDypnsSms(target);
   }
@@ -383,11 +431,27 @@ export async function sendOtp(channel: OtpChannel, target: string, code: string)
   await sendTencentSms(target, code);
 }
 
+/** 把验证码发到「已绑定邮箱」（短信通道挂掉时的兜底），不占用邮箱通道的冷却键 */
+export async function sendCodeToEmail(to: string, code: string): Promise<void> {
+  const cfg = getSmtp();
+  if (!cfg) throw new Error('未配置邮件服务，无法改发邮箱');
+  await sendMail(
+    cfg,
+    to,
+    'LibreTV 登录验证码（短信通道异常，已改发邮箱）',
+    `你的 LibreTV 登录验证码是 ${code}，5 分钟内有效。\r\n本次因为短信通道异常，验证码改发到你的绑定邮箱。\r\n如非本人操作请忽略本邮件。`
+  );
+}
+
 if (typeof setInterval === 'function') {
   const timer = setInterval(() => {
     const now = Date.now();
     for (const [key, entry] of store) {
       if (now > entry.expiresAt + 30 * 60 * 1000) store.delete(key);
+    }
+    const day = today();
+    for (const [key, rec] of smsDaily) {
+      if (rec.day !== day) smsDaily.delete(key);
     }
   }, 5 * 60 * 1000);
   if (typeof timer.unref === 'function') timer.unref();

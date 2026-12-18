@@ -1,0 +1,169 @@
+/* ==========================================================================
+   用户壁纸层（顶栏 Logo 右侧的壁纸下拉）
+   图层顺序：html 底色 → 极光层(-10) → 首页背景图(-9) → 壁纸层(-8) → 内容
+   壁纸种类与地址由 html 上的 data-wp / data-wp-kind / data-wp-anim 与
+   --wp-image / --wp-color 决定，切换即改属性，无需重渲染页面。
+   ========================================================================== */
+.wp-layer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 100vh;
+  min-height: 100dvh;
+  min-height: 100lvh;
+  z-index: -8;
+  pointer-events: none;
+  display: none;
+  background-position: center center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  background-color: #0a1220;
+  /* 避免 iOS/安卓浏览器地址栏伸缩时只铺半屏 */
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+@media (max-width: 767px) {
+  .wp-layer {
+    /* 手机端用 svh 兜底，地址栏展开/收起都保持整屏覆盖 */
+    height: 100svh;
+    min-height: 100lvh;
+    background-position: center center;
+  }
+}
+@supports (height: 100dvh) {
+  .wp-layer { height: 100dvh; }
+}
+/* 壁纸开启时根节点给冷色底，避免页面滚动到边缘/回弹时露出一截白底 */
+html[data-wp='on'] {
+  background-color: #070d19;
+  background-image: none;
+}
+html[data-wp='on'] body {
+  background: transparent !important;
+}
+html[data-wp='on'] .wp-layer {
+  display: block;
+}
+/* 壁纸生效时停掉首页那两张轮换背景图，省一份动画开销 */
+html[data-wp='on'] .page-backdrop {
+  display: none;
+}
+/* 图片 / 自定义图片：缓慢漂移+缩放（Ken Burns），静态照片也有呼吸感 */
+html[data-wp-kind='image'] .wp-layer,
+html[data-wp-kind='custom'] .wp-layer {
+  background-image: var(--wp-image, none);
+  transform-origin: center;
+  will-change: transform;
+  animation: wp-drift 40s ease-in-out infinite;
+}
+/* 纯色：用同一底色派生明暗渐层，缓慢流动，纯色也不再是死板的色块 */
+html[data-wp-kind='color'] .wp-layer {
+  background-color: var(--wp-color, transparent);
+  background-image: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--wp-color, #000) 88%, #fff) 0%,
+    var(--wp-color, #000) 36%,
+    color-mix(in srgb, var(--wp-color, #000) 86%, #000) 70%,
+    color-mix(in srgb, var(--wp-color, #000) 92%, #fff) 100%
+  );
+  background-size: 300% 300%;
+  animation: wp-color-flow 28s ease-in-out infinite;
+}
+/* 动态壁纸 */
+html[data-wp-anim='aurora'] .wp-layer {
+  background-image: linear-gradient(135deg, #0b1f3a, #1c6b6b 45%, #7b3fa0);
+  background-size: 220% 220%;
+  animation: wp-aurora 22s ease-in-out infinite alternate;
+}
+html[data-wp-anim='stars'] .wp-layer {
+  background-image:
+    radial-gradient(1px 1px at 22% 18%, #fff 50%, transparent 51%),
+    radial-gradient(1px 1px at 68% 34%, #fff 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 42% 62%, #fff 50%, transparent 51%),
+    radial-gradient(1px 1px at 82% 76%, #fff 50%, transparent 51%),
+    linear-gradient(160deg, #0a0f24, #1b2a4a);
+  background-size: 180px 180px, 240px 240px, 300px 300px, 220px 220px, 100% 100%;
+  animation: wp-stars 60s linear infinite;
+}
+html[data-wp-anim='breath'] .wp-layer {
+  background-image: linear-gradient(135deg, #3b1d4a, #6b2c4a 50%, #8a5a2b);
+  background-size: 200% 200%;
+  animation: wp-breath 14s ease-in-out infinite;
+}
+@keyframes wp-aurora {
+  from { background-position: 0% 0%; }
+  to   { background-position: 100% 100%; }
+}
+@keyframes wp-stars {
+  from { background-position: 0 0, 0 0, 0 0, 0 0, 0 0; }
+  to   { background-position: 180px 300px, -240px 240px, 300px -300px, -220px -220px, 0 0; }
+}
+@keyframes wp-breath {
+  0%, 100% { background-position: 0% 50%; }
+  50%      { background-position: 100% 50%; }
+}
+@keyframes wp-drift {
+  0%, 100% { transform: scale(1.06) translate3d(-0.6%, -0.4%, 0); }
+  50%      { transform: scale(1.12) translate3d(0.6%, 0.5%, 0); }
+}
+@keyframes wp-color-flow {
+  0%, 100% { background-position: 0% 50%; }
+  50%      { background-position: 100% 50%; }
+}
+/* 壁纸菜单缩略图同步动起来，便于直观看出所有类型都是动态的 */
+.wp-thumb-drift {
+  animation: wp-thumb-drift 16s ease-in-out infinite;
+  transform-origin: center;
+}
+@keyframes wp-thumb-drift {
+  0%, 100% { transform: scale(1.02) translate3d(-1%, -1%, 0); }
+  50%      { transform: scale(1.12) translate3d(1%, 1%, 0); }
+}
+.wp-thumb-flow {
+  background-size: 220% 220% !important;
+  animation: wp-color-flow 9s ease-in-out infinite;
+}
+.wp-thumb-color {
+  background-image: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--wp-thumb-color, #000) 85%, #fff),
+    var(--wp-thumb-color, #000) 50%,
+    color-mix(in srgb, var(--wp-thumb-color, #000) 88%, #000)
+  ) !important;
+  background-size: 260% 260%;
+  animation: wp-color-flow 9s ease-in-out infinite;
+}
+/* 可读性遮罩：图片类保留更通透的壁纸观感；纯色本身就柔和，纱放薄一些才看得出颜色 */
+.wp-layer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgb(var(--c-page) / 0.7), rgb(var(--c-page) / 0.88));
+}
+.dark .wp-layer::after {
+  background: linear-gradient(180deg, rgb(8 11 24 / 0.62), rgb(8 11 24 / 0.84));
+}
+html[data-wp-kind='image'] .wp-layer::after,
+html[data-wp-kind='custom'] .wp-layer::after {
+  background: linear-gradient(180deg, rgb(4 10 22 / 0.28), rgb(4 10 22 / 0.5));
+}
+.dark[data-wp-kind='image'] .wp-layer::after,
+.dark[data-wp-kind='custom'] .wp-layer::after {
+  background: linear-gradient(180deg, rgb(4 8 18 / 0.3), rgb(4 8 18 / 0.62));
+}
+html[data-wp-kind='color'] .wp-layer::after {
+  background: linear-gradient(180deg, rgb(var(--c-page) / 0.55), rgb(var(--c-page) / 0.72));
+}
+.dark[data-wp-kind='color'] .wp-layer::after {
+  background: linear-gradient(180deg, rgb(0 0 0 / 0.38), rgb(0 0 0 / 0.58));
+}
+@media (prefers-reduced-motion: reduce) {
+  .wp-layer {
+    animation: none !important;
+  }
+}

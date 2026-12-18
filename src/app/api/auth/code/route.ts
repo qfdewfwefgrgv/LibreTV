@@ -2,12 +2,16 @@ import { NextResponse } from 'next/server';
 import {
   cancelOtp,
   channelConfigured,
+  isEmailConfigured,
   issueOtp,
   normalizeTarget,
+  sendCodeToEmail,
   sendOtp,
   updateOtpCode,
   type OtpChannel,
 } from '@/lib/otp';
+import { isOtpProviderError } from '@/lib/otp-error';
+import { findByContact } from '@/lib/users';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -17,7 +21,82 @@ export const dynamic = 'force-dynamic';
  * 只校验手机号或邮箱。图形验证码是一次性的，留到点击登录/注册时再校验，
  * 避免用户还没登录就把图片验证码消耗掉。
  * 同一目标 60 秒冷却，发送失败会撤销本次占位，不占用冷却。
+ *
+ * 短信通道的第三方错误码会映射成中文提示 + 正确的状态码（429 限流 / 503 通道不可用），
+ * 并把原始 code 放在 providerCode 里，方便站长对照阿里云文档排查。
  */
+
+interface ProviderHint {
+  status: number;
+  text: string;
+}
+
+const PROVIDER_HINTS: Record<string, ProviderHint> = {
+  'biz.FREQUENCY': {
+    status: 429,
+    text: '短信发送太频繁了（阿里云频控）。请 1 分钟后再点一次，或改用邮箱验证码。',
+  },
+  FREQUENCY_FAIL: {
+    status: 429,
+    text: '短信发送太频繁了（阿里云频控）。请 1 分钟后再点一次，或改用邮箱验证码。',
+  },
+  'isv.BUSINESS_LIMIT_CONTROL': {
+    status: 429,
+    text: '这个号码今天收到的验证码已达上限，请明天再试，或改用邮箱验证码。',
+  },
+  'isp.QPS_LIMIT': {
+    status: 429,
+    text: '短信接口请求太密集，请稍后再试，或改用邮箱验证码。',
+  },
+  UNKNOWN: {
+    status: 503,
+    text: '短信通道暂时不可用（阿里云返回 UNKNOWN），请稍后重试，或改用邮箱验证码。',
+  },
+  'isp.UNKNOWN': {
+    status: 503,
+    text: '短信通道暂时不可用（阿里云返回 UNKNOWN），请稍后重试，或改用邮箱验证码。',
+  },
+  'isp.SYSTEM_ERROR': {
+    status: 503,
+    text: '阿里云短信接口临时故障，请稍后重试，或改用邮箱验证码。',
+  },
+  FUNCTION_NOT_OPENED: {
+    status: 503,
+    text: '阿里云账号还没开通「短信认证」功能，请在号码认证控制台开通后再试。',
+  },
+  'isv.PRODUCT_UNSUBSCRIBE': {
+    status: 503,
+    text: '阿里云号码认证服务未开通，请在号码认证控制台开通后再试。',
+  },
+  'isv.PRODUCT_UN_SUBSCRIPT': {
+    status: 503,
+    text: '该阿里云账号未开通云通信产品，请在号码认证控制台开通后再试。',
+  },
+  'isv.OUT_OF_SERVICE': {
+    status: 503,
+    text: '阿里云账号欠费/停机，短信已停止发送，请充值后重试。',
+  },
+  'isv.RAM_PERMISSION_DENY': {
+    status: 503,
+    text: '阿里云子账号缺少号码认证权限（需 AliyunDypnsFullAccess），请到 RAM 授权。',
+  },
+  'isv.INVALID_PARAMETERS': {
+    status: 503,
+    text: '短信签名或模板无效，请检查 ALIYUN_DYPNS_SIGN_NAME / ALIYUN_DYPNS_TEMPLATE_CODE 是否与控制台一致。',
+  },
+  'isv.MOBILE_NUMBER_ILLEGAL': {
+    status: 400,
+    text: '该手机号不被运营商接受，请检查号码是否填写正确。',
+  },
+};
+
+function maskEmail(email: string): string {
+  const [name, domain] = email.split('@');
+  if (!domain) return email;
+  const head = name.slice(0, 1) || '*';
+  return `${head}${'*'.repeat(Math.max(1, Math.min(4, name.length - 1)))}@${domain}`;
+}
+
 export async function POST(req: Request) {
   let body: {
     channel?: OtpChannel;
@@ -58,10 +137,35 @@ export async function POST(req: Request) {
     // 阿里云号码认证「短信认证」由平台生成验证码并返回，需覆盖本地占位码
     if (sentCode) updateOtpCode(channel, target, sentCode);
   } catch (err) {
+    const providerCode = isOtpProviderError(err) ? err.code : undefined;
+    console.error(`[OTP] 发送失败 channel=${channel} target=${target} code=${providerCode ?? '-'}`, err);
+
+    // —— 短信挂掉时，如果这个手机号绑定过邮箱，直接把同一枚验证码改发邮箱 ——
+    if (channel === 'sms' && isEmailConfigured()) {
+      const bound = findByContact('sms', target);
+      if (bound?.email) {
+        try {
+          await sendCodeToEmail(bound.email, issued.code);
+          return NextResponse.json({
+            success: true,
+            cooldown: 60,
+            viaEmail: maskEmail(bound.email),
+            note: '短信通道异常，验证码已改发到你绑定的邮箱',
+          });
+        } catch (mailErr) {
+          console.error('[OTP] 备用邮箱也发送失败', mailErr);
+        }
+      }
+    }
+
     cancelOtp(channel, target);
+    const hint = providerCode ? PROVIDER_HINTS[providerCode] : undefined;
+    const rawMessage = err instanceof Error ? err.message : '验证码发送失败';
+    const message = providerCode === 'LOCAL_QUOTA' ? rawMessage : hint ? hint.text : rawMessage;
+    const status = providerCode === 'LOCAL_QUOTA' ? 429 : (hint?.status ?? 502);
     return NextResponse.json(
-      { success: false, error: err instanceof Error ? err.message : '验证码发送失败' },
-      { status: 502 }
+      { success: false, error: message, providerCode, canFallbackEmail: channel === 'sms' },
+      { status }
     );
   }
 

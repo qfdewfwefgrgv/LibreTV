@@ -240,6 +240,49 @@ function isMixedContentBlocked(target: string): boolean {
 }
 
 /**
+ * 直链影片（mp4 / mkv / webm 等非 HLS 地址）：把响应体边读边写到保存目标。
+ * 进度按「已写字节 / 总字节」上报；源站不给 Content-Length 时 total 传 0，
+ * DownloadManager 只显示已下载 MB 数。
+ */
+async function streamResponseToFile(
+  res: Response,
+  ctx: {
+    signal: AbortSignal;
+    pause: PauseResumeController;
+    target: DownloadJobOptions['target'];
+    report: (current: number, total: number, status: DownloadProgress['status']) => void;
+  }
+): Promise<void> {
+  const { signal, pause, target, report } = ctx;
+  const body = res.body;
+  if (!body) throw new Error('直链下载失败：响应为空');
+  const total = Number(res.headers.get('content-length') || 0) || 0;
+  const reader = body.getReader();
+  let received = 0;
+  report(0, total, 'downloading');
+  try {
+    for (;;) {
+      if (signal.aborted) {
+        try { await reader.cancel(); } catch { /* 忽略 */ }
+        return;
+      }
+      await pause.waitIfPaused();
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      await target.write(value);
+      received += value.byteLength;
+      report(received, total, 'downloading');
+    }
+  } catch (err) {
+    if (signal.aborted) return; // 用户取消：交由调用方按 aborted 处理
+    throw err;
+  }
+  await target.close();
+  report(total || received, total || received, 'done');
+}
+
+/**
  * 执行一次整集下载。调用方（DownloadManager）负责：
  * 在用户手势内 pickSaveTarget、构造 AbortSignal/PauseResumeController、
  * 更新 Dexie 任务状态；本函数只负责解析 → 并发下载 → 顺序写出。
@@ -264,23 +307,66 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
     });
   };
 
-  // —— 解析（重试 2 次） ——
-  // 代理模式：m3u8 经 /api/proxy 拉取，代理会把内容里的分片/key 一并重写为代理
-  // 地址，因此后续分片请求自动同源——这是直连被 CORS / 混合内容拦下时的兜底
-  // （与播放器一致：player-shell 遇致命直连错误也会改走代理）。
-  const playlistUrl = opts.proxy && !isProxiedUri(url) ? `${PROXY_BASE}${encodeURIComponent(url)}` : url;
-  let parsed: ParsedPlaylist;
+  // —— 解析 / 直链分流 ——
+  // 候选地址：默认直连；直连失败（跨域 / 防盗链 / 混合内容）时自动改用同源
+  // /api/proxy 再试一次——与播放器 player-shell 的代理回退一致，用户不必先去
+  // 设置里手动打开「下载中转」。显式开了中转或地址已是代理形态则直接用代理。
+  const proxyBase = (u: string) => (isProxiedUri(u) ? u : `${PROXY_BASE}${encodeURIComponent(u)}`);
+  const candidates: string[] = [];
+  if (isProxiedUri(url) || opts.proxy) candidates.push(proxyBase(url));
+  else { candidates.push(url); candidates.push(proxyBase(url)); }
+
+  let parsed: ParsedPlaylist | undefined;
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (const cand of candidates) {
+    let probe: Response;
     try {
-      parsed = await parseM3u8Playlist(playlistUrl, 0, undefined, { stripLeadAd: true });
+      probe = await fetch(cand, { signal: jobSignal, headers: { Accept: '*/*' } });
+    } catch (err) {
+      lastErr = err;
+      continue;
+    }
+    if (!probe.ok) {
+      lastErr = new Error(`m3u8 拉取失败：HTTP ${probe.status}`);
+      continue;
+    }
+    const ct = (probe.headers.get('content-type') || '').toLowerCase();
+    // 判断这一地址是 HLS 播放列表还是直链媒体文件：
+    // 播放器对非 .m3u8 地址走原生 <video>，下载侧过去一律按 m3u8 解析，
+    // 直链影片（mp4/mkv 等）会直接报「m3u8 未解析到分片」。
+    let kind: 'hls' | 'file' = 'hls';
+    if (ct.includes('mpegurl')) kind = 'hls';
+    else if (ct.includes('text/html') || ct.includes('application/json')) {
+      // 防盗链 / 错误页：不是可下载内容，换下一个候选（代理）重试
+      lastErr = new Error(`源站返回了网页（${ct.split(';')[0]}）而不是视频，可能被防盗链拦截`);
+      continue;
+    }
+    else if (/^(video|audio)\//.test(ct) || ct.includes('mp4')) kind = 'file';
+    else {
+      // 无明确类型（octet-stream / text/plain 等）：大响应按直链文件算，小的看内容里有没有 #EXTM3U
+      const len = Number(probe.headers.get('content-length') || 0);
+      if (len > 2 * 1024 * 1024) kind = 'file';
+      else {
+        const txt = await probe.clone().text().catch(() => '');
+        kind = txt.includes('#EXTM3U') || txt.includes('#EXTINF') ? 'hls' : 'file';
+      }
+    }
+    if (kind === 'file') {
+      // 直链影片：按文件流边读边写，不走分片解析
+      await streamResponseToFile(probe, { signal: jobSignal, pause, target, report });
+      return;
+    }
+    // 探测返回的播放列表文本不再需要（parseM3u8Playlist 会自行拉取并解析 master 变体）
+    try { await probe.body?.cancel(); } catch { /* 忽略 */ }
+    try {
+      parsed = await parseM3u8Playlist(cand, 0, undefined, { stripLeadAd: true });
       lastErr = undefined;
       break;
     } catch (err) {
       lastErr = err;
     }
   }
-  if (lastErr || !parsed!) {
+  if (!parsed) {
     throw new Error(describeParseFailure(url, lastErr));
   }
   if (parsed.byterange) throw new Error('该集使用 BYTERANGE 分片，暂不支持下载');

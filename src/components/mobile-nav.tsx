@@ -172,11 +172,7 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
             icon="download"
             label="下载"
             onClick={() => {
-              if (!verified) {
-                close();
-                openLogin();
-                return;
-              }
+              // 下载不再要求登录：访客也能直接打开下载管理 / 下载本集
               close();
               requestShowDownloadManager();
             }}

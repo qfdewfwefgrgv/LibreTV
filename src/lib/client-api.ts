@@ -114,9 +114,16 @@ export const api = {
   /** 图形验证码：{ id, image(SVG data URI) }，提交登录时回传 id + 用户输入 */
   captcha: () => request<{ id: string; image: string }>('/api/auth/captcha'),
 
-  /** 发送邮箱/手机验证码。只校验联系方式；图形验证码在登录提交时再校验。devMode=true 表示未配置真实通道，验证码已打印到服务端日志 */
+  /** 发送邮箱/手机验证码。只校验联系方式；图形验证码在登录提交时再校验。devMode=true 表示未配置真实通道，验证码已打印到服务端日志；viaEmail 表示短信通道异常、已改发到绑定邮箱 */
   sendCode: (channel: 'email' | 'sms', target: string) =>
-    request<{ success: boolean; cooldown?: number; devMode?: boolean }>('/api/auth/code', {
+    request<{
+      success: boolean;
+      cooldown?: number;
+      devMode?: boolean;
+      viaEmail?: string;
+      note?: string;
+      canFallbackEmail?: boolean;
+    }>('/api/auth/code', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ channel, target }),
