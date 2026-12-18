@@ -348,7 +348,7 @@ function CustomPanel({
     e.target.value = '';
     applyRef.current(file);
   };
-  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+  const onDrop = (e: DragEvent<HTMLElement>) => {
     e.preventDefault();
     setDragOver(false);
     const file = e.dataTransfer?.files?.[0];
@@ -357,28 +357,12 @@ function CustomPanel({
   };
   return (
     <div className="space-y-2 overflow-y-auto p-1">
-      <input
-        ref={fileRef}
-        id="ltrv-custom-bg-file"
-        type="file"
-        accept="image/*"
-        aria-label="选择本地图片作为背景"
-        className="hidden"
-        onChange={onFile}
-        disabled={busy}
-      />
-      <div
-        role="button"
-        tabIndex={0}
+      {/* 用 label 包裹并把透明 file input 直接铺满整个选择区：点击/触摸直接命中原生 input，
+          不再依赖 hidden input + JS click()，手机浏览器与微信/QQ 内置浏览器也能直接调起相册/拍照 */}
+      <label
+        htmlFor="ltrv-custom-bg-file"
         aria-label="选择本地图片作为背景"
         aria-busy={busy}
-        onClick={() => fileRef.current?.click()}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            fileRef.current?.click();
-          }
-        }}
         onDragOver={(e) => {
           e.preventDefault();
           setDragOver(true);
@@ -386,16 +370,28 @@ function CustomPanel({
         onDragLeave={() => setDragOver(false)}
         onDrop={onDrop}
         className={cn(
-          'flex cursor-pointer select-none flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed px-3 py-6 text-center transition-colors',
+          'relative flex cursor-pointer select-none flex-col items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-dashed px-3 py-6 text-center transition-colors focus-within:ring-2 focus-within:ring-accent/50',
           dragOver ? 'border-accent bg-accent/10' : 'border-line hover:border-accent/60 hover:bg-hover'
         )}
       >
-        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent/10 text-accent">
+        <input
+          ref={fileRef}
+          id="ltrv-custom-bg-file"
+          type="file"
+          accept="image/*"
+          aria-label="选择本地图片作为背景"
+          className="absolute inset-0 z-10 block h-full w-full cursor-pointer opacity-0"
+          onChange={onFile}
+          disabled={busy}
+        />
+        <span className="pointer-events-none flex h-9 w-9 items-center justify-center rounded-full bg-accent/10 text-accent">
           <ImageIcon className="h-5 w-5" />
         </span>
-        <span className="text-sm font-semibold">{busy ? '正在处理图片…' : '选择一张本地图片'}</span>
-        <span className="text-[11px] text-faint">点这里选图，也可以拖进来或按 Ctrl / ⌘ + V 粘贴</span>
-      </div>
+        <span className="pointer-events-none text-sm font-semibold">{busy ? '正在处理图片…' : '点这里选择图片'}</span>
+        <span className="pointer-events-none text-[11px] text-faint">
+          {'手机直接从相册选图或拍照；电脑也可拖进来 / 按 Ctrl / ⌘ + V 粘贴'}
+        </span>
+      </label>
       {current.kind === 'custom' && (
         <div className="overflow-hidden rounded-lg border border-line">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -447,7 +443,7 @@ function CustomPanel({
       )}
       {error && <p className="text-[11px] text-danger" role="alert">{error}</p>}
       <p className="text-[11px] text-faint">
-        支持 JPG / PNG / WebP / GIF；选好会自动压缩适配手机和电脑全屏，只存在本机浏览器，不会上传到服务器。
+        支持 JPG / PNG / WebP / GIF（HEIC 请先转 JPG）；手机可直接从相册选图或拍照，选好会自动压缩并铺满手机 / 平板 / 电脑全屏，只存在本机浏览器，不会上传到服务器。
       </p>
     </div>
   );
