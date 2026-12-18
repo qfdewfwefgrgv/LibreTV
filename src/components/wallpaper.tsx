@@ -109,7 +109,15 @@ export function WallpaperMenu() {
         aria-label="切换壁纸"
         aria-haspopup="dialog"
         aria-expanded={open}
+        aria-pressed={open}
         title="切换壁纸"
+        onTouchEnd={(e) => {
+          // 部分安卓/旧内核浏览器里合成 click 会被页面脚本 preventDefault，触达不到 React 合成事件。
+          // 这里在 touchend 时同步触发一次 setState，点击事件由 React 合成时再处理一遍也不影响。
+          e.preventDefault();
+          updatePos();
+          setOpen((v) => !v);
+        }}
       >
         <ImageIcon />
         <span>壁纸</span>
