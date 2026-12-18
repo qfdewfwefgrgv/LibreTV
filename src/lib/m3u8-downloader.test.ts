@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { decryptSegment, PauseResumeController, runDownloadJob, stripTsContainerPrefix, type DownloadJobOptions, type DownloadProgress } from './m3u8-downloader';
+import { decryptSegment, PauseResumeController, runDownloadJob, segmentUrlCandidates, stripTsContainerPrefix, type DownloadJobOptions, type DownloadProgress } from './m3u8-downloader';
 import { parseM3u8Playlist } from './m3u8-parse';
 
 const KEY = crypto.getRandomValues(new Uint8Array(16));
@@ -458,5 +458,87 @@ describe('runDownloadJob · 慢速响应体不误杀', () => {
     expect(written).toHaveLength(3);
     expect(written.every((c) => c.byteLength === ts.length && c[0] === 0x47)).toBe(true);
     expect(progress.at(-1)?.status).toBe('done');
+  });
+});
+
+describe('分片主机故障切换（备用主机回退）', () => {
+  const PL_HOST = 'https://b3.bdzybf22.com/videos/ep1/index.m3u8';
+  const SEG_ABS = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-TARGETDURATION:6',
+    '#EXT-X-PLAYLIST-TYPE:VOD',
+    '#EXTINF:4,',
+    'https://tsb3.bdzybf22.com/videos/ep1/index0.jpeg',
+    '#EXTINF:4,',
+    'https://tsb3.bdzybf22.com/videos/ep1/index1.jpeg',
+    '#EXT-X-ENDLIST',
+  ].join('\n');
+
+  it('segmentUrlCandidates：原地址 → 播放列表主机 → ts 前缀兄弟主机（去重、保留路径）', () => {
+    const c = segmentUrlCandidates(
+      'https://tsb3.bdzybf22.com/videos/ep1/index0.jpeg',
+      'https://b3.bdzybf22.com/videos/ep1/index.m3u8'
+    );
+    expect(c[0]).toBe('https://tsb3.bdzybf22.com/videos/ep1/index0.jpeg');
+    expect(c).toContain('https://b3.bdzybf22.com/videos/ep1/index0.jpeg');
+    expect(new Set(c).size).toBe(c.length);
+    // 反向：分片在 b3、播放列表在 tsb3 时也能推回 ts 兄弟主机
+    expect(
+      segmentUrlCandidates('https://b3.bdzybf22.com/v/e/index0.jpeg', 'https://tsb3.bdzybf22.com/v/e/index.m3u8')
+    ).toContain('https://tsb3.bdzybf22.com/v/e/index0.jpeg');
+    // 相对地址（如 /api/proxy 重写后）：不切换
+    expect(segmentUrlCandidates('/api/proxy?url=x')).toEqual(['/api/proxy?url=x']);
+    // 分片与播放列表同主机、主机名非「字母+数字」风格：只有一个候选，不误造地址
+    expect(segmentUrlCandidates('https://cdn.example.com/s0.ts', 'https://cdn.example.com/index.m3u8')).toEqual([
+      'https://cdn.example.com/s0.ts',
+    ]);
+  });
+
+  it('分片主主机不可达时自动切到播放列表主机并完成整集', async () => {
+    stubCaches();
+    const seg = makeTsPackets(1);
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push(url);
+        if (url.endsWith('.m3u8')) return new Response(SEG_ABS, { status: 200 });
+        if (url.startsWith('https://tsb3.')) throw new TypeError('Failed to fetch');
+        return new Response(seg.slice(0).buffer, { status: 200 });
+      })
+    );
+    vi.useFakeTimers();
+    const job = runDownloadJob(jobOptions({ url: PL_HOST }));
+    const assertion = expect(job).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await assertion;
+    vi.useRealTimers();
+    expect(calls).toContain('https://b3.bdzybf22.com/videos/ep1/index0.jpeg');
+    expect(calls).toContain('https://b3.bdzybf22.com/videos/ep1/index1.jpeg');
+  });
+
+  it('主地址 404 但备用主机有同一分片：先试备用主机，不误报源站缺失', async () => {
+    stubCaches();
+    const seg = makeTsPackets(1);
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push(url);
+        if (url.endsWith('.m3u8')) return new Response(SEG_ABS, { status: 200 });
+        if (url.startsWith('https://tsb3.')) return new Response('', { status: 404 });
+        return new Response(seg.slice(0).buffer, { status: 200 });
+      })
+    );
+    vi.useFakeTimers();
+    const job = runDownloadJob(jobOptions({ url: PL_HOST }));
+    const assertion = expect(job).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await assertion;
+    vi.useRealTimers();
+    expect(calls).toContain('https://b3.bdzybf22.com/videos/ep1/index0.jpeg');
   });
 });

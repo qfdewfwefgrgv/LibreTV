@@ -25,6 +25,50 @@ const SEGMENT_HEADER_TIMEOUT_MS = 30_000;
  */
 const SEGMENT_IDLE_TIMEOUT_MS = 45_000;
 const MAX_SEGMENT_RETRIES = 3;
+/** 换到备用主机后等响应头的最长等待：比主尝试短，让挂死分片尽快切到可用主机 */
+const SEGMENT_ALT_HEADER_TIMEOUT_MS = 15_000;
+
+/**
+ * 采集站常把播放列表放在一台主机（如 b3.xxx.com）、分片放在另一台（如 tsb3.xxx.com）。
+ * 分片主机的个别边缘节点会「挂死」：TCP 连上了却永远不回响应头——实测某集
+ * index1356.jpeg 在 tsb3 上 60s 无任何响应，同一路径换到播放列表主机 b3 上 1.9s 就 200。
+ * 因此为分片准备候选地址：原地址 → 播放列表所在主机 → 去掉/加上 ts 前缀的兄弟主机。
+ * 主地址超时后自动换下一台主机重试，用户不必手动换源。
+ */
+export function segmentUrlCandidates(segmentUrl: string, playlistUrl?: string): string[] {
+  const out: string[] = [segmentUrl];
+  let seg: URL;
+  try {
+    seg = new URL(segmentUrl);
+  } catch {
+    return out; // 相对地址（如经 /api/proxy 重写后的同源地址）：不做主机切换
+  }
+  if (seg.protocol !== 'http:' && seg.protocol !== 'https:') return out;
+  const hosts: string[] = [];
+  const addHost = (hostname: string, port: string) => {
+    if (!hostname || hostname === seg.hostname) return;
+    const h = port ? `${hostname}:${port}` : hostname;
+    if (!hosts.includes(h)) hosts.push(h);
+  };
+  // tsb3 → b3 / b3 → tsb3；只对「字母前缀+数字」风格的 CDN 主机名做兄弟猜测
+  const sibling = (hostname: string): string => {
+    const parts = hostname.split('.');
+    const label = parts[0];
+    if (!/^[a-z]+[0-9]+$/i.test(label)) return '';
+    parts[0] = label.startsWith('ts') && label.length > 2 ? label.slice(2) : `ts${label}`;
+    return parts.join('.');
+  };
+  if (playlistUrl && /^https?:/i.test(playlistUrl)) {
+    try {
+      const p = new URL(playlistUrl);
+      addHost(p.hostname, p.port);
+      addHost(sibling(p.hostname), p.port);
+    } catch { /* 忽略非法播放列表地址 */ }
+  }
+  addHost(sibling(seg.hostname), seg.port);
+  for (const h of hosts) out.push(`${seg.protocol}//${h}${seg.pathname}${seg.search}`);
+  return out;
+}
 
 export class PauseResumeController {
   private paused = false;
@@ -153,13 +197,17 @@ async function readBodyIdle(res: Response, signal: AbortSignal): Promise<ArrayBu
   return out.buffer as ArrayBuffer;
 }
 
-async function fetchSegment(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
+async function fetchSegment(
+  url: string,
+  signal: AbortSignal,
+  headerTimeoutMs: number = SEGMENT_HEADER_TIMEOUT_MS
+): Promise<ArrayBuffer> {
   // 响应头超时：只在「还没拿到响应头」阶段计时，拿到头立刻撤掉——
   // 不能把定时中止信号一直挂在 fetch 上，否则慢速但持续有数据的响应体会被半路掐断
   const headerAbort = new AbortController();
   const timer = setTimeout(
-    () => headerAbort.abort(new DOMException(`响应头超时（${SEGMENT_HEADER_TIMEOUT_MS / 1000}s 无响应）`, 'TimeoutError')),
-    SEGMENT_HEADER_TIMEOUT_MS
+    () => headerAbort.abort(new DOMException(`响应头超时（${headerTimeoutMs / 1000}s 无响应）`, 'TimeoutError')),
+    headerTimeoutMs
   );
   let res: Response;
   try {
@@ -204,27 +252,44 @@ export function stripTsContainerPrefix(buf: ArrayBuffer): ArrayBuffer {
 }
 
 /**
- * 取回单个分片（含退避重试）。返回 undefined 表示任务已中止，调用方应直接 return。
- * 4xx 视为源站确定性缺失：立刻抛错并提示换源，不做无谓的退避重试。
+ * 取回单个分片（含退避重试 + 备用主机故障切换）。返回 undefined 表示任务已中止，调用方应直接 return。
+ * 4xx 视为确定性缺失：没有备用主机可换时立刻抛错并提示换源，不做无谓的退避重试。
  */
 async function fetchSegmentWithRetry(
   url: string,
   index: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  playlistUrl?: string
 ): Promise<ArrayBuffer | undefined> {
-  for (let retry = 0; retry < MAX_SEGMENT_RETRIES; retry++) {
+  const candidates = segmentUrlCandidates(url, playlistUrl);
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < MAX_SEGMENT_RETRIES; attempt++) {
     if (signal.aborted) return undefined;
+    const target = candidates[attempt % candidates.length];
+    const isPrimary = target === candidates[0];
     try {
-      return await fetchSegment(url, signal);
+      return await fetchSegment(
+        target,
+        signal,
+        isPrimary ? SEGMENT_HEADER_TIMEOUT_MS : SEGMENT_ALT_HEADER_TIMEOUT_MS
+      );
     } catch (err) {
       if (signal.aborted) return undefined;
+      lastErr = err;
       if (err instanceof SegmentFetchError && !err.retryable) {
-        throw new Error(`分片 ${index} 源站缺失（${err.message}），该来源无法完整下载，建议更换来源`);
+        // 主地址 4xx：先给备用主机一次机会（可能是单个边缘节点缺文件 / 防盗链差异）；
+        // 备用主机也 4xx、或本来就没有备用主机，才判定源站确定性缺失
+        if (!(isPrimary && candidates.length > 1)) {
+          throw new Error(`分片 ${index} 源站缺失（${err.message}），该来源无法完整下载，建议更换来源`);
+        }
       }
-      await new Promise((r) => setTimeout(r, 1000 * (retry + 1)));
+      if (attempt + 1 < MAX_SEGMENT_RETRIES) {
+        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+      }
     }
   }
-  throw new Error(`分片 ${index} 下载失败（已重试 ${MAX_SEGMENT_RETRIES} 次）`);
+  const detail = lastErr instanceof Error && lastErr.message ? `：${lastErr.message}` : '';
+  throw new Error(`分片 ${index} 下载失败（已重试 ${MAX_SEGMENT_RETRIES} 次${detail}）`);
 }
 
 /**
@@ -287,15 +352,17 @@ async function runStreamingJob(ctx: {
   signal: AbortSignal;
   total: number;
   report: (current: number, total: number, status: DownloadProgress['status']) => void;
+  /** 播放列表地址：分片主地址超时时用它所在主机作为备用（见 segmentUrlCandidates） */
+  playlistUrl?: string;
 }): Promise<void> {
-  const { parsed, format, aesKey, target, pause, signal, total, report } = ctx;
+  const { parsed, format, aesKey, target, pause, signal, total, report, playlistUrl } = ctx;
   // MP4 转封装同样是流式的：push 一片立刻产出 fMP4 片段写出，无需聚合整集
   const transmuxer =
     format === 'MP4' ? new StreamingTransmuxer(target, { durationSeconds: parsed.totalDuration }) : undefined;
   for (let i = 1; i <= total; i++) {
     if (signal.aborted) return;
     await pause.waitIfPaused();
-    const buffer = await fetchSegmentWithRetry(parsed.segments[i - 1].url, i, signal);
+    const buffer = await fetchSegmentWithRetry(parsed.segments[i - 1].url, i, signal, playlistUrl);
     if (!buffer) return;
     let data: ArrayBuffer = buffer;
     if (aesKey && parsed.aesConf) {
@@ -410,6 +477,7 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
   else { candidates.push(url); candidates.push(proxyBase(url)); }
 
   let parsed: ParsedPlaylist | undefined;
+  let playlistUrl = url;
   let lastErr: unknown;
   for (const cand of candidates) {
     let probe: Response;
@@ -453,6 +521,7 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
     try { await probe.body?.cancel(); } catch { /* 忽略 */ }
     try {
       parsed = await parseM3u8Playlist(cand, 0, undefined, { stripLeadAd: true });
+      playlistUrl = cand;
       lastErr = undefined;
       break;
     } catch (err) {
@@ -478,7 +547,7 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
   // —— 无 Cache Storage（HTTP 页面 / 老浏览器）：退化为串行「边下边写」 ——
   // 没有断点、并发为 1，但功能可用；原先这条路径是直接失败的
   if (!supportsChunkCache()) {
-    await runStreamingJob({ parsed, format, aesKey, target, pause, signal: jobSignal, total, report });
+    await runStreamingJob({ parsed, format, aesKey, target, pause, signal: jobSignal, total, report, playlistUrl });
     if (!jobSignal.aborted) report(total, total, 'done');
     return;
   }
@@ -506,7 +575,7 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
         // 已在恢复预统计里计入，不再累加——否则续传时进度重复计数超过 100%
         continue;
       }
-      const buffer = await fetchSegmentWithRetry(parsed.segments[index - 1].url, index, jobSignal);
+      const buffer = await fetchSegmentWithRetry(parsed.segments[index - 1].url, index, jobSignal, playlistUrl);
       if (!buffer) return;
       // 伪装成 .jpeg 的 TS：缓存前剥掉 JPEG 头，缓存里统一是纯 TS
       const payload = stripTsContainerPrefix(buffer);
