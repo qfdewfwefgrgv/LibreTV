@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { oauthStartUrl, readOAuthClient } from './oauth';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { exchangeOAuthCode, oauthStartUrl, readOAuthClient } from './oauth';
 
 const prev = {
   id: process.env.WECHAT_APP_ID,
@@ -8,12 +8,44 @@ const prev = {
 };
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   if (prev.id === undefined) delete process.env.WECHAT_APP_ID;
   else process.env.WECHAT_APP_ID = prev.id;
   if (prev.secret === undefined) delete process.env.WECHAT_APP_SECRET;
   else process.env.WECHAT_APP_SECRET = prev.secret;
   if (prev.qq === undefined) delete process.env.QQ_APP_ID;
   else process.env.QQ_APP_ID = prev.qq;
+});
+
+describe('exchangeOAuthCode · QQ 错误原因', () => {
+  it('token 接口返回错误 JSON 时带上 QQ 的 error_description，而不是含糊的“没有返回登录身份”', async () => {
+    process.env.QQ_APP_ID = 'qq-app';
+    process.env.QQ_APP_KEY = 'qq-key';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: 100010, error_description: 'redirect uri is illegal' }), { status: 200 }))
+    );
+    await expect(exchangeOAuthCode('qq', 'bad-code', 'https://dianying.online/api/auth/oauth/qq/callback')).rejects.toThrow(
+      'redirect uri is illegal'
+    );
+  });
+
+  it('me 接口返回 openid 时正常返回身份', async () => {
+    process.env.QQ_APP_ID = 'qq-app';
+    process.env.QQ_APP_KEY = 'qq-key';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/oauth2.0/token')) return new Response('access_token=at-1&expires_in=7776000', { status: 200 });
+        if (url.includes('/oauth2.0/me')) return new Response('callback( {"client_id":"qq-app","openid":"oid-1"} );', { status: 200 });
+        return new Response(JSON.stringify({ nickname: '小Q' }), { status: 200 });
+      })
+    );
+    await expect(
+      exchangeOAuthCode('qq', 'good-code', 'https://dianying.online/api/auth/oauth/qq/callback')
+    ).resolves.toEqual({ openid: 'oid-1', name: '小Q' });
+  });
 });
 
 describe('oauthStartUrl', () => {

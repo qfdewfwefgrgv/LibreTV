@@ -93,6 +93,24 @@ async function readJson(res: Response): Promise<Record<string, unknown>> {
   return typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
 }
 
+/**
+ * 从 QQ 开放平台的错误响应里提取可读原因（如 redirect_uri 校验失败、code 已失效）：
+ * token 接口出错返回 JSON（{"error":100010,"error_description":"..."}），me 接口包在 callback( ... ); 里。
+ * 取不到就返回空串——不把整段响应原文直接暴露给用户。
+ */
+function qqErrorDetail(text: string): string {
+  const matched = text.match(/\{[\s\S]*\}/);
+  if (!matched) return '';
+  try {
+    const j = JSON.parse(matched[0]) as { error_description?: string; error?: number | string };
+    if (j.error_description) return `（${j.error_description}）`;
+    if (j.error !== undefined) return `（错误码 ${j.error}）`;
+  } catch {
+    /* 非 JSON */
+  }
+  return '';
+}
+
 /** 用授权码换 openid 和昵称。失败抛出中文原因，不返回令牌。 */
 export async function exchangeOAuthCode(
   provider: OAuthProvider,
@@ -131,15 +149,18 @@ export async function exchangeOAuthCode(
   tokenUrl.searchParams.set('redirect_uri', redirectUri);
   const tokenText = await (await fetch(tokenUrl, { signal: AbortSignal.timeout(8000) })).text();
   const accessToken = new URLSearchParams(tokenText).get('access_token');
-  if (!accessToken) throw new Error('QQ 没有返回登录身份');
+  if (!accessToken) throw new Error(`QQ 没有返回登录身份${qqErrorDetail(tokenText)}`);
   const meText = await (
     await fetch(`https://graph.qq.com/oauth2.0/me?access_token=${encodeURIComponent(accessToken)}`, {
       signal: AbortSignal.timeout(8000),
     })
   ).text();
   const matched = meText.match(/\{[\s\S]*\}/);
-  const me = matched ? (JSON.parse(matched[0]) as { openid?: string }) : {};
-  if (!me.openid) throw new Error('QQ 没有返回登录身份');
+  const me = matched ? (JSON.parse(matched[0]) as { openid?: string; error?: number | string; error_description?: string }) : {};
+  if (!me.openid) {
+    const detail = me.error_description ? `（${me.error_description}）` : qqErrorDetail(meText);
+    throw new Error(`QQ 没有返回登录身份${detail}`);
+  }
   let name = 'QQ用户';
   try {
     const infoUrl = new URL('https://graph.qq.com/user/get_user_info');
