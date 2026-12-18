@@ -16,7 +16,14 @@ import { StreamingTransmuxer } from './mp4-transmuxer';
  */
 
 const DL_CACHE_NAME = 'libretv-dl-v1';
-const SEGMENT_TIMEOUT_MS = 20_000;
+/** 建连 / 等响应头的最长等待 */
+const SEGMENT_HEADER_TIMEOUT_MS = 30_000;
+/**
+ * 读取响应体时「多久没收到新数据」才判超时（每收到一块数据就重置）。
+ * 旧实现是整包固定 20s 超时：源站对单分片偶尔 20~40s 才吐完，固定超时会误杀，
+ * 3 次重试全超时后整集直接失败（实测整集 1462 片下到 121 片处中断）。
+ */
+const SEGMENT_IDLE_TIMEOUT_MS = 45_000;
 const MAX_SEGMENT_RETRIES = 3;
 
 export class PauseResumeController {
@@ -101,14 +108,99 @@ class SegmentFetchError extends Error {
   }
 }
 
+async function readBodyIdle(res: Response, signal: AbortSignal): Promise<ArrayBuffer> {
+  const body = res.body;
+  if (!body) return res.arrayBuffer();
+  const reader = body.getReader();
+  const onAbort = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', onAbort, { once: true });
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const idle = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new SegmentFetchError(`读取超时（${SEGMENT_IDLE_TIMEOUT_MS / 1000}s 无数据）`, true)),
+          SEGMENT_IDLE_TIMEOUT_MS
+        );
+      });
+      let result: ReadableStreamReadResult<Uint8Array>;
+      try {
+        result = await Promise.race([reader.read(), idle]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+      if (result.done) break;
+      if (result.value && result.value.byteLength) {
+        chunks.push(result.value);
+        total += result.value.byteLength;
+      }
+    }
+  } catch (err) {
+    void reader.cancel().catch(() => {});
+    throw err;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out.buffer as ArrayBuffer;
+}
+
 async function fetchSegment(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
-  const res = await fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(SEGMENT_TIMEOUT_MS), signal]), headers: { Accept: '*/*' } });
+  // 响应头超时：只在「还没拿到响应头」阶段计时，拿到头立刻撤掉——
+  // 不能把定时中止信号一直挂在 fetch 上，否则慢速但持续有数据的响应体会被半路掐断
+  const headerAbort = new AbortController();
+  const timer = setTimeout(
+    () => headerAbort.abort(new DOMException(`响应头超时（${SEGMENT_HEADER_TIMEOUT_MS / 1000}s 无响应）`, 'TimeoutError')),
+    SEGMENT_HEADER_TIMEOUT_MS
+  );
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      signal: AbortSignal.any([headerAbort.signal, signal]),
+      headers: { Accept: '*/*' },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     // 5xx / 408 / 429 多为源站抖动或限流，值得退避重试；其余 4xx 视为确定性缺失
     const retryable = res.status >= 500 || res.status === 408 || res.status === 429;
     throw new SegmentFetchError(`HTTP ${res.status}`, retryable);
   }
-  return res.arrayBuffer();
+  return readBodyIdle(res, signal);
+}
+
+const TS_PACKET_SIZE = 188;
+const TS_SYNC_BYTE = 0x47;
+
+function isTsSyncAt(u8: Uint8Array, off: number): boolean {
+  if (u8[off] !== TS_SYNC_BYTE) return false;
+  if (off + TS_PACKET_SIZE < u8.length) return u8[off + TS_PACKET_SIZE] === TS_SYNC_BYTE;
+  return true;
+}
+
+/**
+ * 部分采集站把 TS 分片伪装成 .jpeg（在纯 TS 流前拼一段 JPEG 文件头）。
+ * 浏览器播放侧能自己找同步偏移，但下载缓存与 MP4 转封装需要干净的 TS：这里剥离伪装前缀。
+ * 正常 TS（首字节即 0x47）原样返回；找不到任何 TS 同步特征（可能是真图片/坏数据）也原样返回。
+ */
+export function stripTsContainerPrefix(buf: ArrayBuffer): ArrayBuffer {
+  const u8 = new Uint8Array(buf);
+  if (u8.length < TS_PACKET_SIZE) return buf;
+  if (isTsSyncAt(u8, 0)) return buf;
+  const limit = Math.min(u8.length - TS_PACKET_SIZE, 1024);
+  for (let off = 1; off <= limit; off++) {
+    if (u8[off] === TS_SYNC_BYTE && isTsSyncAt(u8, off)) return buf.slice(off);
+  }
+  return buf;
 }
 
 /**
@@ -209,6 +301,7 @@ async function runStreamingJob(ctx: {
     if (aesKey && parsed.aesConf) {
       data = await decryptSegment(buffer, aesKey, parsed.aesConf.iv, parsed.mediaSequence, i - 1);
     }
+    data = stripTsContainerPrefix(data);
     if (transmuxer) await transmuxer.pushAndTransmux(new Uint8Array(data));
     else await target.write(new Uint8Array(data));
     report(i, total, 'downloading');
@@ -415,10 +508,12 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
       }
       const buffer = await fetchSegmentWithRetry(parsed.segments[index - 1].url, index, jobSignal);
       if (!buffer) return;
+      // 伪装成 .jpeg 的 TS：缓存前剥掉 JPEG 头，缓存里统一是纯 TS
+      const payload = stripTsContainerPrefix(buffer);
       try {
         await cache.put(
           new Request(chunkKey(index)),
-          new Response(buffer.slice(0), { headers: { 'Content-Type': 'video/mp2t' } })
+          new Response(payload.slice(0), { headers: { 'Content-Type': 'video/mp2t' } })
         );
       } catch (err) {
         // 配额不足等存储层错误：浏览器原文（QuotaExceededError）用户看不懂
@@ -454,6 +549,7 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
       if (aesKey && parsed.aesConf) {
         data = await decryptSegment(data, aesKey, parsed.aesConf.iv, parsed.mediaSequence, i - 1);
       }
+      data = stripTsContainerPrefix(data);
       await transmuxer.pushAndTransmux(new Uint8Array(data));
     }
     await transmuxer.finish();
@@ -467,6 +563,7 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
       if (aesKey && parsed.aesConf) {
         data = await decryptSegment(data, aesKey, parsed.aesConf.iv, parsed.mediaSequence, i - 1);
       }
+      data = stripTsContainerPrefix(data);
       await target.write(new Uint8Array(data));
     }
     await target.close();

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { decryptSegment, PauseResumeController, runDownloadJob, type DownloadJobOptions, type DownloadProgress } from './m3u8-downloader';
+import { decryptSegment, PauseResumeController, runDownloadJob, stripTsContainerPrefix, type DownloadJobOptions, type DownloadProgress } from './m3u8-downloader';
 import { parseM3u8Playlist } from './m3u8-parse';
 
 const KEY = crypto.getRandomValues(new Uint8Array(16));
@@ -353,6 +353,110 @@ describe('runDownloadJob · 直链影片与自动代理回退', () => {
     expect(calls[0]).toBe('https://cdn.example.com/index.m3u8');
     expect(calls[1]).toBe(`/api/proxy?url=${encodeURIComponent('https://cdn.example.com/index.m3u8')}`);
     expect(written).toHaveLength(3);
+    expect(progress.at(-1)?.status).toBe('done');
+  });
+});
+
+function makeTsPackets(count: number): Uint8Array {
+  const buf = new Uint8Array(count * 188);
+  for (let i = 0; i < count; i++) buf[i * 188] = 0x47;
+  return buf;
+}
+
+describe('stripTsContainerPrefix · 伪装成 jpeg 的 TS 分片', () => {
+  it('剥掉 JPEG 文件头（75 字节）返回纯 TS', () => {
+    const ts = makeTsPackets(4);
+    const fake = new Uint8Array(75 + ts.length);
+    fake.set([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46], 0);
+    fake.set(ts, 75);
+    const out = stripTsContainerPrefix(fake.buffer as ArrayBuffer);
+    expect(out.byteLength).toBe(ts.length);
+    expect(new Uint8Array(out)).toEqual(ts);
+  });
+
+  it('正常 TS（首字节 0x47）原样返回同一缓冲', () => {
+    const ts = makeTsPackets(3);
+    const buf = ts.buffer as ArrayBuffer;
+    expect(stripTsContainerPrefix(buf)).toBe(buf);
+  });
+
+  it('不含 TS 同步特征的数据原样返回', () => {
+    const img = new Uint8Array(500).fill(0x22);
+    const buf = img.buffer as ArrayBuffer;
+    expect(stripTsContainerPrefix(buf)).toBe(buf);
+  });
+});
+
+describe('runDownloadJob · 慢速响应体不误杀', () => {
+  it('分块间隔 30s、总时长 90s（超过旧 20s 整包超时）仍成功完成', async () => {
+    stubCaches();
+    vi.useFakeTimers();
+    const segBuf = makeTsPackets(1);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('index.m3u8')) return new Response(PLAYLIST, { status: 200 });
+        let sent = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            await new Promise((r) => setTimeout(r, 30_000));
+            if (sent < 3) {
+              sent += 1;
+              controller.enqueue(segBuf.slice());
+            } else {
+              controller.close();
+            }
+          },
+        });
+        return new Response(stream, { status: 200 });
+      })
+    );
+    const written: number[] = [];
+    const job = runDownloadJob(
+      jobOptions({
+        target: {
+          kind: 'memory',
+          write: async (d) => void written.push(d.byteLength),
+          close: async () => {},
+          abort: async () => {},
+        },
+      })
+    );
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    await job;
+    vi.useRealTimers();
+    expect(written).toHaveLength(3);
+    // 每片 3 块 × 188 字节
+    expect(written.every((n) => n === 3 * 188)).toBe(true);
+  });
+
+  it('伪装 jpeg TS 分片：写出的是去头后的纯 TS 字节', async () => {
+    stubCaches();
+    const ts = makeTsPackets(2);
+    const fake = new Uint8Array(75 + ts.length);
+    fake.set(ts, 75);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('index.m3u8')) return new Response(PLAYLIST, { status: 200 });
+      return new Response(fake.slice(0).buffer, { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const written: Uint8Array[] = [];
+    const progress: DownloadProgress[] = [];
+    await runDownloadJob(
+      jobOptions({
+        onProgress: (p) => progress.push(p),
+        target: {
+          kind: 'memory',
+          write: async (d) => void written.push(d.slice()),
+          close: async () => {},
+          abort: async () => {},
+        },
+      })
+    );
+    expect(written).toHaveLength(3);
+    expect(written.every((c) => c.byteLength === ts.length && c[0] === 0x47)).toBe(true);
     expect(progress.at(-1)?.status).toBe('done');
   });
 });
