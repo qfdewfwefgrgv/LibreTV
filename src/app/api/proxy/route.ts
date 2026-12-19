@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { handleProxyRequest } from '@/lib/proxy-handlers';
+import { guardRequest } from '@/lib/api-guard';
 
 export const runtime = 'nodejs';
 
@@ -31,6 +32,12 @@ export async function GET(req: Request) {
   const targetUrl = sp.get('url');
   if (!targetUrl) return new NextResponse('缺少 url 参数', { status: 400 });
   const asDownload = sp.get('dl');
+  // 直链下载（?dl=1）需要登录：整片下载吃服务器出口带宽，且站点对外声明
+  // 不向未登录用户提供文件获取。播放（不带 dl）仍保持免登录，不影响观看。
+  if (asDownload) {
+    const denied = guardRequest(req);
+    if (denied) return denied;
+  }
   return handleProxyRequest(
     req,
     targetUrl,

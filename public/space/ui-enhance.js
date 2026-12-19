@@ -134,8 +134,24 @@
     syncTopState();
   }
 
+  /* 登录态：收藏只对已登录用户出现（与 React 侧 useAuth().verified 同口径，
+     取 /api/auth 的 verified+user）。null=尚未知，异步查一次后缓存。 */
+  var AUTH_OK = null;
+  function checkAuth(cb) {
+    fetch('/api/auth', { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { AUTH_OK = !!(j && j.verified && j.user); if (cb) cb(AUTH_OK); })
+      .catch(function () { AUTH_OK = false; if (cb) cb(false); });
+  }
+  function dropWatchFav() {
+    var els = document.querySelectorAll('.ltrv-watch-fav');
+    for (var i = 0; i < els.length; i++) els[i].parentNode.removeChild(els[i]);
+  }
+
   function ensureWatchFav() {
     if (!currentVideo()) return;
+    if (AUTH_OK === false) { dropWatchFav(); return; }
+    if (AUTH_OK === null) { checkAuth(function (ok) { if (ok) ensureWatchFav(); }); return; }
     var head = document.querySelector('.watch-header .watch-head-actions');
     if (head && !head.querySelector('.ltrv-watch-fav')) {
       var b = document.createElement('button');
@@ -544,6 +560,9 @@
       fav.title = '我的片单 / 继续观看';
       fav.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8L12 3.6z"/></svg>';
       fav.addEventListener('click', function () { openLibrary('fav'); });
+      /* 未登录不出现「我的片单」入口（收藏需登录）*/
+      if (AUTH_OK === false) fav.style.display = 'none';
+      else if (AUTH_OK === null) checkAuth(function (ok) { fav.style.display = ok ? '' : 'none'; });
 
       var tools = document.createElement('button');
       tools.type = 'button';

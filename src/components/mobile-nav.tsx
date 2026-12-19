@@ -160,33 +160,38 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
           />
         </div>
 
-        {/* 功能 */}
+        {/* 功能：历史 / 下载 / 已下载文件属账号数据，仅登录后可见 */}
         <div className="mt-3 overflow-hidden rounded-xl border border-line bg-card">
-          <Row
-            icon="clock"
-            label="历史记录"
-            onClick={() => {
-              close();
-              setHistoryOpen(true);
-            }}
-          />
-          <Row
-            icon="download"
-            label="下载"
-            onClick={() => {
-              // 下载不再要求登录：访客也能直接打开下载管理 / 下载本集
-              close();
-              requestShowDownloadManager();
-            }}
-          />
-          <Row
-            icon="film"
-            label="已下载文件"
-            onClick={() => {
-              close();
-              setFilesOpen(true);
-            }}
-          />
+          {verified && (
+            <Row
+              icon="clock"
+              label="历史记录"
+              onClick={() => {
+                close();
+                setHistoryOpen(true);
+              }}
+            />
+          )}
+          {verified && (
+            <Row
+              icon="download"
+              label="下载"
+              onClick={() => {
+                close();
+                requestShowDownloadManager();
+              }}
+            />
+          )}
+          {verified && (
+            <Row
+              icon="film"
+              label="已下载文件"
+              onClick={() => {
+                close();
+                setFilesOpen(true);
+              }}
+            />
+          )}
           <Row
             icon="gear"
             label="设置"

@@ -12,6 +12,7 @@ import { Icon } from './icon';
 import { SearchHistoryDropdown, useSearchHistory } from './search-history';
 import { CategoryNav } from './category-nav';
 import { UserMenu } from './user-menu';
+import { useAuth } from './auth';
 import { cn } from '@/lib/utils';
 import { useToast } from './toast';
 
@@ -34,6 +35,8 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // 观看历史与下载管理只对登录用户开放（服务端 /api/proxy?dl=1 同步要求登录）
+  const { verified } = useAuth();
   /** 小屏「更多」菜单：短视频 / 平台直播 / 频道直播 / 关于 */
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
@@ -226,15 +229,17 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               )}
             </div>
             <ThemeToggle />
-            <IconButton label="观看历史" onClick={() => setHistoryOpen(true)}>
-              <Icon name="clock" />
-            </IconButton>
-            <IconButton
-              label="下载管理"
-              onClick={() => requestShowDownloadManager()}
-            >
-              <Icon name="download" />
-            </IconButton>
+            {/* 观看历史 / 下载管理属账号数据与高带宽操作，未登录不出现 */}
+            {verified && (
+              <IconButton label="观看历史" onClick={() => setHistoryOpen(true)}>
+                <Icon name="clock" />
+              </IconButton>
+            )}
+            {verified && (
+              <IconButton label="下载管理" onClick={() => requestShowDownloadManager()}>
+                <Icon name="download" />
+              </IconButton>
+            )}
             <IconButton label="设置" onClick={() => setSettingsOpen(true)}>
               <Icon name="gear" />
             </IconButton>

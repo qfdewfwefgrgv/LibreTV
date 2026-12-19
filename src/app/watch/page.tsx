@@ -19,6 +19,7 @@ import { EmptyState, LoadingState, Spinner } from '@/components/states';
 import { DoubanCard } from '@/components/video-card';
 import { SwitchSourceModal } from '@/components/switch-source';
 import { enqueueDownload } from '@/components/download-manager';
+import { useAuth } from '@/components/auth';
 import { Icon } from '@/components/icon';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
@@ -58,6 +59,8 @@ function WatchContent() {
 
   const [reversed, setReversed] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
+  // 下载 / 收藏 / 观看记录属于账号数据，未登录不提供入口
+  const { verified } = useAuth();
 
   const source = resolveSource(store, sourceKey, {
     url: searchParams.get('sourceUrl') || undefined,
@@ -202,7 +205,9 @@ function WatchContent() {
 
   const handleDownloadClick = () => {
     if (!currentUrl) return;
-    // 下载不再要求登录：访客也能直接下载本集（直链影片按文件流写盘，m3u8 走分片下载）
+    // 仅登录用户可下载：入口已在渲染处隐藏，这里再兜一层，
+    // 防止注入脚本或旧页面残留按钮绕过（服务器 /api/proxy?dl=1 同样要求登录）。
+    if (!verified) return;
     enqueueDownload({
       url: currentUrl,
       // 多集才带集数后缀；单集影片（含电影）文件名就是纯标题
@@ -227,9 +232,11 @@ function WatchContent() {
             </p>
           </div>
           <div className="watch-head-actions ml-auto hidden sm:flex items-center gap-2 shrink-0">
-            <button className="btn-ghost btn-sm whitespace-nowrap" onClick={handleDownloadClick}>
-              下载本集
-            </button>
+            {verified && (
+              <button className="btn-ghost btn-sm whitespace-nowrap" onClick={handleDownloadClick}>
+                下载本集
+              </button>
+            )}
             <button className="btn-ghost btn-sm whitespace-nowrap" onClick={() => setSwitchOpen(true)}>
               切换资源
             </button>
@@ -277,9 +284,11 @@ function WatchContent() {
 
             {/* 手机端操作：下载本集 / 切换资源，避免挤在顶栏 */}
             <div className="watch-mobile-actions sm:hidden flex items-center gap-2 mt-3">
-              <button className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap" style={{ minHeight: 36 }} onClick={handleDownloadClick}>
-                下载本集
-              </button>
+              {verified && (
+                <button className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap" style={{ minHeight: 36 }} onClick={handleDownloadClick}>
+                  下载本集
+                </button>
+              )}
               <button className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap" style={{ minHeight: 36 }} onClick={() => setSwitchOpen(true)}>
                 切换资源
               </button>
