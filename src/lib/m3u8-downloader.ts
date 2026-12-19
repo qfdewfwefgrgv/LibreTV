@@ -1,11 +1,14 @@
 import { isProxiedUri, PROXY_BASE } from './m3u8';
 import { parseM3u8Playlist, type ParsedPlaylist } from './m3u8-parse';
 import { StreamingTransmuxer } from './mp4-transmuxer';
+import { DynamicGate, FailureBurst, StallWatchdog, isExpiredAddressError } from './download-watchdog';
 
 /**
  * 整集离线下载：
- * - 分片并发下载（默认 8），单分片 3 次重试，已下载分片写入 Cache Storage
+ * - 分片并发下载（默认 16，上限 24），单分片 3 次重试，已下载分片写入 Cache Storage
  *   （`libretv-dl-v1` 桶）实现网络层断点——中断后续传不再耗流量；
+ * - 停滞看门狗：60s 无新分片即判失败（不再假显示「下载中」），期间地址 4xx
+ *   风暴会自动重取播放列表换新签名地址续传，并把在途并发压到 4；
  * - AES-128 解密用 WebCrypto AES-CBC（HLS 标准），不引入 CryptoJS；
  * - 输出：TS 直接顺序拼接；MP4 经 mux.js 流式转封装（边下边写，不聚整集）；
  * - 保存目标（FS Access / 内存）由调用方在用户手势内选好传入，本模块只管写。
@@ -27,6 +30,16 @@ const SEGMENT_IDLE_TIMEOUT_MS = 45_000;
 const MAX_SEGMENT_RETRIES = 3;
 /** 换到备用主机后等响应头的最长等待：比主尝试短，让挂死分片尽快切到可用主机 */
 const SEGMENT_ALT_HEADER_TIMEOUT_MS = 15_000;
+/**
+ * 连续多久没有任何新分片完成就判定任务停滞。取值依据：单分片响应头超时 30s、
+ * 响应体静默超时 45s，两者叠加后正常重试还能在 60s 内产出结果；超过 60s 零产出
+ * 基本就是「签名地址整体失效 / 主机不可达」，此时界面继续显示「下载中」是骗人的。
+ */
+const DOWNLOAD_STALL_MS = 60_000;
+/** 地址失效风暴时把在途请求压到多少，避免 16 路一起撞死 */
+const MIN_SEGMENT_CONCURRENCY = 4;
+/** 单个任务最多重取几次播放列表（签名地址过期时用新地址续传） */
+const MAX_PLAYLIST_REFRESH = 2;
 
 /**
  * 采集站常把播放列表放在一台主机（如 b3.xxx.com）、分片放在另一台（如 tsb3.xxx.com）。
@@ -152,7 +165,11 @@ class SegmentFetchError extends Error {
   }
 }
 
-async function readBodyIdle(res: Response, signal: AbortSignal): Promise<ArrayBuffer> {
+async function readBodyIdle(
+  res: Response,
+  signal: AbortSignal,
+  onActivity?: () => void
+): Promise<ArrayBuffer> {
   const body = res.body;
   if (!body) return res.arrayBuffer();
   const reader = body.getReader();
@@ -179,6 +196,9 @@ async function readBodyIdle(res: Response, signal: AbortSignal): Promise<ArrayBu
       if (result.value && result.value.byteLength) {
         chunks.push(result.value);
         total += result.value.byteLength;
+        // 只要还有字节在流动就不算停滞——「慢」和「死」的区别在这里，
+        // 不能只在分片完成时打点，否则一块下 90 秒的慢源会被误杀
+        onActivity?.();
       }
     }
   } catch (err) {
@@ -200,7 +220,8 @@ async function readBodyIdle(res: Response, signal: AbortSignal): Promise<ArrayBu
 async function fetchSegment(
   url: string,
   signal: AbortSignal,
-  headerTimeoutMs: number = SEGMENT_HEADER_TIMEOUT_MS
+  headerTimeoutMs: number = SEGMENT_HEADER_TIMEOUT_MS,
+  onActivity?: () => void
 ): Promise<ArrayBuffer> {
   // 响应头超时：只在「还没拿到响应头」阶段计时，拿到头立刻撤掉——
   // 不能把定时中止信号一直挂在 fetch 上，否则慢速但持续有数据的响应体会被半路掐断
@@ -223,7 +244,7 @@ async function fetchSegment(
     const retryable = res.status >= 500 || res.status === 408 || res.status === 429;
     throw new SegmentFetchError(`HTTP ${res.status}`, retryable);
   }
-  return readBodyIdle(res, signal);
+  return readBodyIdle(res, signal, onActivity);
 }
 
 const TS_PACKET_SIZE = 188;
@@ -259,7 +280,8 @@ async function fetchSegmentWithRetry(
   url: string,
   index: number,
   signal: AbortSignal,
-  playlistUrl?: string
+  playlistUrl?: string,
+  onActivity?: () => void
 ): Promise<ArrayBuffer | undefined> {
   const candidates = segmentUrlCandidates(url, playlistUrl);
   let lastErr: unknown;
@@ -271,7 +293,8 @@ async function fetchSegmentWithRetry(
       return await fetchSegment(
         target,
         signal,
-        isPrimary ? SEGMENT_HEADER_TIMEOUT_MS : SEGMENT_ALT_HEADER_TIMEOUT_MS
+        isPrimary ? SEGMENT_HEADER_TIMEOUT_MS : SEGMENT_ALT_HEADER_TIMEOUT_MS,
+        onActivity
       );
     } catch (err) {
       if (signal.aborted) return undefined;
@@ -347,6 +370,11 @@ export interface DownloadJobOptions {
    * 传入的地址是实际探测成功的候选（可能是直连，也可能是 /api/proxy 形态）。
    */
   handOffDirectFile?: (resolvedUrl: string) => boolean;
+  /**
+   * 停滞判定时长，默认 60s：连续这么久没有任何字节返回即主动失败，
+   * 不再挂着「下载中」骗用户。调小主要给单测和极端慢源场景。
+   */
+  stallMs?: number;
 }
 
 /** 无 Cache Storage 的降级：串行下载并立即写出，不落缓存（无断点、并发 1） */
@@ -586,6 +614,46 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
   }
   report(current, total, 'downloading');
 
+  // 看门狗与限流状态。原先的行为是：分片签名地址过期后 worker 一路抛错、
+  // 任务被 hardStop 掐掉，但若是「挂死型」失败（既不返回也不报错），
+  // 任务就永远停在「下载中」，用户看到 13% 卡半小时——这里改为
+  // 60s 零产出即主动判失败，并在判定为地址过期时先重取播放列表续传。
+  const playlist = parsed;
+  const gate = new DynamicGate(concurrency);
+  const failures = new FailureBurst();
+  let refreshes = 0;
+  let stallError: Error | undefined;
+  const stallMs = Math.max(1_000, Math.floor(opts.stallMs ?? DOWNLOAD_STALL_MS));
+  const watchdog = new StallWatchdog({
+    stallMs,
+    intervalMs: Math.max(200, Math.floor(stallMs / 5)),
+  });
+  watchdog.touch();
+  watchdog.start((idle) => {
+    // 用户主动暂停时没有新分片是正常现象，不能误判为停滞
+    if (pause.getPaused()) {
+      watchdog.touch();
+      return;
+    }
+    stallError = new Error(
+      `下载停滞：${Math.round(idle / 1000)} 秒没有任何数据返回（片源地址可能已过期或被限流），请点重试，或到「切换资源」换一个更快的来源`
+    );
+    hardStop.abort();
+  });
+
+  /** 用同一播放列表地址重解析一次，拿到新签名的分片地址；分片数不一致时保守放弃 */
+  const refreshPlaylist = async (): Promise<boolean> => {
+    try {
+      const next = await parseM3u8Playlist(playlistUrl, 0, undefined, { stripLeadAd: true });
+      if (next.segments.length !== total) return false;
+      playlist.segments = next.segments;
+      if (next.aesConf && playlist.aesConf) playlist.aesConf = next.aesConf;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const worker = async (): Promise<void> => {
     while (cursor < total) {
       if (jobSignal.aborted) return;
@@ -596,10 +664,52 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
       const cached = await cache.match(new Request(chunkKey(index)));
       if (cached) {
         // 已在恢复预统计里计入，不再累加——否则续传时进度重复计数超过 100%
+        watchdog.touch();
         continue;
       }
-      const buffer = await fetchSegmentWithRetry(parsed.segments[index - 1].url, index, jobSignal, playlistUrl);
+      let buffer: ArrayBuffer | undefined;
+      // 内层只在「地址失效」这一类失败上重试：先重取播放列表换新签名地址，
+      // 同一分片最多随重取重试一次，全局最多重取 MAX_PLAYLIST_REFRESH 次；
+      // 其它失败沿用原有语义直接抛出，不改已有的换源/重试提示文案。
+      // 注意必须在「第一个 4xx 就尝试重取」——fetchSegmentWithRetry 对确定性
+      // 缺失是立即抛错的，若等到攒够 N 次才重取，永远等不到。
+      let refreshedForThisIndex = false;
+      for (;;) {
+        if (jobSignal.aborted) return;
+        try {
+          buffer = await gate.run(() =>
+            fetchSegmentWithRetry(
+              playlist.segments[index - 1].url,
+              index,
+              jobSignal,
+              playlistUrl,
+              () => watchdog.touch()
+            )
+          );
+          break;
+        } catch (err) {
+          if (jobSignal.aborted) return;
+          if (!isExpiredAddressError(err)) throw err;
+          failures.record();
+          // 瞬断成风（窗口内 ≥2 次）才压并发：偶发单片 404 多是源站本身缺片，
+          // 不该因此把整集降速
+          if (failures.count() >= 2 && gate.limit > MIN_SEGMENT_CONCURRENCY) {
+            gate.setCapacity(MIN_SEGMENT_CONCURRENCY);
+          }
+          if (!refreshedForThisIndex && refreshes < MAX_PLAYLIST_REFRESH) {
+            refreshedForThisIndex = true;
+            if (await refreshPlaylist()) {
+              refreshes += 1;
+              failures.reset();
+              watchdog.touch();
+              continue; // 用新地址把同一分片再来一次
+            }
+          }
+          throw err;
+        }
+      }
       if (!buffer) return;
+      watchdog.touch();
       // 伪装成 .jpeg 的 TS：缓存前剥掉 JPEG 头，缓存里统一是纯 TS
       const payload = stripTsContainerPrefix(buffer);
       try {
@@ -621,9 +731,14 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
     await Promise.all(Array.from({ length: concurrency }, worker));
   } catch (err) {
     // 先把在途的其它 worker 掐掉再向上抛：任务已判失败，不该继续耗流量
+    watchdog.stop();
     hardStop.abort();
     throw err;
   }
+  watchdog.stop();
+  // 停滞判定优先于「用户取消」：aborted 是看门狗自己触发的，必须报出来，
+  // 否则又会退回成静默停摆
+  if (stallError) throw stallError;
   if (jobSignal.aborted) return;
 
   // —— 顺序写出（转封装 / 拼接） ——

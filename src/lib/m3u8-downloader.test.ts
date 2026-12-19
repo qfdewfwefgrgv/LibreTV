@@ -142,7 +142,7 @@ function jobOptions(overrides: Partial<DownloadJobOptions> = {}): DownloadJobOpt
 }
 
 describe('runDownloadJob · 源站缺片与存储错误', () => {
-  it('分片 404 视为确定性缺失：不重试、立即失败并提示换源', async () => {
+  it('分片 404：先重取一次播放列表换签名地址，仍缺才判失败并提示换源', async () => {
     stubCaches();
     const calls: string[] = [];
     vi.stubGlobal(
@@ -159,11 +159,17 @@ describe('runDownloadJob · 源站缺片与存储错误', () => {
     const job = runDownloadJob(jobOptions());
     await expect(job).rejects.toThrow(/分片 2 源站缺失/);
     await expect(job).rejects.toThrow(/建议更换来源/);
-    // 不重试：m3u8 一次 + s0 一次 + s1 一次（整集失败后 s2 不再请求）
+    // 采集站的签名地址会过期，所以第一个 4xx 不再直接判死：重取列表后用同址再试一次。
+    // 列表地址返回的还是同一份（分片名未变），因此第二次仍 404 就确定是源站缺片。
     expect(calls.filter((u) => u.endsWith('.ts'))).toEqual([
       'https://cdn.example.com/s0.ts',
       'https://cdn.example.com/s1.ts',
+      'https://cdn.example.com/s1.ts',
     ]);
+    // 只重取一次，不会为同一个坏分片反复刷列表
+    expect(calls.filter((u) => u.endsWith('index.m3u8'))).toHaveLength(3);
+    // 整集已判失败，后续分片不再耗流量
+    expect(calls.some((u) => u.endsWith('s2.ts'))).toBe(false);
   });
 
   it('5xx 仍走退避重试，重试耗尽后才失败', async () => {
@@ -633,5 +639,147 @@ describe('分片主机故障切换（备用主机回退）', () => {
     await assertion;
     vi.useRealTimers();
     expect(calls).toContain('https://b3.bdzybf22.com/videos/ep1/index0.jpeg');
+  });
+});
+
+describe('runDownloadJob · 签名地址过期自愈', () => {
+  it('分片 404 后自动重取播放列表，改用新地址续传完成', async () => {
+    stubCaches();
+    const mk = (p: string) =>
+      [
+        '#EXTM3U',
+        '#EXT-X-VERSION:3',
+        '#EXT-X-TARGETDURATION:6',
+        '#EXT-X-PLAYLIST-TYPE:VOD',
+        '#EXTINF:4,',
+        `${p}0.ts`,
+        '#EXTINF:4,',
+        `${p}1.ts`,
+        '#EXTINF:4,',
+        `${p}2.ts`,
+        '#EXT-X-ENDLIST',
+      ].join('\n');
+    const seg = makeTsPackets(1);
+    const urls: string[] = [];
+    let playlistHits = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        urls.push(u);
+        if (u.endsWith('.m3u8')) {
+          playlistHits += 1;
+          // 前两次是「探测 + 正式解析」，第三次起才是看门狗触发的重取
+          return new Response(playlistHits <= 2 ? mk('old') : mk('new'), { status: 200 });
+        }
+        if (u.includes('old')) return new Response('', { status: 404 });
+        return new Response(seg.slice(0).buffer, { status: 200 });
+      })
+    );
+    const written: number[] = [];
+    const job = runDownloadJob(
+      jobOptions({
+        concurrency: 1,
+        target: {
+          kind: 'memory',
+          write: async (d) => void written.push(d.byteLength),
+          close: async () => {},
+          abort: async () => {},
+        },
+      })
+    );
+    await expect(job).resolves.toBeUndefined();
+
+    expect(playlistHits).toBeGreaterThanOrEqual(3);
+    expect(written).toHaveLength(3);
+    // 旧地址只撞一次，随后整集改用新签名地址
+    expect(urls.filter((u) => u.includes('old0.ts'))).toHaveLength(1);
+    expect(urls.filter((u) => u.includes('new0.ts'))).toHaveLength(1);
+    expect(urls.filter((u) => u.includes('new2.ts'))).toHaveLength(1);
+  });
+
+  it('重取后分片数变了就保守放弃，不能用错位的列表续写', async () => {
+    stubCaches();
+    const mk = (p: string, n: number) => {
+      const head = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:6'];
+      for (let i = 0; i < n; i++) head.push('#EXTINF:4,', `${p}${i}.ts`);
+      head.push('#EXT-X-ENDLIST');
+      return head.join('\n');
+    };
+    let playlistHits = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith('.m3u8')) {
+          playlistHits += 1;
+          return new Response(playlistHits <= 2 ? mk('old', 3) : mk('new', 5), { status: 200 });
+        }
+        return new Response('', { status: 404 });
+      })
+    );
+    await expect(runDownloadJob(jobOptions({ concurrency: 1 }))).rejects.toThrow('源站缺失');
+    // 只重取一次就因分片数不一致放弃，不会反复刷新
+    expect(playlistHits).toBe(3);
+  });
+
+  it('完全拿不到数据时主动判「下载停滞」，不再一直挂着下载中', async () => {
+    stubCaches();
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith('.m3u8')) return new Response(PLAYLIST, { status: 200 });
+        // 响应头正常但一个字节都不吐：正是线上那次「13% 卡 33 分钟」的形态
+        return new Response(
+          new ReadableStream<Uint8Array>({ pull: () => new Promise<void>(() => undefined) }),
+          { status: 200 }
+        );
+      })
+    );
+    let err: Error | undefined;
+    const job = runDownloadJob(jobOptions({ concurrency: 1, stallMs: 1000 })).catch(
+      (e: unknown) => {
+        err = e as Error;
+      }
+    );
+    await vi.advanceTimersByTimeAsync(1500);
+    await job;
+    vi.useRealTimers();
+    expect(err?.message).toContain('下载停滞');
+  });
+
+  it('用户主动暂停不算停滞', async () => {
+    stubCaches();
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith('.m3u8')) return new Response(PLAYLIST, { status: 200 });
+        return new Response(
+          new ReadableStream<Uint8Array>({ pull: () => new Promise<void>(() => undefined) }),
+          { status: 200 }
+        );
+      })
+    );
+    const pause = new PauseResumeController();
+    pause.pause();
+    let settled = 'pending';
+    const job = runDownloadJob(jobOptions({ concurrency: 1, pause, stallMs: 1000 })).then(
+      () => {
+        settled = 'resolved';
+      },
+      (e: unknown) => {
+        settled = `rejected:${(e as Error).message}`;
+      }
+    );
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(settled).toBe('pending');
+    pause.resume();
+    vi.useRealTimers();
+    // 恢复后不该带着一个已经误判的失败收尾；这里只断言没有误报停滞
+    void job;
   });
 });
