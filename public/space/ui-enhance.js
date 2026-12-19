@@ -143,7 +143,7 @@
       b.id = 'ltrv-watch-fav';
       b.className = 'btn-ghost btn-sm whitespace-nowrap ltrv-watch-fav';
       b.addEventListener('click', toggleCurrentFavorite);
-      head.insertBefore(b, head.firstChild);
+      head.appendChild(b);
     }
     var mob = document.querySelector('.watch-mobile-actions');
     if (mob && !mob.querySelector('.ltrv-watch-fav')) {
@@ -158,19 +158,104 @@
     syncWatchFav();
   }
 
+  var WB_ICON = {
+    refresh: 'M21 12a9 9 0 11-2.64-6.36M21 3v6h-6',
+    download: 'M12 3v12M7.5 10.5L12 15l4.5-4.5M4 20h16',
+    switch: 'M7 4L3 8l4 4M3 8h13M17 20l4-4-4-4M21 16H8',
+    star: 'M12 3l2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.4l6-.9L12 3z'
+  };
+
   function syncWatchFav() {
     var cur = currentVideo();
     var on = !!(cur && isFavorite(cur.href));
     var els = document.querySelectorAll('.ltrv-watch-fav');
     for (var i = 0; i < els.length; i++) {
       var b = els[i];
-      var label = on ? '★ 已收藏' : '☆ 收藏';
-      if (b.textContent !== label) b.textContent = label;
       b.classList.toggle('is-on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
       var tip = on ? '点击取消收藏' : '收藏到我的片单';
       if (b.title !== tip) b.title = tip;
+      b.setAttribute('aria-label', tip);
+      b.setAttribute('data-ltrv-ico', 'star');
+      if (!b.querySelector('svg')) b.innerHTML = iconSvg('<path d="' + WB_ICON.star + '"/>', 'ltrv-ico');
     }
+  }
+
+  /* 播放页顶栏：刷新 | 下载 | 切换资源 | 收藏，统一小图标胶囊；手机端重复的一行操作键去掉 */
+  function wbIconize(btn, key, tip) {
+    if (!btn) return;
+    if (!btn.getAttribute('data-ltrv-ico')) {
+      var txt = (btn.textContent || '').trim().slice(0, 20);
+      if (txt) btn.setAttribute('data-ltrv-label', txt);
+      btn.setAttribute('data-ltrv-ico', key);
+    }
+    var label = tip || btn.getAttribute('data-ltrv-label') || '';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    if (!btn.querySelector('svg')) btn.innerHTML = iconSvg('<path d="' + WB_ICON[key] + '"/>', 'ltrv-ico');
+  }
+
+  function wbRefreshClick(btn) {
+    btn.classList.add('ltrv-spin');
+    toast('刷新中…');
+    setTimeout(function () {
+      try { location.reload(); } catch (e) {}
+    }, 120);
+  }
+
+  function ensureWatchBar() {
+    if (!document.getElementById('ltrv-wb-style')) {
+      var st = document.createElement('style');
+      st.id = 'ltrv-wb-style';
+      st.textContent = [
+        '.watch-header .watch-head-actions.ltrv-iconbar{display:flex!important;gap:6px}',
+        '.watch-header .watch-head-actions.ltrv-iconbar .btn-ghost{height:30px;min-width:30px;padding:0 8px;display:inline-flex;align-items:center;justify-content:center;font-size:0;line-height:0;border-radius:999px;background:rgba(120,132,152,.15);border:1px solid rgba(120,132,152,.22);backdrop-filter:blur(6px);transition:background .15s ease}',
+        '.watch-header .watch-head-actions.ltrv-iconbar .btn-ghost:hover{background:rgba(120,132,152,.28)}',
+        '.watch-header .watch-head-actions.ltrv-iconbar svg.ltrv-ico{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}',
+        '.watch-header .watch-head-actions.ltrv-iconbar .btn-ghost.is-on svg.ltrv-ico{fill:currentColor}',
+        '.watch-header .watch-head-actions.ltrv-iconbar .ltrv-spin svg.ltrv-ico{animation:ltrv-wb-spin .7s linear}',
+        '@keyframes ltrv-wb-spin{to{transform:rotate(360deg)}}',
+        '.watch-mobile-actions.ltrv-off{display:none!important}',
+        '@media (max-width:639px){.watch-header .watch-head-actions.ltrv-iconbar .btn-ghost{height:34px;min-width:34px}}'
+      ].join('\n');
+      document.head.appendChild(st);
+    }
+
+    var head = document.querySelector('.watch-header .watch-head-actions');
+    if (!head) return;
+    head.classList.add('ltrv-iconbar');
+
+    /* 刷新按钮：顶栏没有这个入口，补一个，放在行首 */
+    var rf = document.getElementById('ltrv-watch-refresh');
+    if (!rf) {
+      rf = document.createElement('button');
+      rf.type = 'button';
+      rf.id = 'ltrv-watch-refresh';
+      rf.className = 'btn-ghost btn-sm ltrv-wb-btn';
+      rf.addEventListener('click', function () { wbRefreshClick(rf); });
+      head.insertBefore(rf, head.firstChild);
+    } else if (rf.parentNode !== head) {
+      head.insertBefore(rf, head.firstChild);
+    }
+    wbIconize(rf, 'refresh', '刷新当前播放');
+
+    /* 原有按钮：下载 / 切换资源，保持节点不动（React 的事件绑定不会被破坏），只换图标 */
+    var kids = head.querySelectorAll('button');
+    for (var i = 0; i < kids.length; i++) {
+      var b = kids[i];
+      if (b === rf || b.classList.contains('ltrv-watch-fav')) continue;
+      var label = (b.getAttribute('data-ltrv-label') || b.textContent || '').trim();
+      if (/下载/.test(label)) wbIconize(b, 'download', '下载本集');
+      else if (/切换|资源|线路/.test(label)) wbIconize(b, 'switch', '切换资源');
+      else if (label && !b.querySelector('svg')) {
+        b.title = label;
+        b.setAttribute('aria-label', label);
+      }
+    }
+
+    /* 手机端的重复行去掉：顶栏现在小屏也常驻 */
+    var mob = document.querySelectorAll('.watch-mobile-actions');
+    for (var k = 0; k < mob.length; k++) mob[k].classList.add('ltrv-off');
   }
 
   function addStyle() {
@@ -1271,6 +1356,7 @@
     ensureSideNav();
     ensureSearchModal();
     ensureWatchFav();
+    ensureWatchBar();
     registerServiceWorker();
 
     try {
@@ -1325,6 +1411,7 @@
         ensureSideNav();
         ensureSearchModal();
         ensureWatchFav();
+        ensureWatchBar();
         var cur = currentVideo();
         var key = location.pathname + location.search;
         if (cur && key !== lastRouteKey) {
