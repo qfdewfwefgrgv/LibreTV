@@ -40,12 +40,36 @@ export function decodePathTarget(encodedUrl: string): string {
 }
 
 /**
+ * 下载文件名 → Content-Disposition（RFC 5987/6266）。
+ * 手机端靠这个头让浏览器原生接管下载：blob 方案要把整集视频塞进页面内存，
+ * 手机浏览器（尤其 iOS Safari 完全不认 `<a download>`、Android Chrome 对几百
+ * MB 的 blob 会直接杀标签页）下必然失败，改走服务器 attachment 才有系统下载条。
+ * 控制字符与引号必须去掉，否则头会坏掉（响应被截断或 500）。
+ */
+export function buildAttachmentDisposition(rawName: string): string {
+  const cleaned = (rawName || '')
+    .replace(/[\u0000-\u001f\u007f"\\/,]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+  const name = cleaned || 'video.mp4';
+  // 兼容不支持 filename* 的老浏览器：非 ASCII 先降级成下划线
+  const ascii = name.replace(/[^\x20-\x7e]/g, '_');
+  const utf8 = encodeURIComponent(name).replace(/'/g, '%27');
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${utf8}`;
+}
+
+/**
  * 通用流式代理（点播 / 图片）：
  * - 免登录即可播放：访客直接观看时，m3u8 与分片同样经本站同源转发；
  * - m3u8 文本重写为代理地址，分片/key/map 全部经本站转发，规避上游 CORS；
  * - 所有目标统一走 SSRF 校验。
  */
-export async function handleProxyRequest(req: Request, targetUrl: string): Promise<Response> {
+export async function handleProxyRequest(
+  req: Request,
+  targetUrl: string,
+  opts?: { attachment?: string | null },
+): Promise<Response> {
   // 与采集站共用同一套校验：部署者显式开启 SOURCE_ALLOW_PRIVATE=1 时放行回环/内网地址，
   // 让自建影库的封面与影片能经本站代理转发（对外只保留一个端口）。
   const verdict = await checkUpstreamAllowed(targetUrl);
@@ -103,6 +127,12 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
 
   // m3u8 文本：重写为代理地址（以重定向后的最终 URL 为 base 解析相对地址）
   if (isM3u8) {
+    // 显式下载（?dl=1）打到播放列表上没有意义（存下来只是文本清单，手机也播不动），
+    // 直接拒绝，让前端改走分片合并流程。
+    if (opts?.attachment) {
+      try { await response.body?.cancel(); } catch { /* 忽略 */ }
+      return jsonError('该地址是播放列表，不支持直连下载，请改用分片下载', 415);
+    }
     // 响应流已不再带整体超时，这里给「读文本」单独设上限，避免上游卡住时请求挂死
     const text = await Promise.race([
       response.text(),
@@ -140,6 +170,14 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
     contentType.startsWith('image/') ? 'public, max-age=2592000' : 'public, max-age=3600'
   );
   outHeaders.set('Access-Control-Allow-Origin', '*');
+
+  // 显式下载（?dl=1）：强制 attachment，让浏览器原生接管。
+  if (opts?.attachment) {
+    outHeaders.set('Content-Disposition', buildAttachmentDisposition(opts.attachment));
+    // 带 attachment 的响应与播放用的响应头不同，绝不能被 CDN / 浏览器缓存复用，
+    // 否则播放器会拿到"下载头"的同一份缓存。
+    outHeaders.set('Cache-Control', 'no-store');
+  }
 
   return new NextResponse(response.body, {
     status: response.status,

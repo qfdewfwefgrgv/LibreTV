@@ -16,6 +16,7 @@ import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-setti
 import {
   appLibraryTarget,
   detectSaveEnvironment,
+  handOffToBrowserDownload,
   isAppWebView,
   pickSaveTarget,
   type SaveEnvironment,
@@ -136,6 +137,21 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
               };
       const targetKind = target.kind;
 
+      // 手机/平板浏览器：直链影片（mp4 等非 HLS）不进页面内存，改成点击一个指向
+      // 服务器 attachment 的链接，由浏览器下载管理器接管——有系统进度、可后台续传。
+      // 旧做法是把整集 fetch 进内存再拼 Blob：iOS Safari 不认 <a download>，
+      // Android Chrome 对几百 MB 的 blob 直接杀标签页，表现为「点了没反应 / 下载失败」。
+      // m3u8 必须前端合并分片，仍走原流程。
+      let handedOffToBrowser = false;
+      const handOffDirectFile =
+        detectSaveEnvironment() === 'mobile'
+          ? (resolved: string) => {
+              handOffToBrowserDownload(resolved, `${entry.title}.${entry.format.toLowerCase()}`);
+              handedOffToBrowser = true;
+              return true;
+            }
+          : undefined;
+
       const job = runDownloadJob({
         taskId: entry.id,
         url: entry.url,
@@ -148,12 +164,17 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         proxy,
         onProgress,
         target,
+        handOffDirectFile,
       });
 
       void job
         .then(async () => {
           await updateEntry(entry.id, { status: 'completed' });
           void clearDownloadChunks(entry.id);
+          if (handedOffToBrowser) {
+            toast(`《${entry.title}》已交给浏览器下载，请在浏览器下载列表查看进度`, 'info');
+            return;
+          }
           const where =
             targetKind === 'app-library'
               ? '，已存入「我的 → 已下载文件」'

@@ -355,6 +355,99 @@ describe('runDownloadJob · 直链影片与自动代理回退', () => {
     expect(written).toHaveLength(3);
     expect(progress.at(-1)?.status).toBe('done');
   });
+
+  it('手机环境直链 mp4：交给浏览器原生下载，不占内存也不写保存目标', async () => {
+    stubCaches();
+    const payload = new Uint8Array([9, 8, 7, 6]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(payload.slice(0).buffer, {
+          status: 200,
+          headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(payload.byteLength) },
+        })
+      )
+    );
+    let wrote = 0;
+    const handed: string[] = [];
+    const progress: DownloadProgress[] = [];
+    await runDownloadJob(
+      jobOptions({
+        url: 'https://cdn.example.com/movie.mp4',
+        format: 'MP4',
+        target: {
+          kind: 'memory',
+          write: async (d) => { wrote += d.byteLength; },
+          close: async () => {},
+          abort: async () => {},
+        },
+        onProgress: (p) => progress.push(p),
+        handOffDirectFile: (u) => { handed.push(u); return true; },
+      })
+    );
+
+    expect(handed).toEqual(['https://cdn.example.com/movie.mp4']);
+    expect(wrote).toBe(0);
+    expect(progress.at(-1)?.status).toBe('done');
+  });
+
+  it('接管回调返回 false（如桌面端）：仍按文件流写入保存目标', async () => {
+    stubCaches();
+    const payload = new Uint8Array([1, 1, 2, 3, 5]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(payload.slice(0).buffer, {
+          status: 200,
+          headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(payload.byteLength) },
+        })
+      )
+    );
+    let wrote = 0;
+    await runDownloadJob(
+      jobOptions({
+        url: 'https://cdn.example.com/movie.mp4',
+        format: 'MP4',
+        target: {
+          kind: 'memory',
+          write: async (d) => { wrote += d.byteLength; },
+          close: async () => {},
+          abort: async () => {},
+        },
+        handOffDirectFile: () => false,
+      })
+    );
+    expect(wrote).toBe(payload.byteLength);
+  });
+
+  it('接管回调抛异常时退回文件流，不整单失败', async () => {
+    stubCaches();
+    const payload = new Uint8Array([4, 4, 4]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(payload.slice(0).buffer, {
+          status: 200,
+          headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(payload.byteLength) },
+        })
+      )
+    );
+    let wrote = 0;
+    await runDownloadJob(
+      jobOptions({
+        url: 'https://cdn.example.com/movie.mp4',
+        format: 'MP4',
+        target: {
+          kind: 'memory',
+          write: async (d) => { wrote += d.byteLength; },
+          close: async () => {},
+          abort: async () => {},
+        },
+        handOffDirectFile: () => { throw new Error('DOM 不可用'); },
+      })
+    );
+    expect(wrote).toBe(payload.byteLength);
+  });
 });
 
 function makeTsPackets(count: number): Uint8Array {

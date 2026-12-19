@@ -340,6 +340,13 @@ export interface DownloadJobOptions {
    * 直连失败时的兜底。默认关闭（服务器带宽成本由部署者承担）。
    */
   proxy?: boolean;
+  /**
+   * 探测到地址是「直链影片」（非 HLS）时的接管回调：返回 true 表示已交给浏览器
+   * 原生下载，本函数立即结束，不再拉流写内存。手机/平板浏览器用它避开
+   * 整片进内存拼 Blob（iOS 不认 <a download>、Android 大 blob 会杀标签页）。
+   * 传入的地址是实际探测成功的候选（可能是直连，也可能是 /api/proxy 形态）。
+   */
+  handOffDirectFile?: (resolvedUrl: string) => boolean;
 }
 
 /** 无 Cache Storage 的降级：串行下载并立即写出，不落缓存（无断点、并发 1） */
@@ -513,6 +520,20 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
       }
     }
     if (kind === 'file') {
+      // 手机/平板：直链影片不进内存，改成浏览器原生接管，本任务到此结束。
+      if (opts.handOffDirectFile) {
+        let handedOff = false;
+        try {
+          handedOff = opts.handOffDirectFile(cand) === true;
+        } catch {
+          handedOff = false;
+        }
+        if (handedOff) {
+          try { await probe.body?.cancel(); } catch { /* 忽略 */ }
+          report(1, 1, 'done');
+          return;
+        }
+      }
       // 直链影片：按文件流边读边写，不走分片解析
       await streamResponseToFile(probe, { signal: jobSignal, pause, target, report });
       return;

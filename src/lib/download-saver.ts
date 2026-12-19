@@ -8,6 +8,8 @@
  * 复杂度高、收益边际——大文件场景建议直接使用 FS Access 浏览器。
  */
 
+import { isProxiedUri } from './m3u8';
+
 export interface SaveTarget {
   /** 'fs' = 磁盘直写；'memory' = 内存聚合后交给浏览器下载；'app-library' = 存入应用「已下载文件」 */
   kind: 'fs' | 'memory' | 'app-library';
@@ -49,6 +51,46 @@ export function detectSaveEnvironment(): SaveEnvironment {
   // 有 FS Access（桌面 Chromium）→ 让用户选保存路径；
   // 手机/平板浏览器基本都没有该能力 → 走浏览器自带下载
   return supportsFileSystemAccess() ? 'desktop' : 'mobile';
+}
+
+/**
+ * 浏览器原生下载地址：同源 /api/proxy?url=…&dl=1&name=…
+ * 服务器对该响应加 Content-Disposition: attachment，于是下载由浏览器下载管理器
+ * 接管——有系统级进度、能后台继续、断网可续传，且不占用页面内存。
+ * 已是代理形态的地址会先还原真实目标，避免出现双层代理。
+ */
+export function attachmentDownloadUrl(targetUrl: string, filename: string): string {
+  let inner = targetUrl;
+  if (isProxiedUri(targetUrl)) {
+    try {
+      const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+      inner = new URL(targetUrl, base).searchParams.get('url') || targetUrl;
+    } catch {
+      /* 解析失败按原地址处理 */
+    }
+  }
+  const base = typeof window !== 'undefined' ? window.location.origin : '';
+  const u = new URL('/api/proxy', base || 'http://localhost');
+  u.searchParams.set('url', inner);
+  u.searchParams.set('dl', '1');
+  u.searchParams.set('name', filename);
+  return u.toString();
+}
+
+/**
+ * 直链影片（mp4 / mkv 等非 HLS）在手机·平板浏览器上的下载方式：
+ * 不再 fetch 进内存拼 Blob（iOS Safari 不认 `<a download>`，Android Chrome 对
+ * 几百 MB 的 blob 会直接杀掉标签页），改为点击一个指向服务器 attachment 的
+ * 隐藏链接，由浏览器下载条接管。
+ */
+export function handOffToBrowserDownload(targetUrl: string, filename: string): void {
+  const a = document.createElement('a');
+  a.href = attachmentDownloadUrl(targetUrl, filename);
+  a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 export class UserCancelledError extends Error {
