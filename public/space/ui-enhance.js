@@ -545,9 +545,72 @@
     syncWatchFav();
   }
 
+  /* ---------------- 分类精选片单 ---------------- */
+  /* 豆瓣上游已不支持类型标签（动作/喜剧/恐怖等实测返回空），
+     所以类型分类改为内置精选片单：点片名走全站聚合搜索，能直接搜到并播放。 */
+  var PICKS = {
+    '恐怖片': ['咒怨', '午夜凶铃', '招魂', '潜伏', '寂静之地', '闪灵', '鬼影', '见鬼', '双瞳', '僵尸先生', '林中小屋', '安娜贝尔'],
+    '动作片': ['战狼2', '红海行动', '疾速追杀', '突袭', '第一滴血', '速度与激情5', '碟中谍4', '警察故事', '杀破狼', '叶问', '虎胆龙威', '拆弹专家2'],
+    '喜剧片': ['功夫', '美人鱼', '西虹市首富', '疯狂的石头', '夏洛特烦恼', '唐伯虎点秋香', '九品芝麻官', '人在囧途', '你好，李焕英', '三傻大闹宝莱坞', '羞羞的铁拳', '让子弹飞'],
+    '爱情片': ['泰坦尼克号', '你的名字。', '假如爱有天意', '比悲伤更悲伤的故事', '我的野蛮女友', '那些年，我们一起追的女孩', '大话西游', '罗马假日', '恋恋笔记本', '爱在黎明破晓前', '后来的我们', '同桌的你'],
+    '科幻片': ['流浪地球', '流浪地球2', '星际穿越', '盗梦空间', '黑客帝国', '降临', '火星救援', '银翼杀手2049', '头号玩家', '异形', '独行月球', '2001太空漫游'],
+    '悬疑推理': ['看不见的客人', '禁闭岛', '致命ID', '白夜追凶', '隐秘的角落', '沉默的羔羊', '七宗罪', '十二怒汉', '嫌疑人X的献身', '记忆大师', '东方快车谋杀案', '无证之罪'],
+    '战争片': ['长津湖', '八佰', '战狼2', '血战钢锯岭', '拯救大兵瑞恩', '辛德勒的名单', '敦刻尔克', '1917', '集结号', '芳华', '金陵十三钗', '高山下的花环'],
+    '动漫剧集': ['海贼王', '火影忍者', '咒术回战', '鬼灭之刃', '进击的巨人', '间谍过家家', '斗罗大陆', '完美世界', '沧元图', '凡人修仙传', '一念永恒', '葬送的芙莉莲']
+  };
+  function pickChips(box, m, words) {
+    if (!box) return;
+    box.innerHTML = '';
+    words.forEach(function (q) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ltrv-chip';
+      b.textContent = q;
+      b.addEventListener('click', function () {
+        var input = m.querySelector('#ltrv-search-input');
+        if (input) input.value = q;
+        submitSearch(q);
+      });
+      box.appendChild(b);
+    });
+  }
+  function resetSearchModal() {
+    var m = document.getElementById('ltrv-search-modal');
+    if (!m) return;
+    var title = m.querySelector('.ltrv-card-title');
+    if (title) title.textContent = '搜索影片';
+    var input = m.querySelector('#ltrv-search-input');
+    if (input) input.placeholder = '输入影片名称，例如：海贼王';
+    var box = m.querySelector('#ltrv-search-hot');
+    var head = box && box.parentNode ? box.parentNode.querySelector('.ltrv-sec-head span') : null;
+    if (head) head.textContent = '热门搜索';
+    pickChips(box, m, HOT_WORDS);
+  }
+  function showPicks(label) {
+    var list = PICKS[label];
+    if (!list || !list.length) return false;
+    var m = ensureSearchModal();
+    var title = m.querySelector('.ltrv-card-title');
+    if (title) title.textContent = label + ' · 精选片单';
+    var box = m.querySelector('#ltrv-search-hot');
+    var head = box && box.parentNode ? box.parentNode.querySelector('.ltrv-sec-head span') : null;
+    if (head) head.textContent = '点片名直接找片';
+    pickChips(box, m, list);
+    var input = m.querySelector('#ltrv-search-input');
+    if (input) {
+      input.value = '';
+      input.placeholder = '也可以直接搜' + label + '关键词';
+    }
+    m.classList.add('on');
+    return true;
+  }
+
+  
+
   /* ---------------- 搜索 ---------------- */
   function openSearch() {
     var m = ensureSearchModal();
+    resetSearchModal();
     renderSearchHistory();
     m.classList.add('on');
     setTimeout(function () {
@@ -1069,6 +1132,12 @@
         a.setAttribute('data-hash', item.hash || '');
         if (item.def) a.setAttribute('data-default', '1');
         a.innerHTML = '<span class="ltrv-side-ico">' + svgWrap(item.icon) + '</span><span class="ltrv-side-label">' + item.label + '</span>';
+        if (item.href.indexOf('?s=') > -1 && PICKS[item.label]) {
+          a.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            showPicks(item.label);
+          });
+        }
         box.appendChild(a);
       });
       nav.appendChild(box);

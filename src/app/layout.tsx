@@ -1,4 +1,4 @@
-﻿import type { Metadata, Viewport } from 'next';
+import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import './wallpaper.css';
 import { Providers } from '@/components/providers';
@@ -74,7 +74,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <WallpaperLayer />
         <Providers>{children}</Providers>
         <script src="/space/game-fullnav.js?v=20261218w" defer></script>
-        <script src="/space/ui-enhance.js?v=20261218x" defer></script>
+        <script src="/space/ui-enhance.js?v=20261219a" defer></script>
       </body>
     </html>
   );
