@@ -288,9 +288,23 @@ export function SwitchSourceModal({
                                 ? 'bg-warning-solid/85 text-white'
                                 : 'bg-danger-solid/85 text-white'
                       )}
-                      title={c.probeError || (c.ms ? `详情接口 ${c.ms}ms` : undefined)}
+                      title={
+                        c.probeError ||
+                        (!c.ok
+                          ? undefined
+                          : c.kbps === undefined
+                            ? '测速中'
+                            : c.kbps
+                              ? `详情接口 ${c.ms ?? '?'}ms`
+                              : '该源未能测出有效速度')
+                      }
                     >
-                      {!c.ok ? '失败' : c.kbps ? formatProbeKbps(c.kbps) : '测速中'}
+                      {/* 用 === undefined 判「还没测完」，不能用 falsy —— 否则 0/NaN 会永远显示测速中 */}
+                      {!c.ok
+                        ? '失败'
+                        : c.kbps === undefined
+                          ? '测速中'
+                          : formatProbeKbps(c.kbps)}
                     </span>
                     {bestKey === cardKey && (
                       <span className="absolute top-1.5 left-1.5 tag bg-accent/90 text-on-accent">最快</span>
