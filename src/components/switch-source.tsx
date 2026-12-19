@@ -172,10 +172,20 @@ export function SwitchSourceModal({
     const msB = b.ok ? b.ms ?? 99_999 : 99_999;
     return msA - msB;
   });
-  /** 测出吞吐的源里最快的那个（用来打「最快」标） */
+  /** 测出吞吐的源里最快的那个（用来打「最快」标）
+   *  注意：不能在 sorted 上 find —— sorted 把当前源钉在第一位，
+   *  那样角标会永远落在当前源上，哪怕它其实最慢。 */
   const bestKey = (() => {
-    const hit = sorted.find((c) => c.ok && (c.kbps ?? 0) > 0);
-    return hit ? `${hit.source.key}_${hit.result.vodId}` : '';
+    let best = '';
+    let bestKbps = 0;
+    for (const c of candidates) {
+      const k = c.ok ? (c.kbps ?? 0) : 0;
+      if (k > bestKbps) {
+        bestKbps = k;
+        best = `${c.source.key}_${c.result.vodId}`;
+      }
+    }
+    return best;
   })();
 
   const switchTo = (c: Candidate) => {
