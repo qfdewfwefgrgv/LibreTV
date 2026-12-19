@@ -70,6 +70,19 @@ export interface DownloadTaskEntry {
   updatedAt: number;
 }
 
+export interface DownloadedFileEntry {
+  /** 主键：`dl_<时间戳>_<随机串>` */
+  id: string;
+  title: string;
+  /** 文件名（含扩展名） */
+  filename: string;
+  mime: string;
+  bytes: number;
+  createdAt: number;
+  /** 视频内容本体（IndexedDB 原生支持 Blob 存储） */
+  blob: Blob;
+}
+
 export const db = new Dexie('libretv') as Dexie & {
   history: EntityTable<HistoryEntry, 'id'>;
   progress: EntityTable<ProgressEntry, 'key'>;
@@ -77,6 +90,7 @@ export const db = new Dexie('libretv') as Dexie & {
   liveProbe: EntityTable<LiveProbeEntry & { url: string }, 'url'>;
   segmentMeta: EntityTable<SegmentMetaEntry, 'key'>;
   downloads: EntityTable<DownloadTaskEntry, 'id'>;
+  downloadedFiles: EntityTable<DownloadedFileEntry, 'id'>;
 };
 
 db.version(1).stores({
@@ -94,6 +108,12 @@ db.version(2).stores({
 db.version(3).stores({
   segmentMeta: 'key, episodeKey, lastAccess',
   downloads: 'id, createdAt',
+});
+
+// v4：应用内「已下载文件」——App WebView 无法触发浏览器下载，
+// 下载完成的视频整包 Blob 落 IndexedDB，「我的 → 已下载文件」里播放/导出/删除
+db.version(4).stores({
+  downloadedFiles: 'id, createdAt',
 });
 
 export const MAX_HISTORY = 100;
@@ -204,6 +224,38 @@ export async function saveLiveProbeResults(entries: Record<string, LiveProbeEntr
 
 export async function clearLiveProbeResultsDb(): Promise<void> {
   await db.liveProbe.clear();
+}
+
+// —— 应用内「已下载文件」 ——
+
+/** 列表刷新事件：写入/删除后派发，「已下载文件」面板据此实时刷新 */
+export const DOWNLOADED_FILES_CHANGED_EVENT = 'libretv:downloaded-files-changed';
+
+function notifyDownloadedFilesChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(DOWNLOADED_FILES_CHANGED_EVENT));
+  }
+}
+
+export async function saveDownloadedFile(entry: DownloadedFileEntry): Promise<void> {
+  await db.downloadedFiles.put(entry);
+  notifyDownloadedFilesChanged();
+}
+
+/** 列出已下载文件（含 blob，新→旧排序） */
+export async function listDownloadedFiles(): Promise<DownloadedFileEntry[]> {
+  const rows = await db.downloadedFiles.orderBy('createdAt').reverse().toArray();
+  return rows;
+}
+
+export async function removeDownloadedFile(id: string): Promise<void> {
+  await db.downloadedFiles.delete(id);
+  notifyDownloadedFilesChanged();
+}
+
+export async function clearDownloadedFiles(): Promise<void> {
+  await db.downloadedFiles.clear();
+  notifyDownloadedFilesChanged();
 }
 
 // —— 配置导入导出（兼容旧版 LibreTV-Settings JSON 结构的导出格式） ——

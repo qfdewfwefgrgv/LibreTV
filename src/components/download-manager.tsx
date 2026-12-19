@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Drawer } from './drawer';
 import { Icon } from './icon';
 import { useToast } from './toast';
-import { db, type DownloadTaskEntry } from '@/lib/db';
+import { db, saveDownloadedFile, type DownloadTaskEntry } from '@/lib/db';
 import {
   PauseResumeController,
   clearDownloadChunks,
@@ -13,7 +13,14 @@ import {
   type DownloadProgress,
 } from '@/lib/m3u8-downloader';
 import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-settings';
-import { detectSavingCapability, pickSaveTarget } from '@/lib/download-saver';
+import {
+  appLibraryTarget,
+  detectSaveEnvironment,
+  isAppWebView,
+  pickSaveTarget,
+  type SaveEnvironment,
+  type SaveTarget,
+} from '@/lib/download-saver';
 import { Switch } from './settings-shared';
 import { useHideCornerActions } from './hide-corner';
 
@@ -38,6 +45,20 @@ export interface AddDownloadPayload {
   format?: 'TS' | 'MP4';
 }
 
+/** 把底层英文错误翻译成用户能看懂的中文，避免 toast 里出现一串「指令式」报错 */
+function friendlyError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  const map: [RegExp, string][] = [
+    [/Failed to fetch|NetworkError|network error|ERR_NETWORK/i, '网络连接失败，请检查网络后重试'],
+    [/ERR_BLOCKED|CORS|Access-Control/i, '被跨域拦截，请开启「经服务器中转下载」后重试'],
+    [/QuotaExceeded|quota/i, '设备存储空间不足，请清理后重试'],
+    [/timeout|timed out|ETIMEDOUT/i, '连接超时，请重试'],
+    [/ERR_ABORTED|AbortError/i, '下载被中断'],
+  ];
+  for (const [re, zh] of map) if (re.test(msg)) return zh;
+  return msg;
+}
+
 /** 运行中的任务句柄（不进持久化） */
 interface RunningHandle {
   abort: AbortController;
@@ -50,7 +71,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   const { toast } = useToast();
   useHideCornerActions(isOpen);
   const [tasks, setTasks] = useState<DownloadTaskEntry[]>([]);
-  const [capability, setCapability] = useState<'fs-access' | 'memory'>('memory');
+  const [saveEnv, setSaveEnv] = useState<SaveEnvironment>('mobile');
   const [chunkCache, setChunkCache] = useState(true);
   const [proxy, setProxy] = useState(false);
   const running = useRef(new Map<string, RunningHandle>());
@@ -93,6 +114,28 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         void db.downloads.update(entry.id, { finished: p.current, total: p.total, status, updatedAt: now });
       };
 
+      // 保存目标：已在用户手势内选好则复用；
+      // 应用内保存不依赖手势与选择器，句柄丢失时可当场重建；
+      // 其余情况（页面刷新后句柄消亡）用显式报错的空目标，
+      // 绝不能静默空写——否则任务会显示完成却产出空文件
+      const savedTarget = (
+        globalThis as unknown as { __dlSaveTarget?: { id: string; target: SaveTarget } }
+      ).__dlSaveTarget;
+      const target: SaveTarget =
+        savedTarget?.id === entry.id
+          ? savedTarget.target
+          : isAppWebView()
+            ? appLibraryTarget(`${entry.title}.${entry.format.toLowerCase()}`, entry.title, saveDownloadedFile)
+            : {
+                kind: 'memory',
+                write: async () => {
+                  throw new Error('保存位置已失效，请点击「继续」重新选择');
+                },
+                close: async () => {},
+                abort: async () => {},
+              };
+      const targetKind = target.kind;
+
       const job = runDownloadJob({
         taskId: entry.id,
         url: entry.url,
@@ -104,31 +147,25 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         // 已在跑的任务保持原有链路，不会下到一半换源
         proxy,
         onProgress,
-        // hasTarget=false（刷新恢复/排队恢复）时目标已在手势内由「继续」按钮选好
-        target: (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget?.id === entry.id
-          ? (globalThis as unknown as { __dlSaveTarget: { target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget.target
-          : {
-              // 目标已失效（页面刷新后句柄消亡）：显式报错引导用户点「继续」重选，
-              // 绝不能静默空写——否则任务会显示完成却产出空文件
-              kind: 'memory',
-              write: async () => {
-                throw new Error('保存位置已失效，请点击「继续」重新选择');
-              },
-              close: async () => {},
-              abort: async () => {},
-            },
+        target,
       });
 
       void job
         .then(async () => {
           await updateEntry(entry.id, { status: 'completed' });
           void clearDownloadChunks(entry.id);
-          toast(`《${entry.title}》下载完成`, 'success');
+          const where =
+            targetKind === 'app-library'
+              ? '，已存入「我的 → 已下载文件」'
+              : targetKind === 'fs'
+                ? '，已保存到所选位置'
+                : '，已交给浏览器下载';
+          toast(`《${entry.title}》下载完成${where}`, 'success');
         })
         .catch(async (err: Error) => {
           if (abort.signal.aborted) return; // 用户取消：状态已在取消处理里写好
           await updateEntry(entry.id, { status: 'error' });
-          toast(`《${entry.title}》下载失败：${err.message}`, 'error');
+          toast(`《${entry.title}》下载失败：${friendlyError(err)}`, 'error');
         })
         .finally(() => {
           running.current.delete(entry.id);
@@ -165,11 +202,11 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     const onAdd = (e: Event) => {
       const detail = (e as CustomEvent<AddDownloadPayload>).detail;
       if (!detail?.url || !detail?.title) return;
-      // 无 Cache Storage（HTTP 访问 / 老浏览器）时下载必然失败——分片无处暂存。
-      // 在入队这一步就讲清楚，别让用户等到任务跑到一半才看到报错
+      // 无 Cache Storage（App WebView / HTTP 页面 / 老浏览器）不再直接拒绝：
+      // 下载器会自动退化为「串行边下边写」，只是没有断点续传。
+      // 原先这里硬拦截，导致应用里点下载只弹一行报错、下载管理里什么也看不到
       if (!supportsChunkCache()) {
-        toast('当前环境不支持下载缓存（需通过 HTTPS 访问），无法下载', 'error');
-        return;
+        toast('当前环境不支持断点续传，下载中断后需重新开始', 'info');
       }
       void (async () => {
         const format = detail.format ?? 'MP4';
@@ -186,24 +223,35 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           createdAt: Date.now(),
           updatedAt: Date.now(),
         };
-        // 用户手势内预选保存目标（FS Access 弹窗必须在手势内）
+        // 先落库再选保存目标：任务立刻出现在下载管理里，
+        // 即使随后选位置失败，用户也能看到记录和失败原因（而不是只见一行报错）
+        await db.downloads.put(entry);
+        refresh();
+        // 入队后直接打开下载管理抽屉，用户马上看到进度条（百分比 / 分片数 / 合并中）
+        window.dispatchEvent(new CustomEvent(SHOW_MANAGER_EVENT));
+        // 用户手势内预选保存目标（FS Access 弹窗必须在手势内）；
+        // 应用/手机环境不弹任何选择器，直接返回对应目标
         try {
-          const target = await pickSaveTarget(`${detail.title}.${format.toLowerCase()}`);
-          (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget = {
+          const target = await pickSaveTarget(`${detail.title}.${format.toLowerCase()}`, undefined, {
+            title: detail.title,
+            persistAppFile: saveDownloadedFile,
+          });
+          (globalThis as unknown as { __dlSaveTarget?: { id: string; target: SaveTarget } }).__dlSaveTarget = {
             id,
             target,
           };
         } catch (err) {
           if (err instanceof Error && err.message.includes('取消')) {
+            await db.downloads.delete(id);
+            refresh();
             toast('已取消下载', 'info');
             return;
           }
+          await updateEntry(id, { status: 'error' });
+          toast(`《${detail.title}》下载失败：${friendlyError(err)}`, 'error');
+          return;
         }
-        await db.downloads.put(entry);
-        refresh();
         scheduleNext();
-        // 入队后直接打开下载管理抽屉，用户马上看到进度条（百分比 / 分片数 / 合并中）
-        window.dispatchEvent(new CustomEvent(SHOW_MANAGER_EVENT));
         toast(`《${detail.title}》已加入下载队列`, 'success');
       })();
     };
@@ -214,10 +262,10 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     };
   }, [refresh, scheduleNext, toast]);
 
-  // 抽屉打开时：刷新保存能力与任务列表，并启动排队中的任务
+  // 抽屉打开时：刷新保存环境与任务列表，并启动排队中的任务
   useEffect(() => {
     if (!isOpen) return;
-    setCapability(detectSavingCapability());
+    setSaveEnv(detectSaveEnvironment());
     setChunkCache(supportsChunkCache());
     // 顺带重读下载设置：多标签页下另一处改了开关也能同步过来
     setProxy(loadDownloadSettings().proxy);
@@ -242,10 +290,13 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       return;
     }
     if (entry.status === 'paused' || entry.status === 'waiting' || entry.status === 'error') {
-      // 恢复：需要用户手势内重选保存目标（浏览器限制）
+      // 恢复：需要用户手势内重选保存目标（浏览器限制；应用内直接重建目标）
       try {
-        const target = await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`);
-        (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget = {
+        const target = await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`, undefined, {
+          title: entry.title,
+          persistAppFile: saveDownloadedFile,
+        });
+        (globalThis as unknown as { __dlSaveTarget?: { id: string; target: SaveTarget } }).__dlSaveTarget = {
           id: entry.id,
           target,
         };
@@ -297,7 +348,12 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           <Switch checked={proxy} onChange={onToggleProxy} label="经服务器中转下载" />
         </div>
         <p className="text-xs text-faint">
-          保存能力：{capability === 'fs-access' ? '磁盘直写（边下边存）' : '内存聚合（完成后浏览器下载）'}
+          保存位置：
+          {saveEnv === 'app'
+            ? '应用内（我的 → 已下载文件）'
+            : saveEnv === 'desktop'
+              ? '电脑磁盘（可自选路径）'
+              : '浏览器下载目录'}
           {chunkCache ? ' · 支持断点续传' : ' · 当前环境无断点缓存（需 HTTPS 访问）'} ·
           同时进行 {Math.min(running.current.size, MAX_CONCURRENT_DOWNLOADS)}/{MAX_CONCURRENT_DOWNLOADS} 个任务
         </p>
