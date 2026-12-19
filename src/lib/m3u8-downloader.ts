@@ -456,7 +456,9 @@ async function streamResponseToFile(
  */
 export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
   const { taskId, url, format, signal, pause, onProgress, target } = opts;
-  const concurrency = Math.min(Math.max(opts.concurrency ?? 8, 1), 16);
+  // 采集源按连接限速，实测（哪吒·非凡源 3000k）8 路 ≈615KB/s、16 路 ≈837KB/s，
+  // 翻倍并发能带来约 +35% 聚合吞吐，再多就撞 IP 级限流，所以上限给到 24。
+  const concurrency = Math.min(Math.max(opts.concurrency ?? 16, 1), 24);
 
   // 内部硬停控制器：任一 worker 判失败就掐掉其余 worker。否则 Promise.all 已经
   // reject、任务早已标记失败，后台 worker 还在继续请求分片耗流量。与外部 signal

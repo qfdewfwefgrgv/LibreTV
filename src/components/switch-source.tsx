@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { api } from '@/lib/client-api';
 import type { SourceConfig, SearchResultItem } from '@/lib/types';
 import { buildWatchUrl, cn } from '@/lib/utils';
+import { formatProbeEta, formatProbeKbps, formatProbeSize, probeStream } from '@/lib/stream-probe';
 import { useAppStore, resolveSource } from '@/lib/store';
 import { useToast } from './toast';
 import { Icon } from './icon';
@@ -13,8 +14,14 @@ import { EmptyState, LoadingState } from './states';
 import { useFocusTrap } from './use-focus-trap';
 
 /**
- * 换源面板：跨源按标题搜索 → 匹配同名/同前缀资源 → 并发测速（详情接口耗时）→ 按速度排序展示。
+ * 换源面板：跨源按标题搜索 → 匹配同名/同前缀资源 → 并发**实测分片吞吐与整集体积**
+ * → 按真实下载速度排序展示。
  * 切换时保留当前集数索引（旧版 switchToResource 逻辑的去 DOM 化重写）。
+ *
+ * 排序口径为什么从「详情接口 ms」改成「KB/s」：ms 只代表源站 API 应答快，
+ * 不代表能下得动——免费采集源普遍按 IP 限速，接口 200ms 返回、拉流 100KB/s
+ * 的源很常见；而且同片不同源码率差数倍（3000k/800k），3.3GB 与 1.1GB 的等待
+ * 时间完全不同，所以体积和 ETA 要一起显示出来。
  */
 
 interface Candidate {
@@ -23,6 +30,11 @@ interface Candidate {
   ms?: number;
   ok?: boolean;
   episodes?: number;
+  /** 实测并行吞吐 KB/s，0 = 没测出来 */
+  kbps?: number;
+  /** 该集预估体积 MB，0 = 源站不给 Content-Range */
+  sizeMB?: number;
+  probeError?: string;
 }
 
 export function SwitchSourceModal({
@@ -104,7 +116,7 @@ export function SwitchSourceModal({
           if (exact) matched.push({ source: s, result: exact });
         }
 
-        // 2) 并发测速（详情接口耗时）并获取集数
+        // 2) 并发实测：详情接口耗时 + 当前集的真实吞吐与体积
         setPhase('testing');
         await Promise.all(
           matched.map(async (c) => {
@@ -113,6 +125,19 @@ export function SwitchSourceModal({
             c.ok = r.ok;
             c.ms = r.ms;
             c.episodes = r.detail?.episodes.length ?? 0;
+            // 先出一版结果，别让最慢的源把整个面板拖到全测完才可见
+            setCandidates([...matched]);
+
+            const eps = r.detail?.episodes ?? [];
+            if (!r.ok || eps.length === 0) return;
+            const epUrl = eps[Math.min(currentIndex, eps.length - 1)];
+            if (!epUrl) return;
+            const p = await probeStream(epUrl, { signal: controller.signal });
+            if (cancelled) return;
+            c.kbps = p.kbps;
+            c.sizeMB = p.sizeMB;
+            c.probeError = p.ok ? undefined : p.error;
+            setCandidates([...matched]);
           })
         );
         if (cancelled) return;
@@ -139,10 +164,19 @@ export function SwitchSourceModal({
     const aCurrent = a.source.key === currentSourceKey && String(a.result.vodId) === String(currentVodId);
     const bCurrent = b.source.key === currentSourceKey && String(b.result.vodId) === String(currentVodId);
     if (aCurrent !== bCurrent) return aCurrent ? -1 : 1;
+    // 主排序=实测吞吐（测不出的一律沉底），次排序=详情接口耗时
+    const kA = a.ok ? (a.kbps ?? -1) : -1;
+    const kB = b.ok ? (b.kbps ?? -1) : -1;
+    if (kA !== kB) return kB - kA;
     const msA = a.ok ? a.ms ?? 99_999 : 99_999;
     const msB = b.ok ? b.ms ?? 99_999 : 99_999;
     return msA - msB;
   });
+  /** 测出吞吐的源里最快的那个（用来打「最快」标） */
+  const bestKey = (() => {
+    const hit = sorted.find((c) => c.ok && (c.kbps ?? 0) > 0);
+    return hit ? `${hit.source.key}_${hit.result.vodId}` : '';
+  })();
 
   const switchTo = (c: Candidate) => {
     if (!c.episodes) {
@@ -234,11 +268,23 @@ export function SwitchSourceModal({
                     <span
                       className={cn(
                         'absolute top-1.5 right-1.5 tag',
-                        !c.ok ? 'bg-danger-solid/85 text-white' : c.ms! > 2000 ? 'bg-warning-solid/85 text-white' : 'bg-success-solid/85 text-white'
+                        !c.ok
+                          ? 'bg-danger-solid/85 text-white'
+                          : !(c.kbps ?? 0)
+                            ? 'bg-chip/85 text-muted'
+                            : c.kbps! >= 500
+                              ? 'bg-success-solid/85 text-white'
+                              : c.kbps! >= 150
+                                ? 'bg-warning-solid/85 text-white'
+                                : 'bg-danger-solid/85 text-white'
                       )}
+                      title={c.probeError || (c.ms ? `详情接口 ${c.ms}ms` : undefined)}
                     >
-                      {!c.ok ? '失败' : `${c.ms}ms`}
+                      {!c.ok ? '失败' : c.kbps ? formatProbeKbps(c.kbps) : '测速中'}
                     </span>
+                    {bestKey === cardKey && (
+                      <span className="absolute top-1.5 left-1.5 tag bg-accent/90 text-on-accent">最快</span>
+                    )}
                     {isCurrent && (
                       <span className="absolute inset-x-0 bottom-0 bg-accent/90 text-on-accent text-xs text-center py-1">当前播放</span>
                     )}
@@ -247,7 +293,15 @@ export function SwitchSourceModal({
                     <div className="text-xs font-medium text-content truncate" title={c.source.name}>
                       {c.source.name}
                     </div>
-                    <div className="text-xs text-faint mt-0.5">{c.episodes ? `${c.episodes} 集` : '无资源'}</div>
+                    <div className="text-xs text-faint mt-0.5">
+                      {c.episodes ? `${c.episodes} 集` : '无资源'}
+                      {c.sizeMB ? ` · ${formatProbeSize(c.sizeMB)}` : ''}
+                    </div>
+                    {c.sizeMB && c.kbps ? (
+                      <div className="text-[11px] text-faint truncate">
+                        下载整集{formatProbeEta(c.sizeMB, c.kbps)}
+                      </div>
+                    ) : null}
                   </div>
                 </button>
               );
