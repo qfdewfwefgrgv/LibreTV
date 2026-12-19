@@ -1,10 +1,11 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Drawer } from './drawer';
 import { Icon } from './icon';
 import { useToast } from './toast';
-import { db, saveDownloadedFile, type DownloadTaskEntry } from '@/lib/db';
+import { db, hasRoomForBytes, saveDownloadedFile, type DownloadTaskEntry } from '@/lib/db';
 import {
   PauseResumeController,
   clearDownloadChunks,
@@ -12,13 +13,14 @@ import {
   supportsChunkCache,
   type DownloadProgress,
 } from '@/lib/m3u8-downloader';
-import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-settings';
+import { loadDownloadSettings, saveDownloadSettings, MIRROR_MAX_BYTES } from '@/lib/download-settings';
 import {
   appLibraryTarget,
   detectSaveEnvironment,
   handOffToBrowserDownload,
   isAppWebView,
   pickSaveTarget,
+  type LibraryMirror,
   type SaveEnvironment,
   type SaveTarget,
 } from '@/lib/download-saver';
@@ -75,6 +77,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   const [saveEnv, setSaveEnv] = useState<SaveEnvironment>('mobile');
   const [chunkCache, setChunkCache] = useState(true);
   const [proxy, setProxy] = useState(false);
+  const [libraryMirror, setLibraryMirror] = useState(true);
   const running = useRef(new Map<string, RunningHandle>());
 
   const refresh = useCallback(() => {
@@ -86,10 +89,31 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     refresh();
   }, [refresh]);
 
+  // 片库镜像：浏览器下载完成后把同一份 Blob 再写一份进 IndexedDB（/downloads 片库可见）。
+  // 每次调用时现读设置，避免回调闭包里拿到旧 state。
+  const buildMirror = useCallback(
+    (title: string): LibraryMirror | undefined => {
+      if (!loadDownloadSettings().libraryMirror) return undefined;
+      return {
+        title,
+        maxBytes: MIRROR_MAX_BYTES,
+        persist: saveDownloadedFile,
+        roomCheck: hasRoomForBytes,
+        onResult: (ok, msg) => {
+          if (ok) toast(`《${title}》已存入片库，可在「片库」里回看`, 'success');
+          else if (msg) toast(`《${title}》：${msg}`, 'info');
+        },
+      };
+    },
+    [toast]
+  );
+
   // 下载设置在挂载时读取：抽屉关闭时 header / 播放页也会派发入队事件，
   // 若只在打开抽屉时才读，关闭状态下加入的任务会漏掉用户的中转偏好
   useEffect(() => {
-    setProxy(loadDownloadSettings().proxy);
+    const s = loadDownloadSettings();
+    setProxy(s.proxy);
+    setLibraryMirror(s.libraryMirror);
   }, []);
 
   // —— 任务启动：选目标 → runDownloadJob ——
@@ -99,7 +123,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       const abort = new AbortController();
       const pause = new PauseResumeController();
       running.current.set(entry.id, { abort, pause, hasTarget });
-      await updateEntry(entry.id, { status: 'downloading' });
+      await updateEntry(entry.id, { status: 'downloading', errorMsg: undefined, handedOff: undefined });
 
       // 进度：UI 走本地 state 实时刷新，落库按固定间隔节流。整集动辄上千分片，
       // 逐片 updateEntry（写库 + 全量查询 + setState）会让页面越下越卡，
@@ -169,15 +193,17 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
 
       void job
         .then(async () => {
-          await updateEntry(entry.id, { status: 'completed' });
+          // 直链影片被交给浏览器下载器：此刻文件可能还没开始落盘，
+          // 不能标「已完成」——那会让用户以为本机已存好。单独标 handedOff 如实显示。
+          await updateEntry(entry.id, { status: 'completed', handedOff: handedOffToBrowser, errorMsg: undefined });
           void clearDownloadChunks(entry.id);
           if (handedOffToBrowser) {
-            toast(`《${entry.title}》已交给浏览器下载，请在浏览器下载列表查看进度`, 'info');
+            toast(`《${entry.title}》已交给浏览器下载，进度请在下拉通知栏 / 系统下载列表查看`, 'info');
             return;
           }
           const where =
             targetKind === 'app-library'
-              ? '，已存入「我的 → 已下载文件」'
+              ? '，已存入片库'
               : targetKind === 'fs'
                 ? '，已保存到所选位置'
                 : '，已交给浏览器下载';
@@ -185,8 +211,9 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         })
         .catch(async (err: Error) => {
           if (abort.signal.aborted) return; // 用户取消：状态已在取消处理里写好
-          await updateEntry(entry.id, { status: 'error' });
-          toast(`《${entry.title}》下载失败：${friendlyError(err)}`, 'error');
+          const reason = friendlyError(err);
+          await updateEntry(entry.id, { status: 'error', errorMsg: reason });
+          toast(`《${entry.title}》下载失败：${reason}`, 'error');
         })
         .finally(() => {
           running.current.delete(entry.id);
@@ -256,6 +283,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           const target = await pickSaveTarget(`${detail.title}.${format.toLowerCase()}`, undefined, {
             title: detail.title,
             persistAppFile: saveDownloadedFile,
+            mirror: buildMirror(detail.title),
           });
           (globalThis as unknown as { __dlSaveTarget?: { id: string; target: SaveTarget } }).__dlSaveTarget = {
             id,
@@ -268,7 +296,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
             toast('已取消下载', 'info');
             return;
           }
-          await updateEntry(id, { status: 'error' });
+          await updateEntry(id, { status: 'error', errorMsg: friendlyError(err) });
           toast(`《${detail.title}》下载失败：${friendlyError(err)}`, 'error');
           return;
         }
@@ -281,7 +309,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     return () => {
       window.removeEventListener(ADD_TASK_EVENT, onAdd);
     };
-  }, [refresh, scheduleNext, toast]);
+  }, [refresh, scheduleNext, toast, buildMirror]);
 
   // 抽屉打开时：刷新保存环境与任务列表，并启动排队中的任务
   useEffect(() => {
@@ -289,7 +317,9 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     setSaveEnv(detectSaveEnvironment());
     setChunkCache(supportsChunkCache());
     // 顺带重读下载设置：多标签页下另一处改了开关也能同步过来
-    setProxy(loadDownloadSettings().proxy);
+    const s = loadDownloadSettings();
+    setProxy(s.proxy);
+    setLibraryMirror(s.libraryMirror);
     refresh();
     scheduleNext();
   }, [isOpen, refresh, scheduleNext]);
@@ -299,6 +329,14 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     setProxy(saveDownloadSettings({ proxy: next }).proxy);
     toast(
       next ? '已开启下载中转，新任务经服务器转发' : '已关闭下载中转，新任务直连源站',
+      'info'
+    );
+  };
+
+  const onToggleMirror = (next: boolean) => {
+    setLibraryMirror(saveDownloadSettings({ libraryMirror: next }).libraryMirror);
+    toast(
+      next ? '已开启：下载完成的影片会同时存入片库，可在「片库」回看' : '已关闭：下载完成后只保留在系统下载目录',
       'info'
     );
   };
@@ -316,6 +354,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         const target = await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`, undefined, {
           title: entry.title,
           persistAppFile: saveDownloadedFile,
+          mirror: buildMirror(entry.title),
         });
         (globalThis as unknown as { __dlSaveTarget?: { id: string; target: SaveTarget } }).__dlSaveTarget = {
           id: entry.id,
@@ -368,15 +407,31 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           </div>
           <Switch checked={proxy} onChange={onToggleProxy} label="经服务器中转下载" />
         </div>
+        {saveEnv !== 'app' && (
+          <div className="card p-3 flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm text-content">下载后同时存入片库</p>
+              <p className="text-xs text-faint">
+                开启后，下载完成的影片会在本机再存一份到「片库」，随时可回看；
+                超过 {Math.round(MIRROR_MAX_BYTES / 1048576)}MB 的影片或存储不足时自动只交给系统下载。
+              </p>
+            </div>
+            <Switch checked={libraryMirror} onChange={onToggleMirror} label="下载后同时存入片库" />
+          </div>
+        )}
         <p className="text-xs text-faint">
           保存位置：
           {saveEnv === 'app'
-            ? '应用内（我的 → 已下载文件）'
+            ? '应用内片库'
             : saveEnv === 'desktop'
               ? '电脑磁盘（可自选路径）'
               : '浏览器下载目录'}
           {chunkCache ? ' · 支持断点续传' : ' · 当前环境无断点缓存（需 HTTPS 访问）'} ·
           同时进行 {Math.min(running.current.size, MAX_CONCURRENT_DOWNLOADS)}/{MAX_CONCURRENT_DOWNLOADS} 个任务
+          {' · '}
+          <Link href="/downloads" onClick={onClose} className="text-accent hover:underline">
+            打开片库
+          </Link>
         </p>
         {tasks.length === 0 && (
           <div className="py-10 text-center text-sm text-faint">
@@ -393,9 +448,11 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           const barPct = t.status === 'completed' ? 100 : pct;
           const barText =
             t.status === 'error'
-              ? '下载中断'
+              ? t.errorMsg || '下载中断'
               : t.status === 'completed'
-                ? '已完成'
+                ? t.handedOff
+                  ? '已交给浏览器下载 · 进度见系统通知栏或下载列表'
+                  : '已完成'
                 : merging
                   ? '分片已下完，正在合并生成视频…'
                   : t.total > 0
@@ -411,7 +468,8 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
                 <div className="min-w-0">
                   <p className="text-sm text-content truncate">{t.title}</p>
                   <p className="text-xs text-faint">
-                    {t.format.toUpperCase()} · {statusLabel[t.status]}
+                    {t.format.toUpperCase()} ·{' '}
+                    {t.status === 'completed' && t.handedOff ? '已交给浏览器' : statusLabel[t.status]}
                     {t.status === 'downloading' && t.total > 0 && !merging ? ` · ${pct}%` : ''}
                   </p>
                 </div>

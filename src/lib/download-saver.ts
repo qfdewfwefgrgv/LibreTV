@@ -99,22 +99,104 @@ export class UserCancelledError extends Error {
   }
 }
 
-function memoryTarget(filename: string, confirmOverBytes = 500 * 1024 * 1024): SaveTarget {
+/** 入库函数签名（由调用方注入，避免本模块 import db 形成循环依赖） */
+export type PersistFileFn = (entry: {
+  id: string;
+  title: string;
+  filename: string;
+  mime: string;
+  bytes: number;
+  createdAt: number;
+  blob: Blob;
+}) => Promise<void>;
+
+/**
+ * 片库镜像参数：浏览器下载完成后，把**同一份 Blob** 再写一份进 IndexedDB，
+ * 使「/downloads 片库」能看到在手机/电脑浏览器里下载的影片。
+ * - memoryTarget 本来就要把整片聚合成一个 Blob 才能触发 `<a download>`，
+ *   所以镜像不增加内存峰值，只是多一次落库；
+ * - maxBytes / roomCheck 是硬闸：体积超上限或配额不足时降级为「只交给浏览器」，
+ *   绝不能让写库失败把已经下好的下载一起拖崩。
+ */
+export interface LibraryMirror {
+  title: string;
+  maxBytes: number;
+  persist: PersistFileFn;
+  /** 体积预判；返回 false 表示配额不足，跳过镜像 */
+  roomCheck?: (bytes: number) => Promise<boolean>;
+  /** 结果回报：ok=true 已入库；否则 msg 为跳过/失败原因，供 UI 提示 */
+  onResult?: (ok: boolean, msg?: string) => void;
+}
+
+function mimeOf(filename: string): string {
+  return /\.ts$/i.test(filename) ? 'video/mp2t' : 'video/mp4';
+}
+
+/** 触发浏览器（系统）下载 */
+function triggerBrowserDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+/** 把 Blob 镜像进片库；失败或跳过只回报原因，绝不抛出（不能拖累已完成的主下载） */
+export async function mirrorToLibrary(blob: Blob, filename: string, mirror: LibraryMirror): Promise<void> {
+  if (blob.size === 0) {
+    mirror.onResult?.(false, '下载内容为空，未存入片库');
+    return;
+  }
+  if (blob.size > mirror.maxBytes) {
+    mirror.onResult?.(
+      false,
+      `体积 ${(blob.size / 1073741824).toFixed(2)}GB 超出片库上限，已仅交给浏览器下载`,
+    );
+    return;
+  }
+  if (mirror.roomCheck && !(await mirror.roomCheck(blob.size))) {
+    mirror.onResult?.(false, '设备存储空间不足，已仅交给浏览器下载');
+    return;
+  }
+  try {
+    await mirror.persist({
+      id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      title: mirror.title,
+      filename,
+      mime: mimeOf(filename),
+      bytes: blob.size,
+      createdAt: Date.now(),
+      blob,
+    });
+    mirror.onResult?.(true);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    mirror.onResult?.(
+      false,
+      /QuotaExceeded|quota/i.test(msg) ? '设备存储空间不足，未能存入片库' : `存入片库失败：${msg}`,
+    );
+  }
+}
+
+function memoryTarget(
+  filename: string,
+  confirmOverBytes = 500 * 1024 * 1024,
+  mirror?: LibraryMirror,
+): SaveTarget {
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   let done = false;
-  const flush = () => {
+  const flush = async () => {
     if (done) return;
     done = true;
-    const blob = new Blob(chunks.map((c) => c.buffer as ArrayBuffer));
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    const blob = new Blob(chunks.map((c) => c.buffer as ArrayBuffer), { type: mimeOf(filename) });
+    // 顺序要紧：先交给浏览器下载，再尝试镜像入库。
+    // 反过来一旦写库抛错，用户会得到「下载完成」却一个文件都没有。
+    triggerBrowserDownload(blob, filename);
+    if (mirror) await mirrorToLibrary(blob, filename, mirror);
   };
   return {
     kind: 'memory',
@@ -129,7 +211,7 @@ function memoryTarget(filename: string, confirmOverBytes = 500 * 1024 * 1024): S
       chunks.push(data);
     },
     async close() {
-      flush();
+      await flush();
     },
     async abort() {
       done = true;
@@ -146,19 +228,11 @@ function memoryTarget(filename: string, confirmOverBytes = 500 * 1024 * 1024): S
 export function appLibraryTarget(
   filename: string,
   title: string,
-  persist: (entry: {
-    id: string;
-    title: string;
-    filename: string;
-    mime: string;
-    bytes: number;
-    createdAt: number;
-    blob: Blob;
-  }) => Promise<void>,
+  persist: PersistFileFn,
 ): SaveTarget {
   const chunks: Uint8Array[] = [];
   let done = false;
-  const mime = /\.ts$/i.test(filename) ? 'video/mp2t' : 'video/mp4';
+  const mime = mimeOf(filename);
   return {
     kind: 'app-library',
     async write(data) {
@@ -199,7 +273,9 @@ export async function pickSaveTarget(
   estimatedBytes?: number,
   meta?: {
     title?: string;
-    persistAppFile?: Parameters<typeof appLibraryTarget>[2];
+    persistAppFile?: PersistFileFn;
+    /** 浏览器下载镜像入库参数（手机/电脑端 memory 路径生效；App 端本就入库，忽略） */
+    mirror?: LibraryMirror;
   },
 ): Promise<SaveTarget> {
   const env = detectSaveEnvironment();
@@ -213,7 +289,7 @@ export async function pickSaveTarget(
         throw new UserCancelledError();
       }
     }
-    return memoryTarget(filename);
+    return memoryTarget(filename, undefined, meta?.mirror);
   }
   if (supportsFileSystemAccess()) {
     try {
@@ -255,5 +331,5 @@ export async function pickSaveTarget(
       throw new UserCancelledError();
     }
   }
-  return memoryTarget(filename);
+  return memoryTarget(filename, undefined, meta?.mirror);
 }

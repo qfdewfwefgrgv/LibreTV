@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { attachmentDownloadUrl, detectSaveEnvironment } from './download-saver';
+import {
+  attachmentDownloadUrl,
+  detectSaveEnvironment,
+  mirrorToLibrary,
+  type LibraryMirror,
+} from './download-saver';
 
 /**
  * 手机端下载的核心不变式：不再把整集塞进页面内存拼 Blob，
@@ -75,5 +80,52 @@ describe('detectSaveEnvironment', () => {
     });
     stubWindow('https://dianying.online', { showSaveFilePicker: () => undefined });
     expect(detectSaveEnvironment()).toBe('desktop');
+  });
+});
+
+describe('mirrorToLibrary（浏览器下载镜像进片库）', () => {
+  const blob = new Blob([new Uint8Array(10)], { type: 'video/mp4' });
+  const base = (patch: Partial<LibraryMirror> = {}): LibraryMirror => ({
+    title: '哪吒之魔童闹海',
+    maxBytes: 1024,
+    persist: vi.fn(async () => undefined),
+    ...patch,
+  });
+
+  it('正常入库：把同一份 Blob 交给 persist，并回报 ok', async () => {
+    const onResult = vi.fn();
+    const persist = vi.fn(async () => undefined);
+    await mirrorToLibrary(blob, '哪吒.mp4', base({ persist, onResult }));
+    expect(persist).toHaveBeenCalledTimes(1);
+    const entry = persist.mock.calls[0][0] as unknown as { title: string; blob: Blob; bytes: number };
+    expect(entry.title).toBe('哪吒之魔童闹海');
+    expect(entry.blob).toBe(blob);
+    expect(entry.bytes).toBe(10);
+    expect(onResult).toHaveBeenCalledWith(true);
+  });
+
+  it('超过体积上限：不写库，只回报原因', async () => {
+    const onResult = vi.fn();
+    const persist = vi.fn(async () => undefined);
+    await mirrorToLibrary(blob, 'x.mp4', base({ persist, maxBytes: 5, onResult }));
+    expect(persist).not.toHaveBeenCalled();
+    expect(onResult).toHaveBeenCalledWith(false, expect.stringContaining('超出片库上限'));
+  });
+
+  it('配额预判不足：不写库', async () => {
+    const onResult = vi.fn();
+    const persist = vi.fn(async () => undefined);
+    await mirrorToLibrary(blob, 'x.mp4', base({ persist, roomCheck: async () => false, onResult }));
+    expect(persist).not.toHaveBeenCalled();
+    expect(onResult).toHaveBeenCalledWith(false, expect.stringContaining('存储空间不足'));
+  });
+
+  it('写库抛配额错误：不向外抛，回报原因（主下载不受影响）', async () => {
+    const onResult = vi.fn();
+    const persist = vi.fn(async () => {
+      throw new Error('QuotaExceededError');
+    });
+    await expect(mirrorToLibrary(blob, 'x.mp4', base({ persist, onResult }))).resolves.toBeUndefined();
+    expect(onResult).toHaveBeenCalledWith(false, expect.stringContaining('存储空间不足'));
   });
 });

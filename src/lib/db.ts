@@ -66,6 +66,14 @@ export interface DownloadTaskEntry {
   finished: number;
   total: number;
   errorNum: number;
+  /**
+   * 直链影片（非 HLS）在手机浏览器上被交给系统下载器接管：
+   * 此刻文件可能还一个字都没落盘，所以不能显示「已完成」——
+   * 那会让用户以为本机已存好，实际进度只在系统下载通知里。
+   */
+  handedOff?: boolean;
+  /** 最近一次失败的原因（中文，取自 friendlyError）：面板直接展示，不再只丢一句「下载中断」 */
+  errorMsg?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -83,6 +91,28 @@ export interface DownloadedFileEntry {
   blob: Blob;
 }
 
+/** 不含 blob 的片库条目：列表页只读元信息，播放时才按 id 取本体 */
+export type DownloadedFileMeta = Omit<DownloadedFileEntry, 'blob'>;
+
+/**
+ * 视频收藏：与观看历史同构（只存定位信息，不冗余存剧集列表），
+ * 这样源站更新剧集后收藏项仍是最新的；`addedAt` 独立于历史的时间戳，
+ * 避免「看过一次就把收藏顶到最前」这种互相干扰的排序。
+ */
+export interface FavoriteEntry {
+  /** 主键：`${sourceKey}_${vodId}` */
+  id: string;
+  sourceKey: string;
+  sourceUrl?: string;
+  vodId: string;
+  title: string;
+  pic?: string;
+  /** 收藏时所在集（0 基），用于「从第 N 集继续」 */
+  episodeIndex: number;
+  totalEpisodes: number;
+  addedAt: number;
+}
+
 export const db = new Dexie('libretv') as Dexie & {
   history: EntityTable<HistoryEntry, 'id'>;
   progress: EntityTable<ProgressEntry, 'key'>;
@@ -91,6 +121,7 @@ export const db = new Dexie('libretv') as Dexie & {
   segmentMeta: EntityTable<SegmentMetaEntry, 'key'>;
   downloads: EntityTable<DownloadTaskEntry, 'id'>;
   downloadedFiles: EntityTable<DownloadedFileEntry, 'id'>;
+  favorites: EntityTable<FavoriteEntry, 'id'>;
 };
 
 db.version(1).stores({
@@ -114,6 +145,13 @@ db.version(3).stores({
 // 下载完成的视频整包 Blob 落 IndexedDB，「我的 → 已下载文件」里播放/导出/删除
 db.version(4).stores({
   downloadedFiles: 'id, createdAt',
+});
+
+// v5：视频收藏。此前只有直播频道收藏（liveFavorites，存 zustand persist），
+// 点播影片没有收藏位——「我的片库」需要它，且必须按 addedAt 排序
+// 而不是复用 history.timestamp，否则看一次就把收藏顶到最前。
+db.version(5).stores({
+  favorites: 'id, addedAt',
 });
 
 export const MAX_HISTORY = 100;
@@ -256,6 +294,105 @@ export async function removeDownloadedFile(id: string): Promise<void> {
 export async function clearDownloadedFiles(): Promise<void> {
   await db.downloadedFiles.clear();
   notifyDownloadedFilesChanged();
+}
+
+/**
+ * 片库列表用的元信息（**不含 blob**）。
+ * 直接 listDownloadedFiles() 会把每个视频的整包字节都拉进内存——
+ * 存了 5 部 2GB 影片就是 10GB，列表页必崩。这里用游标只挑元字段，
+ * 播放时再按 id 单独取本体。
+ */
+export async function listDownloadedFilesMeta(): Promise<DownloadedFileMeta[]> {
+  const out: DownloadedFileMeta[] = [];
+  await db.downloadedFiles
+    .orderBy('createdAt')
+    .reverse()
+    .each((row) => {
+      out.push({
+        id: row.id,
+        title: row.title,
+        filename: row.filename,
+        mime: row.mime,
+        bytes: row.bytes,
+        createdAt: row.createdAt,
+      });
+    });
+  return out;
+}
+
+/** 按 id 取单个视频本体（供播放 / 导出，用完记得 revokeObjectURL） */
+export async function getDownloadedFileBlob(id: string): Promise<Blob | null> {
+  const row = await db.downloadedFiles.get(id);
+  return row?.blob ?? null;
+}
+
+/** 片库已占用字节数（游标累加元字段，不触碰 blob） */
+export async function downloadedBytesTotal(): Promise<number> {
+  let sum = 0;
+  await db.downloadedFiles.each((row) => {
+    sum += row.bytes || 0;
+  });
+  return sum;
+}
+
+/**
+ * 入库前的容量预判：浏览器配额（通常是磁盘可用空间的百分比）不足以再放
+ * bytes 字节时返回 false，调用方据此降级为「只交给系统下载」而不是写库失败。
+ * 拿不到 estimate（Safari 部分版本）时放行，交给 put 本身的 QuotaExceededError 兜底。
+ */
+export async function hasRoomForBytes(bytes: number): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return true;
+  try {
+    const est = await navigator.storage.estimate();
+    if (typeof est.quota !== 'number' || typeof est.usage !== 'number') return true;
+    return est.quota - est.usage > bytes * 1.15;
+  } catch {
+    return true;
+  }
+}
+
+// —— 视频收藏 ——
+
+export const MAX_FAVORITES = 500;
+
+function favoriteId(sourceKey: string, vodId: string): string {
+  return `${sourceKey}_${vodId}`;
+}
+
+/** 收藏一条影片（幂等：重复收藏只刷新元信息与 addedAt） */
+export async function addFavorite(entry: Omit<FavoriteEntry, 'id' | 'addedAt'>): Promise<void> {
+  await db.favorites.put({
+    ...entry,
+    id: favoriteId(entry.sourceKey, entry.vodId),
+    addedAt: Date.now(),
+  });
+  const count = await db.favorites.count();
+  if (count > MAX_FAVORITES) {
+    const oldest = await db.favorites.orderBy('addedAt').limit(count - MAX_FAVORITES).toArray();
+    await db.favorites.bulkDelete(oldest.map((o) => o.id));
+  }
+}
+
+export async function removeFavorite(sourceKey: string, vodId: string): Promise<void> {
+  await db.favorites.delete(favoriteId(sourceKey, vodId));
+}
+
+export async function isFavorited(sourceKey: string, vodId: string): Promise<boolean> {
+  return (await db.favorites.get(favoriteId(sourceKey, vodId))) !== undefined;
+}
+
+/** 收藏时同步一次定位信息（看到第几集），但不改变收藏顺序 */
+export async function updateFavoritePosition(
+  sourceKey: string,
+  vodId: string,
+  episodeIndex: number,
+  totalEpisodes: number
+): Promise<void> {
+  const id = favoriteId(sourceKey, vodId);
+  const existing = await db.favorites.get(id);
+  if (!existing) return;
+  if (existing.episodeIndex === episodeIndex && existing.totalEpisodes === totalEpisodes) return;
+  await db.favorites.update(id, { episodeIndex, totalEpisodes });
 }
 
 // —— 配置导入导出（兼容旧版 LibreTV-Settings JSON 结构的导出格式） ——

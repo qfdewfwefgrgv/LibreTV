@@ -18,7 +18,7 @@ const PlayerShell = dynamic(() => import('@/components/player-shell').then((m) =
 import { EmptyState, LoadingState, Spinner } from '@/components/states';
 import { DoubanCard } from '@/components/video-card';
 import { SwitchSourceModal } from '@/components/switch-source';
-import { enqueueDownload } from '@/components/download-manager';
+import { enqueueDownload, requestShowDownloadManager } from '@/components/download-manager';
 import { useAuth } from '@/components/auth';
 import { Icon } from '@/components/icon';
 import { resolveSource, useAppStore } from '@/lib/store';
@@ -29,6 +29,9 @@ import {
   saveProgress,
   updateHistoryProgress,
   upsertHistory,
+  addFavorite,
+  removeFavorite,
+  isFavorited,
   db,
 } from '@/lib/db';
 import { cn } from '@/lib/utils';
@@ -218,6 +221,39 @@ function WatchContent() {
     // 这里先提示的话，用户随后取消保存位置会出现「已加入→已取消」的矛盾
   };
 
+  // —— 收藏（仅登录可见入口）：收藏只存定位信息，进 /downloads 的「收藏」分区 ——
+  const [favorited, setFavorited] = useState(false);
+  useEffect(() => {
+    if (!vodId) {
+      setFavorited(false);
+      return;
+    }
+    let alive = true;
+    void isFavorited(sourceKey, vodId).then((v) => {
+      if (alive) setFavorited(v);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [sourceKey, vodId]);
+
+  const handleFavoriteClick = () => {
+    if (!verified || !vodId) return;
+    if (favorited) {
+      void removeFavorite(sourceKey, vodId).then(() => setFavorited(false));
+    } else {
+      void addFavorite({
+        sourceKey,
+        sourceUrl: source?.url,
+        vodId,
+        title: videoTitle,
+        pic: detailQuery.data?.videoInfo?.cover,
+        episodeIndex: currentIndex,
+        totalEpisodes: episodes.length,
+      }).then(() => setFavorited(true));
+    }
+  };
+
   return (
     <div className="watch-page-root min-h-screen flex flex-col">
       <header className="watch-header sticky top-0 z-40 bg-surface/90 backdrop-blur border-b border-line">
@@ -235,6 +271,15 @@ function WatchContent() {
             {verified && (
               <button className="btn-ghost btn-sm whitespace-nowrap" onClick={handleDownloadClick}>
                 下载本集
+              </button>
+            )}
+            {verified && (
+              <button
+                className="btn-ghost btn-sm whitespace-nowrap"
+                aria-pressed={favorited}
+                onClick={handleFavoriteClick}
+              >
+                {favorited ? '已收藏' : '收藏'}
               </button>
             )}
             <button className="btn-ghost btn-sm whitespace-nowrap" onClick={() => setSwitchOpen(true)}>
@@ -282,11 +327,32 @@ function WatchContent() {
               )}
             </div>
 
-            {/* 手机端操作：下载本集 / 切换资源，避免挤在顶栏 */}
+            {/* 手机端操作：下载本集 / 收藏 / 下载管理 / 切换资源，避免挤在顶栏。
+                下载管理必须常驻一个显式入口：手机没有顶栏图标，底栏在播放页又整条隐藏，
+                抽屉关掉后此前没有任何地方能再打开它看进度 */}
             <div className="watch-mobile-actions sm:hidden flex items-center gap-2 mt-3">
               {verified && (
                 <button className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap" style={{ minHeight: 36 }} onClick={handleDownloadClick}>
                   下载本集
+                </button>
+              )}
+              {verified && (
+                <button
+                  className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap"
+                  style={{ minHeight: 36 }}
+                  aria-pressed={favorited}
+                  onClick={handleFavoriteClick}
+                >
+                  {favorited ? '已收藏' : '收藏'}
+                </button>
+              )}
+              {verified && (
+                <button
+                  className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap"
+                  style={{ minHeight: 36 }}
+                  onClick={() => requestShowDownloadManager()}
+                >
+                  下载管理
                 </button>
               )}
               <button className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap" style={{ minHeight: 36 }} onClick={() => setSwitchOpen(true)}>

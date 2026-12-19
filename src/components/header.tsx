@@ -194,6 +194,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               {moreOpen && (
                 <div className="absolute right-0 top-full mt-1 w-36 rounded-lg border border-line bg-surface shadow-xl p-1 z-50 animate-fade-in">
                   {[
+                    ...(verified ? [{ href: '/downloads', label: '我的片库' }] : []),
                     { href: '/space', label: '观测宇宙' },
                     { href: '/game', label: '游戏中心' },
                     { href: '/ai', label: '拥抱AI' },
@@ -229,7 +230,12 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               )}
             </div>
             <ThemeToggle />
-            {/* 观看历史 / 下载管理属账号数据与高带宽操作，未登录不出现 */}
+            {/* 观看历史 / 片库 / 下载管理属账号数据与高带宽操作，未登录不出现 */}
+            {verified && (
+              <IconButton label="我的片库" onClick={() => router.push('/downloads')}>
+                <Icon name="film" />
+              </IconButton>
+            )}
             {verified && (
               <IconButton label="观看历史" onClick={() => setHistoryOpen(true)}>
                 <Icon name="clock" />

@@ -9,7 +9,6 @@ import { Drawer } from './drawer';
 import { HistoryPanel } from './history-panel';
 import { Icon, type IconName } from './icon';
 import { requestShowDownloadManager } from './download-manager';
-import { DownloadedFilesDrawer } from './downloaded-files';
 import { SourceManagerDrawer } from './source-manager';
 
 /**
@@ -110,7 +109,6 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { checked, verified, user, openLogin, logout } = useAuth();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [filesOpen, setFilesOpen] = useState(false);
 
   const name = user?.username || '未登录';
   const role = user?.role || 'guest';
@@ -185,11 +183,9 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
           {verified && (
             <Row
               icon="film"
-              label="已下载文件"
-              onClick={() => {
-                close();
-                setFilesOpen(true);
-              }}
+              label="我的片库"
+              href="/downloads"
+              onClick={close}
             />
           )}
           <Row
@@ -217,7 +213,6 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
       </Drawer>
 
       <HistoryPanel open={historyOpen} onClose={() => setHistoryOpen(false)} />
-      <DownloadedFilesDrawer open={filesOpen} onClose={() => setFilesOpen(false)} />
       <SourceManagerDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </>
   );

@@ -14,13 +14,28 @@ export interface DownloadSettings {
    * 带宽成本由部署者承担，因此默认关闭、由用户显式开启。
    */
   proxy: boolean;
+  /**
+   * 存入片库：浏览器下载完成后，把同一份 Blob 再写一份进 IndexedDB，
+   * 使其出现在「/downloads 片库」里可直接回看。
+   * 代价是同一部影片在本机存两份（系统下载目录 + 片库），
+   * 因此提供开关，且受 MIRROR_MAX_BYTES 与存储配额双重限制。
+   */
+  libraryMirror: boolean;
 }
 
-export const DEFAULT_DOWNLOAD_SETTINGS: DownloadSettings = { proxy: false };
+/** 镜像入库的单片体积上限：超过则只交给浏览器下载，避免撑爆配额 / 拖死标签页 */
+export const MIRROR_MAX_BYTES = 1024 * 1024 * 1024;
+
+export const DEFAULT_DOWNLOAD_SETTINGS: DownloadSettings = { proxy: false, libraryMirror: true };
 
 export function normalizeDownloadSettings(input: unknown): DownloadSettings {
   const raw = (input ?? {}) as Partial<DownloadSettings>;
-  return { proxy: raw.proxy === true };
+  return {
+    proxy: raw.proxy === true,
+    // 旧配置（如 {"proxy":true}）没有该字段：按默认「开启」处理，
+    // 不能用 `=== true`，否则老用户升级后镜像入库会被静默关掉
+    libraryMirror: raw.libraryMirror === undefined ? true : raw.libraryMirror === true,
+  };
 }
 
 export function loadDownloadSettings(): DownloadSettings {

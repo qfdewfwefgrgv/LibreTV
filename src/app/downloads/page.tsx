@@ -1,0 +1,482 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { Header } from '@/components/header';
+import { SiteFooter } from '@/components/site-footer';
+import { Icon } from '@/components/icon';
+import { SmartImage } from '@/components/smart-image';
+import { EmptyState, LoadingState } from '@/components/states';
+import { useAuth } from '@/components/auth';
+import { useToast } from '@/components/toast';
+import { useHideCornerActions } from '@/components/hide-corner';
+import {
+  db,
+  getDownloadedFileBlob,
+  removeDownloadedFile,
+  clearDownloadedFiles,
+  removeFavorite,
+  removeHistory,
+  upsertHistory,
+} from '@/lib/db';
+import { resolveSource, useAppStore } from '@/lib/store';
+import { buildWatchUrl, cn, formatRelativeTime, formatTime } from '@/lib/utils';
+
+/**
+ * /downloads 「我的片库」：把散落各处的本机数据收拢到一页——
+ * 1. 已下载：下载完成并存入片库的整片（IndexedDB Blob），可直接回看 / 导出 / 删除；
+ * 2. 收藏：点播影片收藏（VodFavorite），一键回到上次所在集；
+ * 3. 历史：观看历史 + 续播进度条，点进去接着看。
+ * 与既有口径一致：下载 / 收藏 / 历史属账号数据，未登录不展示内容只给登录入口。
+ */
+
+type TabKey = 'files' | 'favorites' | 'history';
+
+const TABS: { key: TabKey; label: string; icon: 'download' | 'film' | 'clock' }[] = [
+  { key: 'files', label: '已下载', icon: 'download' },
+  { key: 'favorites', label: '收藏', icon: 'film' },
+  { key: 'history', label: '观看历史', icon: 'clock' },
+];
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(2)} GB`;
+  if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${bytes} B`;
+}
+
+/** 已下载影片的本地续播位（键：文件 id，仅本机） */
+const FILE_POS_PREFIX = 'libretv-file-pos-';
+function readFilePos(id: string): number {
+  try {
+    return parseFloat(localStorage.getItem(FILE_POS_PREFIX + id) || '0') || 0;
+  } catch {
+    return 0;
+  }
+}
+function writeFilePos(id: string, position: number): void {
+  try {
+    localStorage.setItem(FILE_POS_PREFIX + id, String(Math.floor(position)));
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
+export default function DownloadsPage() {
+  const { checked, verified, openLogin } = useAuth();
+  const [tab, setTab] = useState<TabKey>('files');
+
+  // 只订阅元信息（游标逐条取字段），绝不把整包 Blob 读进内存
+  const files = useLiveQuery(async () => {
+    const out: { id: string; title: string; filename: string; mime: string; bytes: number; createdAt: number }[] = [];
+    await db.downloadedFiles
+      .orderBy('createdAt')
+      .reverse()
+      .each((r) => {
+        out.push({ id: r.id, title: r.title, filename: r.filename, mime: r.mime, bytes: r.bytes, createdAt: r.createdAt });
+      });
+    return out;
+  }, []);
+  const favorites = useLiveQuery(() => db.favorites.orderBy('addedAt').reverse().toArray(), []);
+  const history = useLiveQuery(() => db.history.orderBy('timestamp').reverse().limit(100).toArray(), []);
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <Header />
+      <main className="flex-1 max-w-3xl w-full mx-auto px-4 py-6 pb-28 md:pb-10">
+        <div className="flex items-center justify-between gap-2 mb-4">
+          <h1 className="text-lg font-semibold text-content flex items-center gap-2">
+            <Icon name="film" className="h-5 w-5 text-accent" />
+            我的片库
+          </h1>
+        </div>
+
+        {checked && !verified ? (
+          <div className="card p-8 text-center space-y-3">
+            <p className="text-sm text-muted">登录后可查看本机的已下载影片、收藏与观看历史。</p>
+            <button type="button" className="btn-primary btn-sm" onClick={() => openLogin()}>
+              登录
+            </button>
+          </div>
+        ) : (
+          <>
+            <div
+              role="tablist"
+              aria-label="片库分区"
+              className="flex items-center gap-1 rounded-xl border border-line bg-card p-1 mb-4"
+            >
+              {TABS.map((t) => {
+                const active = tab === t.key;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setTab(t.key)}
+                    className={cn(
+                      'flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-sm transition-colors',
+                      active ? 'bg-chip text-accent font-medium' : 'text-muted hover:text-content'
+                    )}
+                  >
+                    <Icon name={t.icon} className="h-4 w-4 shrink-0" />
+                    <span className="whitespace-nowrap">{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {tab === 'files' && <FilesTab files={files} />}
+            {tab === 'favorites' && <FavoritesTab favorites={favorites} />}
+            {tab === 'history' && <HistoryTab history={history} />}
+          </>
+        )}
+      </main>
+      <SiteFooter />
+    </div>
+  );
+}
+
+type FileMeta = { id: string; title: string; filename: string; mime: string; bytes: number; createdAt: number };
+
+// —— 已下载 ——
+
+function FilesTab({ files }: { files: FileMeta[] | undefined }) {
+  const { toast } = useToast();
+  useHideCornerActions(Boolean(files && files.length > 0));
+  const [playing, setPlaying] = useState<{ id: string; url: string; title: string } | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const lastSavedRef = useRef(0);
+
+  const closePlayer = useCallback(() => {
+    setPlaying((cur) => {
+      if (cur) {
+        const v = videoRef.current;
+        if (v && v.currentTime > 5) writeFilePos(cur.id, v.currentTime);
+        URL.revokeObjectURL(cur.url);
+      }
+      return null;
+    });
+  }, []);
+
+  // 组件卸载（切标签 / 离页）时收掉播放器并 revoke，避免后台继续出声
+  useEffect(() => () => {
+    setPlaying((cur) => {
+      if (cur) URL.revokeObjectURL(cur.url);
+      return null;
+    });
+  }, []);
+
+  if (!files) return <LoadingState />;
+
+  if (files.length === 0) {
+    return (
+      <div className="card p-8 text-center space-y-2">
+        <p className="text-sm text-content">片库里还没有已下载的影片</p>
+        <p className="text-xs text-faint leading-relaxed">
+          在播放页点「下载本集」，下载完成后（开启「下载后同时存入片库」时）会出现在这里，可直接在线回看。
+          <br />
+          手机 / 电脑浏览器还可以通过系统下载目录查看文件。
+        </p>
+        <Link href="/" className="btn-primary btn-sm inline-flex mt-2">
+          去首页找片
+        </Link>
+      </div>
+    );
+  }
+
+  const totalBytes = files.reduce((s, f) => s + (f.bytes || 0), 0);
+
+  const onPlay = async (f: FileMeta) => {
+    const blob = await getDownloadedFileBlob(f.id);
+    if (!blob) {
+      toast('文件已不存在，可能已被清理', 'error');
+      return;
+    }
+    setPlaying({ id: f.id, url: URL.createObjectURL(blob), title: f.title });
+  };
+
+  const onExport = async (f: FileMeta) => {
+    const blob = await getDownloadedFileBlob(f.id);
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = f.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    toast(`《${f.title}》已交给浏览器下载`, 'success');
+  };
+
+  const onDelete = async (f: FileMeta) => {
+    closePlayer();
+    await removeDownloadedFile(f.id);
+    toast(`《${f.title}》已从片库删除`, 'info');
+  };
+
+  const onClear = async () => {
+    if (!window.confirm(`确定删除片库里全部 ${files.length} 部影片？删除后不可恢复（不影响系统下载目录里的文件）。`)) return;
+    closePlayer();
+    await clearDownloadedFiles();
+    toast('片库已清空', 'info');
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-faint">
+          共 {files.length} 部 · 占用 {formatBytes(totalBytes)}（保存在本机，不上传）
+        </p>
+        <button
+          type="button"
+          className="shrink-0 rounded bg-chip px-2 py-1 text-xs text-danger transition-colors hover:bg-hover"
+          onClick={() => void onClear()}
+        >
+          清空
+        </button>
+      </div>
+
+      <ul className="space-y-2">
+        {files.map((f) => (
+          <li key={f.id} className="card p-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium text-content">{f.title}</p>
+                <p className="mt-0.5 text-xs text-faint">
+                  {formatBytes(f.bytes)} · {new Date(f.createdAt).toLocaleString()}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  className="rounded bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-accent/25"
+                  onClick={() => void onPlay(f)}
+                >
+                  播放
+                </button>
+                <button
+                  type="button"
+                  className="rounded bg-chip px-2.5 py-1.5 text-xs text-content transition-colors hover:bg-hover"
+                  onClick={() => void onExport(f)}
+                >
+                  导出
+                </button>
+                <button
+                  type="button"
+                  aria-label={`删除 ${f.title}`}
+                  className="rounded bg-chip p-1.5 text-muted transition-colors hover:bg-hover hover:text-danger"
+                  onClick={() => void onDelete(f)}
+                >
+                  <Icon name="trash" className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      {playing && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 p-4"
+          onClick={closePlayer}
+        >
+          <div className="w-full max-w-3xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="min-w-0 truncate text-sm text-white">{playing.title}</p>
+              <button
+                type="button"
+                className="shrink-0 rounded bg-white/10 px-3 py-1 text-xs text-white transition-colors hover:bg-white/20"
+                onClick={closePlayer}
+              >
+                关闭
+              </button>
+            </div>
+            <video
+              ref={videoRef}
+              src={playing.url}
+              controls
+              autoPlay
+              playsInline
+              className="max-h-[75vh] w-full rounded-lg bg-black"
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                const pos = readFilePos(playing.id);
+                if (pos > 5 && Number.isFinite(v.duration) && pos < v.duration - 3) v.currentTime = pos;
+              }}
+              onTimeUpdate={(e) => {
+                const t = e.currentTarget.currentTime;
+                if (t > 5 && t - lastSavedRef.current >= 5) {
+                  lastSavedRef.current = t;
+                  writeFilePos(playing.id, t);
+                }
+              }}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// —— 收藏 ——
+
+function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEntry[] | undefined }) {
+  const { toast } = useToast();
+  const imageProxyMode = useAppStore((s) => s.imageProxyMode);
+  const customImageProxy = useAppStore((s) => s.customImageProxy);
+  const customAPIs = useAppStore((s) => s.customAPIs);
+  const envSources = useAppStore((s) => s.envSources);
+
+  if (!favorites) return <LoadingState />;
+  if (favorites.length === 0) {
+    return (
+      <EmptyState
+        icon="film"
+        title="还没有收藏的影片"
+        description="在播放页点「收藏」，之后可以随时从片库回到上次看到的那一集。"
+      />
+    );
+  }
+
+  return (
+    <ul className="space-y-2">
+      {favorites.map((item) => {
+        const source = resolveSource({ customAPIs, envSources }, item.sourceKey);
+        const href = buildWatchUrl({
+          sourceKey: item.sourceKey,
+          vodId: item.vodId,
+          index: item.episodeIndex,
+          title: item.title,
+          sourceUrl: source?.url,
+          detail: source?.detail,
+        });
+        return (
+          <li key={item.id} className="group relative">
+            <Link href={href} className="block rounded-xl border border-line bg-card p-3 pr-11 transition-colors hover:bg-hover">
+              <div className="flex items-center gap-3">
+                <FavoriteThumb pic={item.pic} mode={imageProxyMode} proxy={customImageProxy} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-content">{item.title}</p>
+                  <p className="mt-0.5 text-xs text-faint">
+                    {item.totalEpisodes > 1 ? `共 ${item.totalEpisodes} 集 · 上次看到第 ${item.episodeIndex + 1} 集` : '单集影片'}
+                    {' · '}收藏于 {formatRelativeTime(item.addedAt)}
+                  </p>
+                </div>
+                <span className="shrink-0 text-xs text-accent">继续观看</span>
+              </div>
+            </Link>
+            <button
+              type="button"
+              aria-label={`取消收藏 ${item.title}`}
+              title="取消收藏"
+              className="absolute right-2 top-2 rounded-full p-2 text-faint transition-colors hover:text-danger"
+              onClick={() => {
+                void removeFavorite(item.sourceKey, item.vodId).then(() => toast(`已取消收藏《${item.title}》`, 'info'));
+              }}
+            >
+              <Icon name="close" className="h-3.5 w-3.5" />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function FavoriteThumb({ pic, mode, proxy }: { pic?: string; mode: Parameters<typeof SmartImage>[0]['mode']; proxy?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (pic && !failed) {
+    return (
+      <SmartImage
+        url={pic}
+        mode={mode}
+        customProxy={proxy}
+        alt=""
+        className="h-14 w-10 shrink-0 rounded object-cover bg-chip"
+        onExhausted={() => setFailed(true)}
+      />
+    );
+  }
+  return (
+    <div className="flex h-14 w-10 shrink-0 items-center justify-center rounded bg-chip">
+      <Icon name="film" className="h-4 w-4 text-faint" />
+    </div>
+  );
+}
+
+// —— 观看历史（带续播） ——
+
+function HistoryTab({ history }: { history: import('@/lib/db').HistoryEntry[] | undefined }) {
+  const { toast } = useToast();
+  const imageProxyMode = useAppStore((s) => s.imageProxyMode);
+  const customImageProxy = useAppStore((s) => s.customImageProxy);
+  const customAPIs = useAppStore((s) => s.customAPIs);
+  const envSources = useAppStore((s) => s.envSources);
+
+  if (!history) return <LoadingState />;
+  if (history.length === 0) {
+    return <EmptyState icon="clock" title="暂无观看记录" description="看过的影片会自动记录在这里，并保留上次看到的位置。" />;
+  }
+
+  return (
+    <ul className="space-y-2">
+      {history.map((item) => {
+        const source = resolveSource({ customAPIs, envSources }, item.sourceKey);
+        const href = buildWatchUrl({
+          sourceKey: item.sourceKey,
+          vodId: item.vodId,
+          index: item.episodeIndex,
+          title: item.title,
+          sourceUrl: source?.url,
+          detail: source?.detail,
+        });
+        const hasPercent =
+          item.playbackPosition > 10 && item.duration > 0 && item.playbackPosition < item.duration * 0.95;
+        const percent = hasPercent ? Math.round((item.playbackPosition / item.duration) * 100) : 0;
+        return (
+          <li key={`${item.sourceKey}_${item.vodId}`} className="group relative">
+            <Link
+              href={href}
+              onClick={() => {
+                upsertHistory({ ...item, timestamp: Date.now() }).catch(() => {});
+              }}
+              className="block rounded-xl border border-line bg-card p-3 pr-11 transition-colors hover:bg-hover"
+            >
+              <div className="flex items-center gap-3">
+                <FavoriteThumb pic={item.pic} mode={imageProxyMode} proxy={customImageProxy} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-content">{item.title}</p>
+                  <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-faint">
+                    {item.totalEpisodes > 1 && <span>第 {item.episodeIndex + 1}/{item.totalEpisodes} 集</span>}
+                    {hasPercent && <span>· 看到 {formatTime(item.playbackPosition)}</span>}
+                    <span>· {formatRelativeTime(item.timestamp)}</span>
+                  </p>
+                  {hasPercent && (
+                    <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-hover">
+                      <div className="h-full rounded-full bg-accent" style={{ width: `${percent}%` }} />
+                    </div>
+                  )}
+                </div>
+                {hasPercent && <span className="shrink-0 text-xs text-accent">续播</span>}
+              </div>
+            </Link>
+            <button
+              type="button"
+              aria-label={`删除 ${item.title} 的观看记录`}
+              title="删除记录"
+              className="absolute right-2 top-2 rounded-full p-2 text-faint transition-colors hover:text-danger"
+              onClick={() => {
+                void removeHistory(item.sourceKey, item.vodId).then(() => toast('已删除该记录', 'info'));
+              }}
+            >
+              <Icon name="close" className="h-3.5 w-3.5" />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

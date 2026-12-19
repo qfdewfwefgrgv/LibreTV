@@ -7,6 +7,7 @@ import { AuthProvider } from './auth';
 import { HideInjectedCorner } from './hide-corner';
 import { CornerActions } from './corner-actions';
 import { MobileNav } from './mobile-nav';
+import { MobileDownloadPill } from './mobile-download-pill';
 import { ThemeProvider } from './theme';
 import { GlobalDownloadManager } from './download-manager';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
@@ -57,6 +58,8 @@ export function Providers({ children }: { children: ReactNode }) {
             {children}
             <CornerActions />
             <MobileNav />
+            {/* 手机端常驻下载浮标：底栏在播放页隐藏，靠它随时能点开下载管理看进度 */}
+            <MobileDownloadPill />
             <HideInjectedCorner />
           </AuthProvider>
         </ToastProvider>
