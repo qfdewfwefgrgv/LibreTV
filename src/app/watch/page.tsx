@@ -176,6 +176,23 @@ function WatchContent() {
     return () => document.removeEventListener('keydown', handler);
   }, [currentIndex, episodes.length, goEpisode]);
 
+  // —— 收藏（仅登录可见入口）：收藏只存定位信息，进 /downloads 的「收藏」分区 ——
+  // 放在「点播源不存在」的提前 return 之前：hooks 不能落在条件分支后面。
+  const [favorited, setFavorited] = useState(false);
+  useEffect(() => {
+    if (!vodId) {
+      setFavorited(false);
+      return;
+    }
+    let alive = true;
+    void isFavorited(sourceKey, vodId).then((v) => {
+      if (alive) setFavorited(v);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [sourceKey, vodId]);
+
   const orderedEpisodes = reversed ? [...episodes].map((_, i) => episodes.length - 1 - i) : episodes.map((_, i) => i);
 
   // 「猜你喜欢」：按当前这部片的类型推一批同类型的豆瓣条目，换片看时那栏跟着变。
@@ -220,22 +237,6 @@ function WatchContent() {
     // 「已加入下载队列」由 DownloadManager 在真正入队后提示：
     // 这里先提示的话，用户随后取消保存位置会出现「已加入→已取消」的矛盾
   };
-
-  // —— 收藏（仅登录可见入口）：收藏只存定位信息，进 /downloads 的「收藏」分区 ——
-  const [favorited, setFavorited] = useState(false);
-  useEffect(() => {
-    if (!vodId) {
-      setFavorited(false);
-      return;
-    }
-    let alive = true;
-    void isFavorited(sourceKey, vodId).then((v) => {
-      if (alive) setFavorited(v);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [sourceKey, vodId]);
 
   const handleFavoriteClick = () => {
     if (!verified || !vodId) return;

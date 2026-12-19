@@ -4,6 +4,7 @@ import {
   detectSaveEnvironment,
   mirrorToLibrary,
   type LibraryMirror,
+  type PersistFileFn,
 } from './download-saver';
 
 /**
@@ -88,13 +89,13 @@ describe('mirrorToLibrary（浏览器下载镜像进片库）', () => {
   const base = (patch: Partial<LibraryMirror> = {}): LibraryMirror => ({
     title: '哪吒之魔童闹海',
     maxBytes: 1024,
-    persist: vi.fn(async () => undefined),
+    persist: vi.fn(async (_entry: Parameters<PersistFileFn>[0]) => undefined),
     ...patch,
   });
 
   it('正常入库：把同一份 Blob 交给 persist，并回报 ok', async () => {
     const onResult = vi.fn();
-    const persist = vi.fn(async () => undefined);
+    const persist = vi.fn(async (_entry: Parameters<PersistFileFn>[0]) => undefined);
     await mirrorToLibrary(blob, '哪吒.mp4', base({ persist, onResult }));
     expect(persist).toHaveBeenCalledTimes(1);
     const entry = persist.mock.calls[0][0] as unknown as { title: string; blob: Blob; bytes: number };
@@ -106,7 +107,7 @@ describe('mirrorToLibrary（浏览器下载镜像进片库）', () => {
 
   it('超过体积上限：不写库，只回报原因', async () => {
     const onResult = vi.fn();
-    const persist = vi.fn(async () => undefined);
+    const persist = vi.fn(async (_entry: Parameters<PersistFileFn>[0]) => undefined);
     await mirrorToLibrary(blob, 'x.mp4', base({ persist, maxBytes: 5, onResult }));
     expect(persist).not.toHaveBeenCalled();
     expect(onResult).toHaveBeenCalledWith(false, expect.stringContaining('超出片库上限'));
@@ -114,7 +115,7 @@ describe('mirrorToLibrary（浏览器下载镜像进片库）', () => {
 
   it('配额预判不足：不写库', async () => {
     const onResult = vi.fn();
-    const persist = vi.fn(async () => undefined);
+    const persist = vi.fn(async (_entry: Parameters<PersistFileFn>[0]) => undefined);
     await mirrorToLibrary(blob, 'x.mp4', base({ persist, roomCheck: async () => false, onResult }));
     expect(persist).not.toHaveBeenCalled();
     expect(onResult).toHaveBeenCalledWith(false, expect.stringContaining('存储空间不足'));

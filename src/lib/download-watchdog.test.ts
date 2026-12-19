@@ -92,7 +92,7 @@ describe('StallWatchdog', () => {
 
 describe('FailureBurst', () => {
   it('窗口内达到阈值才判定地址批量失效', () => {
-    let now = 0;
+    const now = 0;
     const b = new FailureBurst({ windowMs: 20_000, threshold: 4, now: () => now });
     b.record();
     b.record();
