@@ -1,17 +1,43 @@
-﻿(function () {
+(function () {
   if (window.__ltrvUiEnhance) return;
   window.__ltrvUiEnhance = true;
 
-  var CATS = [
+    var CATS = [
     { label: '电影', href: '/?cat=movie&tag=%E7%83%AD%E9%97%A8', cat: 'movie', tag: '热门', def: true, icon: 'M4 5h16v14H4zM8 5v14M16 5v14M4 9h4M4 15h4M16 9h4M16 15h4' },
     { label: '剧集', href: '/?cat=tv&tag=%E7%83%AD%E9%97%A8', cat: 'tv', tag: '热门', icon: 'M3 6h18v12H3zM8 21h8M12 3v3' },
-    { label: '美剧', href: '/?cat=tv&tag=%E7%BE%8E%E5%89%A7', cat: 'tv', tag: '美剧', icon: 'M12 3l2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.4l6-.9L12 3z' },
-    { label: '综艺', href: '/?cat=tv&tag=%E7%BB%BC%E8%89%BA', cat: 'tv', tag: '综艺', icon: 'M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3zM5 11a7 7 0 0014 0M12 18v3M8 21h8' },
-    { label: '日漫', href: '/?cat=tv&tag=%E6%97%A5%E6%9C%AC%E5%8A%A8%E7%94%BB', cat: 'tv', tag: '日本动画', icon: 'M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z' },
+    { label: '最新上架', href: '/?cat=movie&tag=%E6%9C%80%E6%96%B0', cat: 'movie', tag: '最新', icon: 'M12 5v7l4 2M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
+    { label: '经典老片', href: '/?cat=movie&tag=%E7%BB%8F%E5%85%B8', cat: 'movie', tag: '经典', icon: 'M4 5h16v14H4zM8 9h8M8 13h8M8 17h5' },
+    { label: '豆瓣高分', href: '/?cat=movie&tag=%E8%B1%86%E7%93%A3%E9%AB%98%E5%88%86', cat: 'movie', tag: '豆瓣高分', icon: 'M12 3l2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.4l6-.9L12 3z' },
+    { label: '冷门佳片', href: '/?cat=movie&tag=%E5%86%B7%E9%97%A8%E4%BD%B3%E7%89%87', cat: 'movie', tag: '冷门佳片', icon: 'M20.5 13.5A8.5 8.5 0 1110.5 3.5a7 7 0 0010 10z' },
+    { label: '华语', href: '/?cat=movie&tag=%E5%8D%8E%E8%AF%AD', cat: 'movie', tag: '华语', icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18' },
+    { label: '欧美', href: '/?cat=movie&tag=%E6%AC%A7%E7%BE%8E', cat: 'movie', tag: '欧美', icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4' },
+    { label: '韩国电影', href: '/?cat=movie&tag=%E9%9F%A9%E5%9B%BD', cat: 'movie', tag: '韩国', icon: 'M4 12h16M9 7l-5 5 5 5M15 7l5 5-5 5' },
+    { label: '日本电影', href: '/?cat=movie&tag=%E6%97%A5%E6%9C%AC', cat: 'movie', tag: '日本', icon: 'M12 4l3 5-3 5-3-5zM7 17h10M9 20h6' },
+    { label: '动画电影', href: '/?cat=movie&tag=%E5%8A%A8%E7%94%BB', cat: 'movie', tag: '动画', icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zM9 10h.01M15 10h.01M8.5 14.5c1 1 2.2 1.5 3.5 1.5s2.5-.5 3.5-1.5' },
     { label: '漫威', href: '/?cat=movie&tag=%E6%BC%AB%E5%A8%81', cat: 'movie', tag: '漫威', icon: 'M12 3l8 3v6c0 5-3.4 8-8 9-4.6-1-8-4-8-9V6l8-3z' },
     { label: 'DC', href: '/?cat=movie&tag=DC', cat: 'movie', tag: 'DC', icon: 'M13 2L4 14h7l-1 8 9-12h-7l1-8z' },
-    { label: '纪录片', href: '/?cat=tv&tag=%E7%BA%AA%E5%BD%95%E7%89%87', cat: 'tv', tag: '纪录片', icon: 'M4 5h16v14H4zM9 9l6 3-6 3V9z' },
-    { label: '最新上架', href: '/?cat=movie&tag=%E6%9C%80%E6%96%B0', cat: 'movie', tag: '最新', icon: 'M12 5v7l4 2M21 12a9 9 0 11-18 0 9 9 0 0118 0z' }
+    { label: '国产剧', href: '/?cat=tv&tag=%E5%9B%BD%E4%BA%A7%E5%89%A7', cat: 'tv', tag: '国产剧', icon: 'M3 6h18v12H3zM8 21h8M12 3v3' },
+    { label: '港剧', href: '/?cat=tv&tag=%E6%B8%AF%E5%89%A7', cat: 'tv', tag: '港剧', icon: 'M4 5h16v14H4zM8 9h8M8 13h8M8 17h5' },
+    { label: '美剧', href: '/?cat=tv&tag=%E7%BE%8E%E5%89%A7', cat: 'tv', tag: '美剧', icon: 'M12 3l2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.4l6-.9L12 3z' },
+    { label: '英剧', href: '/?cat=tv&tag=%E8%8B%B1%E5%89%A7', cat: 'tv', tag: '英剧', icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18' },
+    { label: '韩剧', href: '/?cat=tv&tag=%E9%9F%A9%E5%89%A7', cat: 'tv', tag: '韩剧', icon: 'M12 20s-7-4.5-7-9A4 4 0 0112 8.5 4 4 0 0119 11c0 4.5-7 9-7 9z' },
+    { label: '日剧', href: '/?cat=tv&tag=%E6%97%A5%E5%89%A7', cat: 'tv', tag: '日剧', icon: 'M4 5h16v14H4zM8 9h8M8 13h8M8 17h5' },
+    { label: '日漫', href: '/?cat=tv&tag=%E6%97%A5%E6%9C%AC%E5%8A%A8%E7%94%BB', cat: 'tv', tag: '日本动画', icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zM9 10h.01M15 10h.01M8.5 14.5c1 1 2.2 1.5 3.5 1.5s2.5-.5 3.5-1.5' },
+    { label: '纪录片', href: '/?cat=tv&tag=%E7%BA%AA%E5%BD%95%E7%89%87', cat: 'tv', tag: '纪录片', icon: 'M4 5h16v14H4zM8 9h8M8 13h8M8 17h5' },
+    { label: '综艺', href: '/?cat=tv&tag=%E7%BB%BC%E8%89%BA', cat: 'tv', tag: '综艺', icon: 'M12 3a3 3 0 013 3v6a3 3 0 01-6 0V6a3 3 0 013-3zM5 11a7 7 0 0014 0M12 18v3M8 21h8' },
+    { label: '恐怖片', href: '/?s=%E6%81%90%E6%80%96#search', icon: 'M7 11a5 5 0 0110 0v8.5l-2.5-1.7-2.5 1.7-2.5-1.7L7 19.5zM10 10.5h.01M14 10.5h.01' },
+    { label: '动作片', href: '/?s=%E5%8A%A8%E4%BD%9C#search', icon: 'M13.5 3L6 13.5h5L10 21l7.5-10.5h-5z' },
+    { label: '喜剧片', href: '/?s=%E5%96%9C%E5%89%A7#search', icon: 'M6 6h12v5a6 6 0 01-12 0zM9.5 10h.01M14.5 10h.01' },
+    { label: '爱情片', href: '/?s=%E7%88%B1%E6%83%85#search', icon: 'M12 20s-7-4.5-7-9A4 4 0 0112 8.5 4 4 0 0119 11c0 4.5-7 9-7 9z' },
+    { label: '科幻片', href: '/?s=%E7%A7%91%E5%B9%BB#search', icon: 'M12 3.5c3 3.2 4.2 7 4.2 10.2L12 18l-4.2-4.3C7.8 10.5 9 6.7 12 3.5zM7.5 16.5L5 20.5M16.5 16.5L19 20.5' },
+    { label: '悬疑推理', href: '/?s=%E6%82%AC%E7%96%91#search', icon: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16.2 16.2L21 21' },
+    { label: '战争片', href: '/?s=%E6%88%98%E4%BA%89#search', icon: 'M12 3.5v8M8 6.5l4 5 4-5M5.5 15.5h13M7 19.5h10' },
+    { label: '动漫剧集', href: '/?s=%E5%8A%A8%E6%BC%AB#search', icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zM9 10h.01M15 10h.01M8.5 14.5c1 1 2.2 1.5 3.5 1.5s2.5-.5 3.5-1.5' },
+    { label: '短剧速看', href: '/short', icon: 'M4.5 6.5h15v11h-15zM10.5 9.8l4 2.2-4 2.2z' },
+    { label: '漫画', href: '/comic', icon: 'M4.5 5.5h7a2 2 0 012 2v11a2 2 0 00-2-2h-7zM19.5 5.5h-7a2 2 0 00-2 2v11a2 2 0 012-2h7z' },
+    { label: '音乐', href: '/music', icon: 'M9.5 18V6.5l10-2V16M9.5 18a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0zM19.5 16a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z' },
+    { label: '电视直播', href: '/live', icon: 'M12 12h.01M8.6 8.6a4.8 4.8 0 000 6.8M15.4 8.6a4.8 4.8 0 010 6.8M5.6 5.6a9 9 0 000 12.8M18.4 5.6a9 9 0 010 12.8' },
+    { label: '平台直播', href: '/platform-live', icon: 'M3 6h18v12H3zM8 21h8M12 3v3' }
   ];
 
   var HOT_WORDS = ['海贼王', '火影忍者', '漫威', '哪吒', '庆余年', '流浪地球', '繁花', '甄嬛传', '斗罗大陆', '三体'];
@@ -519,9 +545,72 @@
     syncWatchFav();
   }
 
+  /* ---------------- 分类精选片单 ---------------- */
+  /* 豆瓣上游已不支持类型标签（动作/喜剧/恐怖等实测返回空），
+     所以类型分类改为内置精选片单：点片名走全站聚合搜索，能直接搜到并播放。 */
+  var PICKS = {
+    '恐怖片': ['咒怨', '午夜凶铃', '招魂', '潜伏', '寂静之地', '闪灵', '鬼影', '见鬼', '双瞳', '僵尸先生', '林中小屋', '安娜贝尔'],
+    '动作片': ['战狼2', '红海行动', '疾速追杀', '突袭', '第一滴血', '速度与激情5', '碟中谍4', '警察故事', '杀破狼', '叶问', '虎胆龙威', '拆弹专家2'],
+    '喜剧片': ['功夫', '美人鱼', '西虹市首富', '疯狂的石头', '夏洛特烦恼', '唐伯虎点秋香', '九品芝麻官', '人在囧途', '你好，李焕英', '三傻大闹宝莱坞', '羞羞的铁拳', '让子弹飞'],
+    '爱情片': ['泰坦尼克号', '你的名字。', '假如爱有天意', '比悲伤更悲伤的故事', '我的野蛮女友', '那些年，我们一起追的女孩', '大话西游', '罗马假日', '恋恋笔记本', '爱在黎明破晓前', '后来的我们', '同桌的你'],
+    '科幻片': ['流浪地球', '流浪地球2', '星际穿越', '盗梦空间', '黑客帝国', '降临', '火星救援', '银翼杀手2049', '头号玩家', '异形', '独行月球', '2001太空漫游'],
+    '悬疑推理': ['看不见的客人', '禁闭岛', '致命ID', '白夜追凶', '隐秘的角落', '沉默的羔羊', '七宗罪', '十二怒汉', '嫌疑人X的献身', '记忆大师', '东方快车谋杀案', '无证之罪'],
+    '战争片': ['长津湖', '八佰', '战狼2', '血战钢锯岭', '拯救大兵瑞恩', '辛德勒的名单', '敦刻尔克', '1917', '集结号', '芳华', '金陵十三钗', '高山下的花环'],
+    '动漫剧集': ['海贼王', '火影忍者', '咒术回战', '鬼灭之刃', '进击的巨人', '间谍过家家', '斗罗大陆', '完美世界', '沧元图', '凡人修仙传', '一念永恒', '葬送的芙莉莲']
+  };
+  function pickChips(box, m, words) {
+    if (!box) return;
+    box.innerHTML = '';
+    words.forEach(function (q) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ltrv-chip';
+      b.textContent = q;
+      b.addEventListener('click', function () {
+        var input = m.querySelector('#ltrv-search-input');
+        if (input) input.value = q;
+        submitSearch(q);
+      });
+      box.appendChild(b);
+    });
+  }
+  function resetSearchModal() {
+    var m = document.getElementById('ltrv-search-modal');
+    if (!m) return;
+    var title = m.querySelector('.ltrv-card-title');
+    if (title) title.textContent = '搜索影片';
+    var input = m.querySelector('#ltrv-search-input');
+    if (input) input.placeholder = '输入影片名称，例如：海贼王';
+    var box = m.querySelector('#ltrv-search-hot');
+    var head = box && box.parentNode ? box.parentNode.querySelector('.ltrv-sec-head span') : null;
+    if (head) head.textContent = '热门搜索';
+    pickChips(box, m, HOT_WORDS);
+  }
+  function showPicks(label) {
+    var list = PICKS[label];
+    if (!list || !list.length) return false;
+    var m = ensureSearchModal();
+    var title = m.querySelector('.ltrv-card-title');
+    if (title) title.textContent = label + ' · 精选片单';
+    var box = m.querySelector('#ltrv-search-hot');
+    var head = box && box.parentNode ? box.parentNode.querySelector('.ltrv-sec-head span') : null;
+    if (head) head.textContent = '点片名直接找片';
+    pickChips(box, m, list);
+    var input = m.querySelector('#ltrv-search-input');
+    if (input) {
+      input.value = '';
+      input.placeholder = '也可以直接搜' + label + '关键词';
+    }
+    m.classList.add('on');
+    return true;
+  }
+
+  
+
   /* ---------------- 搜索 ---------------- */
   function openSearch() {
     var m = ensureSearchModal();
+    resetSearchModal();
     renderSearchHistory();
     m.classList.add('on');
     setTimeout(function () {
@@ -1043,6 +1132,12 @@
         a.setAttribute('data-hash', item.hash || '');
         if (item.def) a.setAttribute('data-default', '1');
         a.innerHTML = '<span class="ltrv-side-ico">' + svgWrap(item.icon) + '</span><span class="ltrv-side-label">' + item.label + '</span>';
+        if (item.href.indexOf('?s=') > -1 && PICKS[item.label]) {
+          a.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            showPicks(item.label);
+          });
+        }
         box.appendChild(a);
       });
       nav.appendChild(box);
