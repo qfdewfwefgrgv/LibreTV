@@ -216,6 +216,8 @@
         '.watch-header .watch-head-actions.ltrv-iconbar .ltrv-spin svg.ltrv-ico{animation:ltrv-wb-spin .7s linear}',
         '@keyframes ltrv-wb-spin{to{transform:rotate(360deg)}}',
         '.watch-mobile-actions.ltrv-off{display:none!important}',
+        /* 顶栏胶囊里原有的刷新按钮让位给操作行那颗，避免出现两个刷新 */
+        'body .watch-header #ltrv-top-nav #ltrv-refresh-btn{display:none!important}',
         '@media (max-width:639px){.watch-header .watch-head-actions.ltrv-iconbar .btn-ghost{height:34px;min-width:34px}}'
       ].join('\n');
       document.head.appendChild(st);
