@@ -167,6 +167,21 @@ export function findByContact(channel: 'email' | 'sms', target: string): StoredU
   return channel === 'email' ? getUserByEmail(target) : getUserByPhone(target);
 }
 
+/** 按 QQ 互联 openid 查用户（QQ 登录用） */
+export function findByQQOpenId(openId: string): StoredUser | null {
+  return getOAuthUser('qq', openId);
+}
+
+/**
+ * QQ 登录：openid 已绑定则直接返回该账号；
+ * 首次登录自动建号（昵称做用户名候选，随机口令哈希防空密码）。
+ */
+export function ensureQQUser(openId: string, nickname?: string): StoredUser {
+  ensureDeveloper();
+  ensureAdmin();
+  return loginWithOAuth('qq', openId, nickname || `QQ用户${openId.slice(-4)}`);
+}
+
 /** 生成一个未被占用的用户名（验证码首次登录自动建号） */
 function uniqueUsername(base: string): string {
   const clean = base.replace(/[^\w\u4e00-\u9fa5-]/g, '_').slice(0, 16);

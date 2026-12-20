@@ -125,8 +125,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 登录前以 401 失败的查询（如豆瓣推荐）需要重新拉取
       queryClient.invalidateQueries();
       toast('验证成功', 'success');
-      // 预置订阅（DEFAULT_SUBSCRIPTIONS）的首屏同步发生在登录之前，会 401 静默失败，
-      // 这里用缓存中的 /api/status 补跑一次（缓存缺失时回落为一次请求）
       try {
         const cached = queryClient.getQueryData<AuthStatusResponse>(STATUS_QUERY_KEY);
         const status =
@@ -265,7 +263,6 @@ function LoginModal({
     return () => window.removeEventListener('keydown', handler);
   }, [onClose]);
 
-  // 发送验证码倒计时
   useEffect(() => {
     if (countdown <= 0) return;
     const timer = setTimeout(() => setCountdown((n) => n - 1), 1000);
@@ -454,7 +451,8 @@ function LoginModal({
       );
       return;
     }
-    window.location.assign(`/api/auth/oauth/${provider}`);
+    // QQ's dedicated route already exists on main; the new generic route adds WeChat.
+    window.location.assign(provider === 'qq' ? '/api/auth/qq' : `/api/auth/oauth/${provider}`);
   };
 
   return (

@@ -28,6 +28,8 @@ interface UserRow {
   phone: string | null;
 }
 
+type LegacyStoredUser = StoredUser & { qqOpenId?: string };
+
 const USER_SELECT = `
   SELECT u.id, u.username, u.password_hash, u.salt, u.role, u.created_at,
          e.email AS email, p.phone AS phone
@@ -121,10 +123,10 @@ function createSchema(database: AccountDatabase) {
 
 function importUsersJson(database: AccountDatabase) {
   const file = path.join(dataDir(), 'users.json');
-  let parsed: StoredUser[] = [];
+  let parsed: LegacyStoredUser[] = [];
   try {
     const raw = fs.readFileSync(file, 'utf8');
-    const data = JSON.parse(raw) as StoredUser[];
+    const data = JSON.parse(raw) as LegacyStoredUser[];
     parsed = Array.isArray(data) ? data : [];
   } catch {
     return;
@@ -164,6 +166,27 @@ function importUsersJson(database: AccountDatabase) {
   }
 }
 
+function importLegacyOAuthLinks(database: AccountDatabase) {
+  const file = path.join(dataDir(), 'users.json');
+  let parsed: LegacyStoredUser[] = [];
+  try {
+    const raw = fs.readFileSync(file, 'utf8');
+    const data = JSON.parse(raw) as LegacyStoredUser[];
+    parsed = Array.isArray(data) ? data : [];
+  } catch {
+    return;
+  }
+
+  const insertOAuth = database.prepare(
+    `INSERT OR IGNORE INTO user_oauth (provider, openid, user_id, created_at)
+     SELECT 'qq', ?, id, ? FROM users WHERE id = ?`
+  );
+  for (const user of parsed) {
+    if (!user?.id || !user.qqOpenId) continue;
+    insertOAuth.run(user.qqOpenId, user.createdAt || Date.now(), user.id);
+  }
+}
+
 function userVersion(database: AccountDatabase): number {
   const row = database.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
   return Number(row?.user_version ?? 0);
@@ -180,6 +203,10 @@ export function getAccountDb(): AccountDatabase {
   if (userVersion(database) < 1) {
     importUsersJson(database);
     database.exec('PRAGMA user_version = 1');
+  }
+  if (userVersion(database) < 2) {
+    importLegacyOAuthLinks(database);
+    database.exec('PRAGMA user_version = 2');
   }
   db = database;
   openedPath = file;

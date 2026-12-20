@@ -14,6 +14,7 @@ fs.writeFileSync(
       username: 'legacy',
       email: 'Legacy@Example.com',
       phone: '+86 139-0000-1111',
+      qqOpenId: 'legacy-qq-openid',
       passwordHash: 'abc',
       salt: 'salt',
       role: 'user',
@@ -23,7 +24,7 @@ fs.writeFileSync(
 );
 
 import { closeAccountDb, getAccountDb } from './account-db';
-import { findByContact, registerVerifiedContact, verifyCredentials } from './users';
+import { ensureQQUser, findByContact, findByQQOpenId, registerVerifiedContact, verifyCredentials } from './users';
 
 afterAll(() => {
   closeAccountDb();
@@ -56,6 +57,27 @@ describe('账号库', () => {
     expect(email).toEqual({ email: 'legacy@example.com', user_id: 'legacy-1' });
     expect(phone).toEqual({ phone: '13900001111', user_id: 'legacy-1' });
     expect(findByContact('sms', '13900001111')?.username).toBe('legacy');
+    expect(findByQQOpenId('legacy-qq-openid')?.id).toBe('legacy-1');
+  });
+
+  it('将 QQ OpenID 存在独立表中，并复用已绑定账号', () => {
+    const first = ensureQQUser('new-qq-openid', 'QQ 用户');
+    const again = ensureQQUser('new-qq-openid', '另一个昵称');
+    const row = getAccountDb()
+      .prepare('SELECT provider, openid, user_id FROM user_oauth WHERE provider = ? AND openid = ?')
+      .get('qq', 'new-qq-openid') as { provider: string; openid: string; user_id: string };
+
+    expect(again.id).toBe(first.id);
+    expect(row).toEqual({ provider: 'qq', openid: 'new-qq-openid', user_id: first.id });
+  });
+
+  it('将旧版账号库升级时补导入 users.json 中的 QQ 绑定', () => {
+    const database = getAccountDb();
+    database.prepare('DELETE FROM user_oauth WHERE provider = ? AND openid = ?').run('qq', 'legacy-qq-openid');
+    database.exec('PRAGMA user_version = 1');
+    closeAccountDb();
+
+    expect(findByQQOpenId('legacy-qq-openid')?.id).toBe('legacy-1');
   });
 
   it('新用户设密后，手机号、邮箱和密码哈希分别落在对应的表里', () => {

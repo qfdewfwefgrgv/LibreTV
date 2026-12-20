@@ -136,7 +136,7 @@ function CornerWatcher() {
       removeDuplicateCornerPills(document);
       watchDownloadMask();
       applyCornerVisibility(
-        cornerVisibility(pathname, search || location.search, location.hash, explicitCount(), foreignDialogOpen(), downloadPanelOpen())
+        cornerVisibility(pathname, explicitCount(), foreignDialogOpen(), downloadPanelOpen())
       );
     };
     const schedule = () => {

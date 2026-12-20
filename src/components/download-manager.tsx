@@ -79,9 +79,6 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       running.current.set(entry.id, { abort, pause, hasTarget });
       await updateEntry(entry.id, { status: 'downloading' });
 
-      // 进度：UI 走本地 state 实时刷新，落库按固定间隔节流。整集动辄上千分片，
-      // 逐片 updateEntry（写库 + 全量查询 + setState）会让页面越下越卡，
-      // 极端情况下长任务被浏览器判定为无响应
       let lastPersistAt = 0;
       const onProgress = (p: DownloadProgress) => {
         const status = p.status === 'done' ? 'completed' : p.status === 'error' ? 'error' : 'downloading';
@@ -100,16 +97,13 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         format: entry.format,
         signal: abort.signal,
         pause,
-        // 中转开关在任务启动时取当前值：切换只影响之后开始的任务，
-        // 已在跑的任务保持原有链路，不会下到一半换源
+        // 中转开关在任务启动时取当前值：切换只影响之后开始的任务
         proxy,
         onProgress,
-        // hasTarget=false（刷新恢复/排队恢复）时目标已在手势内由「继续」按钮选好
         target: (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget?.id === entry.id
           ? (globalThis as unknown as { __dlSaveTarget: { target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget.target
           : {
-              // 目标已失效（页面刷新后句柄消亡）：显式报错引导用户点「继续」重选，
-              // 绝不能静默空写——否则任务会显示完成却产出空文件
+              // 目标已失效（页面刷新后句柄消亡）：显式报错引导用户点「继续」重选
               kind: 'memory',
               write: async () => {
                 throw new Error('保存位置已失效，请点击「继续」重新选择');
@@ -165,11 +159,10 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     const onAdd = (e: Event) => {
       const detail = (e as CustomEvent<AddDownloadPayload>).detail;
       if (!detail?.url || !detail?.title) return;
-      // 无 Cache Storage（HTTP 访问 / 老浏览器）时下载必然失败——分片无处暂存。
-      // 在入队这一步就讲清楚，别让用户等到任务跑到一半才看到报错
+      // 无 Cache Storage（HTTP 访问 / 部分手机 WebView）时不再拒绝入队：
+      // runDownloadJob 会自动退化为串行「边下边写」（无断点、并发 1），功能仍可用
       if (!supportsChunkCache()) {
-        toast('当前环境不支持下载缓存（需通过 HTTPS 访问），无法下载', 'error');
-        return;
+        toast('当前环境无下载缓存（需 HTTPS 访问），将以无断点模式下载', 'info');
       }
       void (async () => {
         const format = detail.format ?? 'MP4';
@@ -217,14 +210,12 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     if (!isOpen) return;
     setCapability(detectSavingCapability());
     setChunkCache(supportsChunkCache());
-    // 顺带重读下载设置：多标签页下另一处改了开关也能同步过来
     setProxy(loadDownloadSettings().proxy);
     refresh();
     scheduleNext();
   }, [isOpen, refresh, scheduleNext]);
 
   const onToggleProxy = (next: boolean) => {
-    // 以落库结果为准回写 state：存储不可用（隐私模式）时 UI 不能假装已保存
     setProxy(saveDownloadSettings({ proxy: next }).proxy);
     toast(
       next ? '已开启下载中转，新任务经服务器转发' : '已关闭下载中转，新任务直连源站',
@@ -264,7 +255,6 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     await clearDownloadChunks(entry.id);
     await db.downloads.delete(entry.id);
     refresh();
-    // 终态（已完成/失败）删的是记录而非终止任务；文件已保存在用户选择的位置，不受影响
     toast(
       entry.status === 'completed' || entry.status === 'error'
         ? `《${entry.title}》已删除下载记录`
@@ -378,4 +368,3 @@ export function GlobalDownloadManager() {
   }, []);
   return <DownloadManager isOpen={open} onClose={() => setOpen(false)} />;
 }
-

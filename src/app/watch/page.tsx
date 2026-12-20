@@ -19,6 +19,7 @@ import { EmptyState, LoadingState, Spinner } from '@/components/states';
 import { DoubanCard } from '@/components/video-card';
 import { SwitchSourceModal } from '@/components/switch-source';
 import { enqueueDownload } from '@/components/download-manager';
+import { supportsFileSystemAccess } from '@/lib/download-saver';
 import { Icon } from '@/components/icon';
 import { useAuth } from '@/components/auth';
 import { resolveSource, useAppStore } from '@/lib/store';
@@ -174,6 +175,25 @@ function WatchContent() {
 
   const orderedEpisodes = reversed ? [...episodes].map((_, i) => episodes.length - 1 - i) : episodes.map((_, i) => i);
 
+  /** 下载本集：桌面（支持 FS Access）走下载队列断点续传；手机 / 内嵌 WebView 走服务器原生下载，
+   *  交由浏览器自带下载器保存（不依赖 Cache Storage / File System Access，手机也能用） */
+  const downloadEpisode = useCallback(() => {
+    if (!currentUrl) return;
+    // 下载需要登录（访客/账号会话均可）
+    if (!verified) {
+      openLogin();
+      return;
+    }
+    const label = `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`;
+    if (supportsFileSystemAccess()) {
+      enqueueDownload({ url: currentUrl, title: label, format: 'MP4' });
+      // 「已加入下载队列」由 DownloadManager 在真正入队后提示
+      return;
+    }
+    const params = new URLSearchParams({ src: currentUrl, title: label, format: 'mp4' });
+    window.location.href = `/api/download?${params.toString()}`;
+  }, [currentUrl, verified, openLogin, videoTitle, episodes.length, currentIndex]);
+
   // 「猜你喜欢」：按当前这部片的类型推一批同类型的豆瓣条目，换片看时那栏跟着变。
   // 类型从详情接口的 typeName/area 加片名关键词判断，判断不出就退回「热门」。
   const likes = useMemo(
@@ -218,27 +238,16 @@ function WatchContent() {
           <div className="ml-auto flex items-center gap-2">
             <button
               className="btn-ghost btn-sm"
-              onClick={() => {
-                if (!currentUrl) return;
-                // 下载需要登录（访客/账号会话均可）
-                if (!verified) {
-                  openLogin();
-                  return;
-                }
-                enqueueDownload({
-                  url: currentUrl,
-                  // 多集才带集数后缀；单集影片（含电影）文件名就是纯标题
-                  title: `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`,
-                  format: 'MP4',
-                });
-                // 「已加入下载队列」由 DownloadManager 在真正入队后提示：
-                // 这里先提示的话，用户随后取消保存位置会出现「已加入→已取消」的矛盾
-              }}
+              onClick={downloadEpisode}
             >
               下载本集
             </button>
-            <button className="btn-ghost btn-sm" onClick={() => setSwitchOpen(true)}>
+            <button className="btn-ghost btn-sm hidden sm:inline-flex" onClick={() => setSwitchOpen(true)}>
               切换资源
+            </button>
+            {/* 手机端 header 空间不足：切换资源收进下方操作栏 */}
+            <button className="btn-ghost btn-sm sm:hidden" onClick={() => setSwitchOpen(true)}>
+              换源
             </button>
           </div>
         </div>
@@ -297,6 +306,11 @@ function WatchContent() {
                 onClick={() => goEpisode(currentIndex + 1)}
               >
                 下一集
+              </button>
+              {/* 手机端 header 只显示「下载本集」，这里再补一个同样入口：
+                  播放器下方是拇指最容易点到的位置（对应手机端反馈的下载入口找不到的问题） */}
+              <button className="btn-ghost btn-sm md:hidden" onClick={downloadEpisode}>
+                下载本集
               </button>
               <label className="flex items-center gap-1.5 text-xs text-muted ml-auto cursor-pointer">
                 <input

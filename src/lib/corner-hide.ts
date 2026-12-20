@@ -6,19 +6,17 @@ export type CornerVisibility = 'show' | 'hide-all' | 'hide-buttons';
  * 首页里的搜索、分类、标签、影库 hash 仍属于浏览首页，PC 端三个按钮要保留，
  * 否则用户一点分类或搜索就看不到按钮，误以为按钮丢了。
  */
-export function isBrowsingModule(pathname: string, _search?: string, _hash?: string): boolean {
+export function isBrowsingModule(pathname: string): boolean {
   return (pathname || '/') !== '/';
 }
 
 export function cornerVisibility(
   pathname: string,
-  search: string,
-  hash: string,
   explicitCount: number,
   foreignDialog: boolean,
   downloadPanel: boolean
 ): CornerVisibility {
-  if (isBrowsingModule(pathname, search, hash)) return 'hide-all';
+  if (isBrowsingModule(pathname)) return 'hide-all';
   if (explicitCount > 0 || foreignDialog) return 'hide-all';
   if (downloadPanel) return 'hide-buttons';
   return 'show';
