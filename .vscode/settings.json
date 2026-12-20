@@ -1,0 +1,10 @@
+{
+  "files.watcherExclude": {
+    "**/public/space/assets/**": true,
+    "**/public/space/vendor/**": true
+  },
+  "search.exclude": {
+    "**/public/space/assets/**": true,
+    "**/public/space/vendor/**": true
+  }
+}
