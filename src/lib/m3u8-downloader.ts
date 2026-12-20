@@ -4,15 +4,15 @@ import { StreamingTransmuxer } from './mp4-transmuxer';
 
 /**
  * 整集离线下载：
- * - 分片并发下载（默认 8），单分片 3 次重试，已下载分片写入 Cache Storage
- *   （`libretv-dl-v1` 桶）实现网络层断点——中断后续传不再耗流量；
+ * - 普通保存目标使用并发分片下载（默认 8）与 Cache Storage 网络断点；
+ *   App 片库目标逐片写出，避免 Cache Storage 与最终文件重复占用空间；
+ * - 单分片 3 次重试；
  * - AES-128 解密用 WebCrypto AES-CBC（HLS 标准），不引入 CryptoJS；
- * - 输出：TS 直接顺序拼接；MP4 经 mux.js 流式转封装（边下边写，不聚整集）；
- * - 保存目标（FS Access / 内存）由调用方在用户手势内选好传入，本模块只管写。
+ * - 输出：TS 直接顺序拼接；MP4 经 mux.js 流式转封装；直链视频按响应流写出；
+ * - 保存目标（FS Access / 内存 / App 片库）由调用方在用户手势内选好传入。
  *
- * 文件层断点的现实约束：FS Access 句柄与内存 Blob 都活不过页面刷新，
- * 因此「断点续传」指网络层——刷新后重试同一任务会跳过已下载的分片，
- * 但需要用户重新选择保存位置。
+ * 断点续传取决于保存目标：Cache Storage 路径可以复用已下载分片；
+ * App 片库以较低磁盘占用为先，任务中断后需要重新下载。
  */
 
 const DL_CACHE_NAME = 'libretv-dl-v1';
@@ -178,9 +178,8 @@ export interface DownloadJobOptions {
   /** 在用户手势内选好的保存目标 */
   target: import('./download-saver').SaveTarget;
   /**
-   * 经服务器中转下载：m3u8 改由 /api/proxy 拉取，返回内容里的分片/key 已按代理
-   * 地址重写，于是整集流量同源经过服务器——源站跨域 / 防盗链 / 混合内容导致
-   * 直连失败时的兜底。默认关闭（服务器带宽成本由部署者承担）。
+   * 经服务器中转下载：优先用 /api/proxy；未开启时先直连，失败后自动尝试代理。
+   * 代理会将播放列表里的分片/key 重写为同源地址；经代理下载会使用站点带宽。
    */
   proxy?: boolean;
 }
@@ -218,14 +217,12 @@ async function runStreamingJob(ctx: {
 }
 
 /**
- * 把解析阶段的失败翻译成可操作的原因。浏览器直连被 CORS / 混合内容 / DNS 拦下时，
- * fetch 只会给出 `TypeError: Failed to fetch`——对用户没有任何信息量。而下载链路
- * 没有播放器那样的代理回退（player-shell 遇直连致命错误会改走 /api/proxy），
- * 所以「能播不能下」多半卡在这里，必须把下一步该做什么讲清楚。
+ * 把下载源解析失败翻译成可操作的原因。浏览器直连被 CORS / 混合内容 / DNS 拦下时，
+ * fetch 只会给出 `TypeError: Failed to fetch`——对用户没有任何信息量。
  */
 function describeParseFailure(url: string, err: unknown): string {
   const reason = err instanceof Error ? err.message : '未知错误';
-  const base = `播放列表解析失败：${reason}`;
+  const base = `下载源解析失败：${reason}`;
   if (!/failed to fetch|networkerror|load failed/i.test(reason)) return base;
   if (isMixedContentBlocked(url)) {
     return `${base}——该来源是 HTTP 地址，HTTPS 页面无法直连下载（混合内容被拦截），建议更换来源`;
@@ -239,10 +236,76 @@ function isMixedContentBlocked(target: string): boolean {
   return /^http:\/\//i.test(target);
 }
 
+async function streamResponseToTarget(
+  res: Response,
+  ctx: {
+    signal: AbortSignal;
+    pause: PauseResumeController;
+    target: DownloadJobOptions['target'];
+    report: (current: number, total: number, status: DownloadProgress['status']) => void;
+  }
+): Promise<void> {
+  const { signal, pause, target, report } = ctx;
+  if (!res.body) throw new Error('直链下载失败：响应为空');
+  const total = Number(res.headers.get('content-length') || 0) || 0;
+  const reader = res.body.getReader();
+  let received = 0;
+  report(0, total, 'downloading');
+  try {
+    for (;;) {
+      if (signal.aborted) {
+        await reader.cancel();
+        return;
+      }
+      await pause.waitIfPaused();
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      await target.write(value);
+      received += value.byteLength;
+      report(received, total, 'downloading');
+    }
+  } catch (err) {
+    if (signal.aborted) return;
+    throw err;
+  }
+  if (total > 0 && received !== total) {
+    throw new Error(`直链下载不完整：预期 ${total} 字节，实际收到 ${received} 字节`);
+  }
+  await target.close();
+  report(total || received, total || received, 'done');
+}
+
+function isPlaylistContent(contentType: string, url: string): boolean {
+  return contentType.includes('mpegurl') || /\.m3u8(?:$|[?#])/i.test(url);
+}
+
+function isKnownVideoFile(url: string): boolean {
+  return /\.(mp4|m4v|mkv|webm|mov|avi|flv|mpg|mpeg|ts)(?:$|[?#])/i.test(url);
+}
+
+async function responseLooksLikePlaylist(response: Response): Promise<boolean> {
+  const reader = response.clone().body?.getReader();
+  if (!reader) return false;
+  const decoder = new TextDecoder();
+  let prefix = '';
+  try {
+    while (prefix.length < 64 * 1024) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) prefix += decoder.decode(value, { stream: true });
+      if (prefix.includes('#EXTM3U') || prefix.includes('#EXTINF')) return true;
+    }
+    return false;
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
 /**
  * 执行一次整集下载。调用方（DownloadManager）负责：
  * 在用户手势内 pickSaveTarget、构造 AbortSignal/PauseResumeController、
- * 更新 Dexie 任务状态；本函数只负责解析 → 并发下载 → 顺序写出。
+ * 更新 Dexie 任务状态；本函数负责解析 HLS 或流式保存直链视频。
  */
 export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
   const { taskId, url, format, signal, pause, onProgress, target } = opts;
@@ -264,23 +327,62 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
     });
   };
 
-  // —— 解析（重试 2 次） ——
-  // 代理模式：m3u8 经 /api/proxy 拉取，代理会把内容里的分片/key 一并重写为代理
-  // 地址，因此后续分片请求自动同源——这是直连被 CORS / 混合内容拦下时的兜底
-  // （与播放器一致：player-shell 遇致命直连错误也会改走代理）。
-  const playlistUrl = opts.proxy && !isProxiedUri(url) ? `${PROXY_BASE}${encodeURIComponent(url)}` : url;
-  let parsed: ParsedPlaylist;
+  // 先探测内容类型：播放器也支持 MP4/MKV 等直链，但它们不能交给 HLS 解析器。
+  // 直连失败时回退同源代理；用户显式开启中转时则始终走代理。
+  const proxyUrl = (target: string) =>
+    isProxiedUri(target) ? target : `${PROXY_BASE}${encodeURIComponent(target)}`;
+  const candidates =
+    opts.proxy || isProxiedUri(url) ? [proxyUrl(url)] : [url, proxyUrl(url)];
+  let parsed: ParsedPlaylist | undefined;
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (const candidate of candidates) {
+    let probe: Response;
     try {
-      parsed = await parseM3u8Playlist(playlistUrl, 0, undefined, { stripLeadAd: true });
-      lastErr = undefined;
-      break;
+      probe = await fetch(candidate, { signal: jobSignal, headers: { Accept: '*/*' } });
     } catch (err) {
       lastErr = err;
+      continue;
     }
+    if (!probe.ok) {
+      lastErr = new Error(`下载源请求失败：HTTP ${probe.status}`);
+      await probe.body?.cancel().catch(() => {});
+      continue;
+    }
+
+    const contentType = (probe.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html') || contentType.includes('application/json')) {
+      lastErr = new Error(`源站返回了网页（${contentType.split(';')[0]}）而不是视频，可能被防盗链拦截`);
+      await probe.body?.cancel();
+      continue;
+    }
+
+    let isHls = isPlaylistContent(contentType, url);
+    if (
+      !isHls &&
+      !isKnownVideoFile(url) &&
+      !/^(video|audio)\//.test(contentType) &&
+      !contentType.includes('mp4')
+    ) {
+      isHls = await responseLooksLikePlaylist(probe);
+    }
+    if (!isHls) {
+      await streamResponseToTarget(probe, { signal: jobSignal, pause, target, report });
+      return;
+    }
+
+    await probe.body?.cancel();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        parsed = await parseM3u8Playlist(candidate, 0, undefined, { stripLeadAd: true });
+        lastErr = undefined;
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (parsed) break;
   }
-  if (lastErr || !parsed!) {
+  if (!parsed) {
     throw new Error(describeParseFailure(url, lastErr));
   }
   if (parsed.byterange) throw new Error('该集使用 BYTERANGE 分片，暂不支持下载');
@@ -296,9 +398,9 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
     aesKey = await res.arrayBuffer();
   }
 
-  // —— 无 Cache Storage（HTTP 页面 / 老浏览器）：退化为串行「边下边写」 ——
-  // 没有断点、并发为 1，但功能可用；原先这条路径是直接失败的
-  if (!supportsChunkCache()) {
+  // App 目标直接逐片写入 IndexedDB，避免 Cache Storage 与最终文件各存一份、
+  // 大文件下载时双倍占用设备空间。其他无 Cache Storage 环境也走同一流式路径。
+  if (!supportsChunkCache() || target.kind === 'app-library') {
     await runStreamingJob({ parsed, format, aesKey, target, pause, signal: jobSignal, total, report });
     if (!jobSignal.aborted) report(total, total, 'done');
     return;

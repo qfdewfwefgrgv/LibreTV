@@ -19,7 +19,7 @@ import { EmptyState, LoadingState, Spinner } from '@/components/states';
 import { DoubanCard } from '@/components/video-card';
 import { SwitchSourceModal } from '@/components/switch-source';
 import { enqueueDownload } from '@/components/download-manager';
-import { supportsFileSystemAccess } from '@/lib/download-saver';
+import { isAppWebView, supportsFileSystemAccess } from '@/lib/download-saver';
 import { Icon } from '@/components/icon';
 import { useAuth } from '@/components/auth';
 import { resolveSource, useAppStore } from '@/lib/store';
@@ -175,8 +175,7 @@ function WatchContent() {
 
   const orderedEpisodes = reversed ? [...episodes].map((_, i) => episodes.length - 1 - i) : episodes.map((_, i) => i);
 
-  /** 下载本集：桌面（支持 FS Access）走下载队列断点续传；手机 / 内嵌 WebView 走服务器原生下载，
-   *  交由浏览器自带下载器保存（不依赖 Cache Storage / File System Access，手机也能用） */
+  /** 下载本集：App 与支持 FS Access 的桌面端走队列；普通手机浏览器走服务器流式下载。 */
   const downloadEpisode = useCallback(() => {
     if (!currentUrl) return;
     // 下载需要登录（访客/账号会话均可）
@@ -185,7 +184,7 @@ function WatchContent() {
       return;
     }
     const label = `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`;
-    if (supportsFileSystemAccess()) {
+    if (isAppWebView() || supportsFileSystemAccess()) {
       enqueueDownload({ url: currentUrl, title: label, format: 'MP4' });
       // 「已加入下载队列」由 DownloadManager 在真正入队后提示
       return;
