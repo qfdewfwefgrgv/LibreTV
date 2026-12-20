@@ -32,6 +32,7 @@ import {
   addFavorite,
   removeFavorite,
   isFavorited,
+  applyFavoriteCheck,
   db,
 } from '@/lib/db';
 import { cn } from '@/lib/utils';
@@ -192,6 +193,19 @@ function WatchContent() {
       alive = false;
     };
   }, [sourceKey, vodId]);
+
+  // 追更自然检查：详情拿到后顺带比对源站集数；用户看到最新一集时清除「有更新」标记。
+  // 用签名去重，避免切集时反复写库。
+  const favCheckSigRef = useRef('');
+  useEffect(() => {
+    if (!favorited || !vodId || !detailQuery.data) return;
+    const count = detailQuery.data.episodes.length;
+    if (count <= 0) return;
+    const sig = `${sourceKey}:${vodId}:${count}:${currentIndex >= count - 1 ? 'latest' : 'mid'}`;
+    if (favCheckSigRef.current === sig) return;
+    favCheckSigRef.current = sig;
+    void applyFavoriteCheck(sourceKey, vodId, count, detailQuery.data.videoInfo?.remarks, currentIndex).catch(() => {});
+  }, [favorited, vodId, detailQuery.data, sourceKey, currentIndex]);
 
   const orderedEpisodes = reversed ? [...episodes].map((_, i) => episodes.length - 1 - i) : episodes.map((_, i) => i);
 

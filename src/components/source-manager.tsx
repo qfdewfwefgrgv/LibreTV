@@ -31,6 +31,7 @@ import { useAuth } from './auth';
 import { api } from '@/lib/client-api';
 import { syncSourceSubscription } from '@/lib/subscription-sync';
 import { describeParseStats } from '@/lib/tvbox-parser';
+import { syncNow, useSyncStore } from '@/lib/cloud-sync';
 
 /**
  * 设置抽屉：顶部两级导航。
@@ -1116,37 +1117,106 @@ function ConfigIoPanel() {
   };
 
   return (
-    <section>
-      <SectionTitle title="配置导入导出" hint="导出/导入包含数据源、订阅与偏好设置的整机配置" />
-      <div className="flex gap-2">
-        <button className="btn-ghost flex-1 text-xs" onClick={doExport}>
-          导出配置
-        </button>
-        <label className="btn-ghost flex-1 text-xs cursor-pointer">
-          导入配置
-          <input
-            type="file"
-            accept=".json,application/json"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void pickImport(f);
-              e.target.value = '';
-            }}
-          />
-        </label>
-      </div>
+    <>
+      <CloudSyncPanel />
+      <section>
+        <SectionTitle title="配置导入导出" hint="导出/导入包含数据源、订阅与偏好设置的整机配置" />
+        <div className="flex gap-2">
+          <button className="btn-ghost flex-1 text-xs" onClick={doExport}>
+            导出配置
+          </button>
+          <label className="btn-ghost flex-1 text-xs cursor-pointer">
+            导入配置
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void pickImport(f);
+                e.target.value = '';
+              }}
+            />
+          </label>
+        </div>
 
-      {/* 重操作：导入会覆盖全部配置，先确认并展示将导入的内容概要 */}
-      <ConfirmDialog
-        open={pending !== null}
-        danger
-        title="导入配置并覆盖当前数据？"
-        message={pending ? `${pending.summary}。导入后将立即刷新页面，当前设备上的配置与观看历史会被覆盖。` : undefined}
-        confirmLabel="导入并覆盖"
-        onCancel={() => setPending(null)}
-        onConfirm={confirmImport}
+        {/* 重操作：导入会覆盖全部配置，先确认并展示将导入的内容概要 */}
+        <ConfirmDialog
+          open={pending !== null}
+          danger
+          title="导入配置并覆盖当前数据？"
+          message={pending ? `${pending.summary}。导入后将立即刷新页面，当前设备上的配置与观看历史会被覆盖。` : undefined}
+          confirmLabel="导入并覆盖"
+          onCancel={() => setPending(null)}
+          onConfirm={confirmImport}
+        />
+      </section>
+    </>
+  );
+}
+
+/** 账号云同步面板：展示同步状态，支持手动触发 */
+function CloudSyncPanel() {
+  const { verified, user, openLogin } = useAuth();
+  const { toast } = useToast();
+  const syncState = useSyncStore((s) => s.state);
+  const lastSyncAt = useSyncStore((s) => s.lastSyncAt);
+  const syncError = useSyncStore((s) => s.error);
+  const [busy, setBusy] = useState(false);
+  const isGuest = user?.role === 'guest';
+  const working = busy || syncState === 'syncing';
+
+  const run = async () => {
+    if (working) return;
+    setBusy(true);
+    try {
+      const ok = await syncNow();
+      if (ok) toast('同步完成', 'success');
+      else toast(useSyncStore.getState().error || '同步失败，请稍后重试', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const statusText = !verified
+    ? '未登录：登录后自动把观看历史、收藏与追更、续播进度、片源配置同步到账号'
+    : isGuest
+      ? '访客身份不支持云同步，请登录正式账号'
+      : working
+        ? '正在同步…'
+        : syncState === 'error'
+          ? `同步失败：${syncError || '网络异常'}`
+          : lastSyncAt
+            ? `已同步 · ${formatRelativeTime(lastSyncAt)}`
+            : '尚未同步';
+
+  return (
+    <section className="mb-6">
+      <SectionTitle
+        title="账号云同步"
+        hint="观看历史、收藏与追更、续播进度、最近搜索、点播/直播源与偏好设置"
       />
+      <div className="card p-3 space-y-2.5">
+        <p className="text-xs text-muted leading-relaxed">{statusText}</p>
+        <p className="text-[11px] text-faint leading-relaxed">
+          数据保存在你的账号下，换手机或换浏览器登录同一账号即可恢复；本机删除记录也会同步到其他设备。
+          已下载的视频文件体积较大，仍只保存在本机。
+        </p>
+        {verified && !isGuest ? (
+          <button
+            type="button"
+            className="btn-ghost btn-sm w-full"
+            disabled={working}
+            onClick={() => void run()}
+          >
+            {working ? '同步中…' : '立即同步'}
+          </button>
+        ) : !verified ? (
+          <button type="button" className="btn-ghost btn-sm w-full" onClick={openLogin}>
+            登录并开启云同步
+          </button>
+        ) : null}
+      </div>
     </section>
   );
 }

@@ -10,6 +10,7 @@ import { HistoryPanel } from './history-panel';
 import { Icon, type IconName } from './icon';
 import { requestShowDownloadManager } from './download-manager';
 import { SourceManagerDrawer } from './source-manager';
+import { useFavoriteUpdateCount } from '@/lib/favorite-updates';
 
 /**
  * 手机底部导航（md 以上隐藏）：
@@ -38,6 +39,7 @@ export function MobileNav() {
   const pathname = usePathname();
   const [hash, setHash] = useState('');
   const [meOpen, setMeOpen] = useState(false);
+  const favoriteUpdates = useFavoriteUpdateCount();
 
   useEffect(() => {
     const sync = () => setHash(window.location.hash);
@@ -94,7 +96,12 @@ export function MobileNav() {
             aria-haspopup="dialog"
             aria-expanded={meOpen}
           >
-            <Icon name="user" className="h-[22px] w-[22px]" />
+            <span className="relative inline-flex">
+              <Icon name="user" className="h-[22px] w-[22px]" />
+              {favoriteUpdates > 0 && (
+                <span className="absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-accent" aria-hidden />
+              )}
+            </span>
             <span className="text-[11px] leading-none">我的</span>
           </button>
         </div>
@@ -109,6 +116,7 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { checked, verified, user, openLogin, logout } = useAuth();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const favoriteUpdates = useFavoriteUpdateCount();
 
   const name = user?.username || '未登录';
   const role = user?.role || 'guest';
@@ -132,7 +140,7 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium text-content">{checked ? name : '加载中…'}</p>
             <p className="text-[11px] text-faint">
-              {verified ? ROLE_LABEL[role] ?? role : '登录后可同步历史记录与下载'}
+              {verified ? ROLE_LABEL[role] ?? role : '登录后同步历史记录与收藏'}
             </p>
           </div>
           {!verified && (
@@ -184,6 +192,7 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
             <Row
               icon="film"
               label="我的片库"
+              value={favoriteUpdates > 0 ? `${favoriteUpdates} 部有更新` : undefined}
               href="/downloads"
               onClick={close}
             />

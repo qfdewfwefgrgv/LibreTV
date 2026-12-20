@@ -18,8 +18,14 @@ import {
   clearDownloadedFiles,
   removeFavorite,
   removeHistory,
+  dismissFavoriteUpdate,
   upsertHistory,
 } from '@/lib/db';
+import {
+  checkFavoriteUpdates,
+  describeFavoriteUpdates,
+  useFavoriteUpdateCount,
+} from '@/lib/favorite-updates';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { buildWatchUrl, cn, formatRelativeTime, formatTime } from '@/lib/utils';
 
@@ -323,12 +329,54 @@ function FilesTab({ files }: { files: FileMeta[] | undefined }) {
 
 // —— 收藏 ——
 
+/** 追更角标文案：完结剧显示「已完结」，连载剧显示「更新至 N 集」 */
+function favoriteUpdateBadge(item: import('@/lib/db').FavoriteEntry): string {
+  const count = Math.max(item.latestEpisodes ?? 0, item.totalEpisodes ?? 0);
+  const remarks = item.latestRemarks || '';
+  if (/全|完结|完結/.test(remarks)) return `已完结 · 共 ${count} 集`;
+  return `有更新 · 更新至 ${count} 集`;
+}
+
 function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEntry[] | undefined }) {
   const { toast } = useToast();
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const customAPIs = useAppStore((s) => s.customAPIs);
   const envSources = useAppStore((s) => s.envSources);
+  const updateCount = useFavoriteUpdateCount();
+  const [checking, setChecking] = useState(false);
+
+  // 进入收藏页自动检查一轮（每个收藏 6 小时 TTL 内不重复打源站）
+  useEffect(() => {
+    let alive = true;
+    void checkFavoriteUpdates({ force: false, max: 6 })
+      .then((s) => {
+        if (alive && s.updated.length > 0) toast(describeFavoriteUpdates(s.updated), 'success', { duration: 5000 });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [toast]);
+
+  const runCheck = async () => {
+    if (checking) return;
+    setChecking(true);
+    try {
+      const s = await checkFavoriteUpdates({ force: true });
+      if (s.updated.length > 0) {
+        toast(describeFavoriteUpdates(s.updated), 'success', { duration: 5000 });
+      } else if (s.checked === 0 && s.failed > 0) {
+        toast('检查失败：点播源暂时无法访问', 'error');
+      } else {
+        toast(s.checked > 0 ? '已检查，暂无新集' : '没有可检查的收藏', 'info');
+      }
+    } catch {
+      toast('检查更新失败，请稍后重试', 'error');
+    } finally {
+      setChecking(false);
+    }
+  };
 
   if (!favorites) return <LoadingState />;
   if (favorites.length === 0) {
@@ -341,48 +389,102 @@ function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEnt
     );
   }
 
+  const lastCheckedAt = favorites.reduce((max, f) => Math.max(max, f.lastCheckedAt ?? 0), 0);
+
   return (
-    <ul className="space-y-2">
-      {favorites.map((item) => {
-        const source = resolveSource({ customAPIs, envSources }, item.sourceKey);
-        const href = buildWatchUrl({
-          sourceKey: item.sourceKey,
-          vodId: item.vodId,
-          index: item.episodeIndex,
-          title: item.title,
-          sourceUrl: source?.url,
-          detail: source?.detail,
-        });
-        return (
-          <li key={item.id} className="group relative">
-            <Link href={href} className="block rounded-xl border border-line bg-card p-3 pr-11 transition-colors hover:bg-hover">
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-faint">
+          共 {favorites.length} 部
+          {updateCount > 0 ? ` · ${updateCount} 部有更新` : ''}
+          {lastCheckedAt > 0 ? ` · 上次检查 ${formatRelativeTime(lastCheckedAt)}` : ''}
+        </p>
+        <button
+          type="button"
+          className="btn-ghost btn-sm shrink-0"
+          disabled={checking}
+          onClick={() => void runCheck()}
+        >
+          {checking ? '检查中…' : '检查更新'}
+        </button>
+      </div>
+
+      <ul className="space-y-2">
+        {favorites.map((item) => {
+          const source = resolveSource({ customAPIs, envSources }, item.sourceKey);
+          const href = buildWatchUrl({
+            sourceKey: item.sourceKey,
+            vodId: item.vodId,
+            index: item.episodeIndex,
+            title: item.title,
+            sourceUrl: source?.url,
+            detail: source?.detail,
+          });
+          const latestCount = Math.max(item.latestEpisodes ?? 0, item.totalEpisodes ?? 0);
+          const latestHref = buildWatchUrl({
+            sourceKey: item.sourceKey,
+            vodId: item.vodId,
+            index: Math.max(0, latestCount - 1),
+            title: item.title,
+            sourceUrl: source?.url,
+            detail: source?.detail,
+          });
+          return (
+            <li key={item.id} className="rounded-xl border border-line bg-card p-3 transition-colors hover:bg-hover">
               <div className="flex items-center gap-3">
                 <FavoriteThumb pic={item.pic} mode={imageProxyMode} proxy={customImageProxy} />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-content">{item.title}</p>
+                  <Link href={href} className="block">
+                    <p className="truncate text-sm font-medium text-content hover:text-accent">{item.title}</p>
+                  </Link>
                   <p className="mt-0.5 text-xs text-faint">
                     {item.totalEpisodes > 1 ? `共 ${item.totalEpisodes} 集 · 上次看到第 ${item.episodeIndex + 1} 集` : '单集影片'}
                     {' · '}收藏于 {formatRelativeTime(item.addedAt)}
                   </p>
+                  {item.hasUpdate && (
+                    <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                      <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent">
+                        {favoriteUpdateBadge(item)}
+                      </span>
+                      <Link href={latestHref} className="font-medium text-accent hover:underline">
+                        看新集
+                      </Link>
+                      <button
+                        type="button"
+                        className="text-faint transition-colors hover:text-content"
+                        onClick={() => {
+                          void dismissFavoriteUpdate(item.sourceKey, item.vodId).then(() =>
+                            toast(`已将《${item.title}》标为已看`, 'info')
+                          );
+                        }}
+                      >
+                        标为已看
+                      </button>
+                    </p>
+                  )}
                 </div>
-                <span className="shrink-0 text-xs text-accent">继续观看</span>
+                <div className="flex shrink-0 flex-col items-end gap-1.5">
+                  <Link href={href} className="text-xs text-accent hover:underline">
+                    继续观看
+                  </Link>
+                  <button
+                    type="button"
+                    aria-label={`取消收藏 ${item.title}`}
+                    title="取消收藏"
+                    className="rounded-full p-2 text-faint transition-colors hover:text-danger"
+                    onClick={() => {
+                      void removeFavorite(item.sourceKey, item.vodId).then(() => toast(`已取消收藏《${item.title}》`, 'info'));
+                    }}
+                  >
+                    <Icon name="close" className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-            </Link>
-            <button
-              type="button"
-              aria-label={`取消收藏 ${item.title}`}
-              title="取消收藏"
-              className="absolute right-2 top-2 rounded-full p-2 text-faint transition-colors hover:text-danger"
-              onClick={() => {
-                void removeFavorite(item.sourceKey, item.vodId).then(() => toast(`已取消收藏《${item.title}》`, 'info'));
-              }}
-            >
-              <Icon name="close" className="h-3.5 w-3.5" />
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 

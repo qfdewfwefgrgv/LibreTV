@@ -13,6 +13,7 @@ import { SearchHistoryDropdown, useSearchHistory } from './search-history';
 import { CategoryNav } from './category-nav';
 import { UserMenu } from './user-menu';
 import { useAuth } from './auth';
+import { useFavoriteUpdateCount } from '@/lib/favorite-updates';
 import { cn } from '@/lib/utils';
 import { useToast } from './toast';
 
@@ -37,6 +38,8 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   // 观看历史与下载管理只对登录用户开放（服务端 /api/proxy?dl=1 同步要求登录）
   const { verified } = useAuth();
+  // 追更红点：有收藏的影片更新了新集
+  const favoriteUpdates = useFavoriteUpdateCount();
   /** 小屏「更多」菜单：短视频 / 平台直播 / 频道直播 / 关于 */
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
@@ -232,8 +235,18 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <ThemeToggle />
             {/* 观看历史 / 片库 / 下载管理属账号数据与高带宽操作，未登录不出现 */}
             {verified && (
-              <IconButton label="我的片库" onClick={() => router.push('/downloads')}>
-                <Icon name="film" />
+              <IconButton
+                label={favoriteUpdates > 0 ? `我的片库（${favoriteUpdates} 部有更新）` : '我的片库'}
+                onClick={() => router.push('/downloads')}
+              >
+                <span className="relative inline-flex">
+                  <Icon name="film" />
+                  {favoriteUpdates > 0 && (
+                    <span className="absolute -right-1.5 -top-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[9px] font-semibold leading-none text-white">
+                      {favoriteUpdates > 9 ? '9+' : favoriteUpdates}
+                    </span>
+                  )}
+                </span>
               </IconButton>
             )}
             {verified && (

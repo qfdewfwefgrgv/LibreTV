@@ -1,6 +1,7 @@
 'use client';
 
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, SessionUser, ManagedUser, AdminOverview } from './types';
+import type { SyncChange, SyncRow } from './sync-types';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -242,6 +243,17 @@ export const api = {
 
   /** 当前会话身份 */
   me: () => request<{ success: boolean; verified: boolean; user: SessionUser | null }>('/api/auth'),
+
+  /** 账号云同步：拉取全部同步行（含删除墓碑） */
+  syncPull: () => request<{ success: boolean; rows: SyncRow[] }>('/api/sync'),
+
+  /** 账号云同步：提交本地全量快照，服务端 LWW 合并后返回合并结果 */
+  syncPush: (changes: SyncChange[]) =>
+    request<{ success: boolean; rows: SyncRow[]; error?: string }>('/api/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ changes }),
+    }),
 
   /** 用户管理（仅管理员/开发者） */
   listUsers: () => request<{ success: boolean; users: ManagedUser[]; me: SessionUser }>('/api/users'),

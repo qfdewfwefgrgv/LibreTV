@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { StoredRole, StoredUser } from './users';
+import { SYNC_KINDS, SYNC_LIMITS, SYNC_TOMBSTONE_TTL_MS, isSyncKind, type SyncChange, type SyncKind, type SyncRow } from './sync-types';
 
 // Vite 还没把 node:sqlite 当成内置模块，静态 import 会在测试里解析失败。
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
@@ -116,6 +117,17 @@ function createSchema(database: AccountDatabase) {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (provider, openid)
     );
+    -- 账号云同步：一条记录一行，LWW（updated_at）+ 删除墓碑（deleted=1）
+    CREATE TABLE IF NOT EXISTS user_sync (
+      user_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      data TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      deleted INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, kind, item_id)
+    );
+    CREATE INDEX IF NOT EXISTS user_sync_user ON user_sync(user_id, kind, updated_at);
   `);
   // 旧库升级：访客记录新增设备信息列，不重建表、不丢历史数据。
   const visitColumns = database.prepare('PRAGMA table_info(visits)').all() as { name: string }[];
@@ -383,4 +395,92 @@ export function accountCounts(): {
     count: number;
   }[];
   return { total, emails, phones, roles };
+}
+
+// —— 账号云同步 ——
+
+/** 读取某账号的全部同步行（含墓碑，供客户端对齐删除） */
+export function listUserSync(userId: string): SyncRow[] {
+  const rows = getAccountDb()
+    .prepare(
+      `SELECT kind, item_id AS itemId, data, updated_at AS updatedAt, deleted
+       FROM user_sync WHERE user_id = ? ORDER BY kind ASC, updated_at DESC`
+    )
+    .all(userId) as unknown as { kind: string; itemId: string; data: string; updatedAt: number; deleted: number }[];
+  const out: SyncRow[] = [];
+  for (const row of rows) {
+    if (!isSyncKind(row.kind)) continue;
+    out.push({
+      kind: row.kind,
+      itemId: row.itemId,
+      data: row.data,
+      updatedAt: Number(row.updatedAt),
+      deleted: Boolean(row.deleted),
+    });
+  }
+  return out;
+}
+
+/**
+ * 合并客户端提交的变更（LWW：仅当传入 updatedAt 严格大于库中记录才覆盖，
+ * 同时间戳以服务端已有为准，避免多端抖动），裁剪各类型行数并清理过期墓碑，
+ * 最后返回合并后的完整快照供客户端落盘。
+ */
+export function mergeUserSync(userId: string, changes: SyncChange[]): SyncRow[] {
+  const database = getAccountDb();
+  const selectExisting = database.prepare(
+    'SELECT updated_at AS updatedAt FROM user_sync WHERE user_id = ? AND kind = ? AND item_id = ?'
+  );
+  const upsert = database.prepare(
+    `INSERT INTO user_sync (user_id, kind, item_id, data, updated_at, deleted)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, kind, item_id)
+     DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, deleted = excluded.deleted`
+  );
+  database.exec('BEGIN');
+  try {
+    for (const change of changes) {
+      if (!change || !isSyncKind(change.kind)) continue;
+      const itemId = String(change.itemId ?? '').trim().slice(0, 200);
+      const updatedAt = Math.floor(Number(change.updatedAt));
+      if (!itemId || !Number.isFinite(updatedAt) || updatedAt <= 0) continue;
+      const existing = selectExisting.get(userId, change.kind, itemId) as { updatedAt: number } | undefined;
+      if (existing && Number(existing.updatedAt) >= updatedAt) continue;
+      const deleted = change.deleted ? 1 : 0;
+      // 墓碑不需要正文，省掉无效存储
+      const data = deleted ? '' : String(change.data ?? '').slice(0, 300_000);
+      upsert.run(userId, change.kind, itemId, data, updatedAt, deleted);
+    }
+    for (const kind of SYNC_KINDS) {
+      const limit = SYNC_LIMITS[kind];
+      database
+        .prepare(
+          `DELETE FROM user_sync WHERE user_id = ? AND kind = ? AND deleted = 0 AND item_id NOT IN (
+             SELECT item_id FROM user_sync WHERE user_id = ? AND kind = ? AND deleted = 0
+             ORDER BY updated_at DESC LIMIT ?
+           )`
+        )
+        .run(userId, kind, userId, kind, limit);
+    }
+    database
+      .prepare('DELETE FROM user_sync WHERE user_id = ? AND deleted = 1 AND updated_at < ?')
+      .run(userId, Date.now() - SYNC_TOMBSTONE_TTL_MS);
+    database.exec('COMMIT');
+  } catch (err) {
+    database.exec('ROLLBACK');
+    throw err;
+  }
+  return listUserSync(userId);
+}
+
+/** 同步统计：给管理员/排查用（可选） */
+export function userSyncCounts(userId: string): Record<SyncKind, number> {
+  const rows = getAccountDb()
+    .prepare('SELECT kind, COUNT(*) AS n FROM user_sync WHERE user_id = ? AND deleted = 0 GROUP BY kind')
+    .all(userId) as { kind: string; n: number }[];
+  const out = { history: 0, favorite: 0, progress: 0, search: 0, settings: 0 } as Record<SyncKind, number>;
+  for (const row of rows) {
+    if (isSyncKind(row.kind)) out[row.kind] = Number(row.n);
+  }
+  return out;
 }

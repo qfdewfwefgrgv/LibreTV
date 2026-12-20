@@ -4,6 +4,7 @@ import { api } from './client-api';
 import { normalizeSubscriptionUrl } from './source-list';
 import { useAppStore } from './store';
 import { describeParseStats } from './tvbox-parser';
+import { withSettingsWatchSuppressed } from './cloud-sync';
 import type { AuthStatusResponse, SubscriptionParseStats } from './types';
 
 /**
@@ -107,35 +108,39 @@ export async function syncEnvSubscriptions(subs: { url: string; name?: string }[
  * 对已同步（24h 内）的订阅会跳过，对已成功过的订阅也不会重复导入。
  */
 export async function applyEnvPresets(status: AuthStatusResponse): Promise<void> {
-  if (Array.isArray(status.defaultSources)) {
-    useAppStore.getState().setEnvSources(status.defaultSources);
-  }
-  if (Array.isArray(status.defaultLiveSources)) {
-    useAppStore.getState().setLiveEnvSources(status.defaultLiveSources);
-  }
-  if (Array.isArray(status.defaultSubscriptions) && status.defaultSubscriptions.length > 0) {
-    await syncEnvSubscriptions(status.defaultSubscriptions);
-  }
-  // 部署者通过 DEFAULT_RECOMMEND_SOURCE 指定的推荐数据源默认值：
-  // 仅对未主动选择过的用户生效（仍为出厂默认 hot-list 且无「已选择」标记），
-  // 已有偏好的用户——包括清缓存前做过选择的——不被覆盖，用户的选择始终优先。
-  // 直写 setState 而非 updateSettings：自动预置不算用户主动选择，不打「已选择」标记；
-  // 应用后当前值 ≠ hot-list，AuthProvider 的幂等重入天然跳过。
-  if (status.defaultRecommendSource) {
-    const s = useAppStore.getState();
-    if (!s.recommendSourceTouched && s.recommendSource === 'hot-list') {
-      useAppStore.setState({ recommendSource: status.defaultRecommendSource });
+  // 预置源/预置订阅是部署者下发的设备本地默认值，不算用户改设置：
+  // 期间抑制云同步的设置监听，避免首次登录时用本地默认值覆盖账号里已保存的配置
+  return withSettingsWatchSuppressed(async () => {
+    if (Array.isArray(status.defaultSources)) {
+      useAppStore.getState().setEnvSources(status.defaultSources);
     }
-  }
-  // 部署者通过 DEFAULT_IMAGE_MODE 指定的封面图加载方式默认值（未配置时不改动）。
-  // 与推荐数据源同一套语义：仅对未主动选择过的用户生效（仍为出厂默认 direct 且无
-  // 「已选择」标记），已有偏好的用户——包括 touched 标记上线前手动改过的——不被覆盖；
-  // custom 需要手填模板，无论有无标记都视为明确选择，不覆盖。
-  // 直写 setState 而非 updateSettings：自动预置不算用户主动选择，不打「已选择」标记。
-  if (status.defaultImageMode) {
-    const s = useAppStore.getState();
-    if (!s.imageProxyModeTouched && s.imageProxyMode === 'direct') {
-      useAppStore.setState({ imageProxyMode: status.defaultImageMode });
+    if (Array.isArray(status.defaultLiveSources)) {
+      useAppStore.getState().setLiveEnvSources(status.defaultLiveSources);
     }
-  }
+    if (Array.isArray(status.defaultSubscriptions) && status.defaultSubscriptions.length > 0) {
+      await syncEnvSubscriptions(status.defaultSubscriptions);
+    }
+    // 部署者通过 DEFAULT_RECOMMEND_SOURCE 指定的推荐数据源默认值：
+    // 仅对未主动选择过的用户生效（仍为出厂默认 hot-list 且无「已选择」标记），
+    // 已有偏好的用户——包括清缓存前做过选择的——不被覆盖，用户的选择始终优先。
+    // 直写 setState 而非 updateSettings：自动预置不算用户主动选择，不打「已选择」标记；
+    // 应用后当前值 ≠ hot-list，AuthProvider 的幂等重入天然跳过。
+    if (status.defaultRecommendSource) {
+      const s = useAppStore.getState();
+      if (!s.recommendSourceTouched && s.recommendSource === 'hot-list') {
+        useAppStore.setState({ recommendSource: status.defaultRecommendSource });
+      }
+    }
+    // 部署者通过 DEFAULT_IMAGE_MODE 指定的封面图加载方式默认值（未配置时不改动）。
+    // 与推荐数据源同一套语义：仅对未主动选择过的用户生效（仍为出厂默认 direct 且无
+    // 「已选择」标记），已有偏好的用户——包括 touched 标记上线前手动改过的——不被覆盖；
+    // custom 需要手填模板，无论有无标记都视为明确选择，不覆盖。
+    // 直写 setState 而非 updateSettings：自动预置不算用户主动选择，不打「已选择」标记。
+    if (status.defaultImageMode) {
+      const s = useAppStore.getState();
+      if (!s.imageProxyModeTouched && s.imageProxyMode === 'direct') {
+        useAppStore.setState({ imageProxyMode: status.defaultImageMode });
+      }
+    }
+  });
 }
