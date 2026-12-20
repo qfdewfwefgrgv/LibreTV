@@ -142,6 +142,107 @@ function jobOptions(overrides: Partial<DownloadJobOptions> = {}): DownloadJobOpt
 }
 
 describe('runDownloadJob · 源站缺片与存储错误', () => {
+  it('streams a direct video file through the selected target without buffering the whole response', async () => {
+    const chunks: number[][] = [];
+    const progress: DownloadProgress[] = [];
+    const close = vi.fn(async () => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3, 4]), {
+          headers: { 'Content-Type': 'video/mp4', 'Content-Length': '4' },
+        })
+      )
+    );
+
+    await runDownloadJob(
+      jobOptions({
+        url: 'https://cdn.example.com/movie.mp4?token=abc',
+        target: {
+          kind: 'memory',
+          write: async (data) => {
+            chunks.push([...data]);
+          },
+          close,
+          abort: async () => {},
+        },
+        onProgress: (p) => progress.push(p),
+      })
+    );
+
+    expect(chunks.flat()).toEqual([1, 2, 3, 4]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(progress.at(-1)).toMatchObject({ current: 4, total: 4, status: 'done' });
+  });
+
+  it('falls back to the same-origin proxy when direct video fetching is blocked', async () => {
+    const calls: string[] = [];
+    const written: number[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push(url);
+        if (url.startsWith('/api/proxy?')) {
+          return new Response(new Uint8Array([5, 6]), {
+            headers: { 'Content-Type': 'video/mp4', 'Content-Length': '2' },
+          });
+        }
+        throw new TypeError('Failed to fetch');
+      })
+    );
+
+    await runDownloadJob(
+      jobOptions({
+        url: 'https://cdn.example.com/movie.mp4',
+        target: {
+          kind: 'memory',
+          write: async (data) => {
+            written.push(...data);
+          },
+          close: async () => {},
+          abort: async () => {},
+        },
+      })
+    );
+
+    expect(calls).toEqual([
+      'https://cdn.example.com/movie.mp4',
+      `/api/proxy?url=${encodeURIComponent('https://cdn.example.com/movie.mp4')}`,
+    ]);
+    expect(written).toEqual([5, 6]);
+  });
+
+  it('streams HLS directly into the app library without duplicating segments in Cache Storage', async () => {
+    const open = vi.fn();
+    const written: number[] = [];
+    vi.stubGlobal('caches', { open });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('index.m3u8')) return new Response(PLAYLIST, { status: 200 });
+        return new Response(new Uint8Array([0x47]), { status: 200 });
+      })
+    );
+
+    await runDownloadJob(
+      jobOptions({
+        target: {
+          kind: 'app-library',
+          write: async (data) => {
+            written.push(data.byteLength);
+          },
+          close: async () => {},
+          abort: async () => {},
+        },
+      })
+    );
+
+    expect(written).toEqual([1, 1, 1]);
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it('分片 404 视为确定性缺失：不重试、立即失败并提示换源', async () => {
     stubCaches();
     const calls: string[] = [];

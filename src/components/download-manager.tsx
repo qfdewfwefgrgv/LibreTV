@@ -1,10 +1,20 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Drawer } from './drawer';
 import { Icon } from './icon';
 import { useToast } from './toast';
-import { db, type DownloadTaskEntry } from '@/lib/db';
+import {
+  db,
+  deleteDownloadedChunks,
+  getStorageRoom,
+  hasRoomForBytes,
+  saveDownloadedChunk,
+  saveDownloadedFile,
+  type DownloadTaskEntry,
+  type StorageRoom,
+} from '@/lib/db';
 import {
   PauseResumeController,
   clearDownloadChunks,
@@ -13,7 +23,14 @@ import {
   type DownloadProgress,
 } from '@/lib/m3u8-downloader';
 import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-settings';
-import { detectSavingCapability, pickSaveTarget } from '@/lib/download-saver';
+import {
+  detectSaveEnvironment,
+  isAppWebView,
+  pickSaveTarget,
+  type ChunkedPersist,
+  type SaveEnvironment,
+  type SaveTarget,
+} from '@/lib/download-saver';
 import { Switch } from './settings-shared';
 
 /**
@@ -21,7 +38,7 @@ import { Switch } from './settings-shared';
  * - 入口：header 下载图标 + 播放页「下载本集」（均派发 window 事件）；
  * - 并发：全局最多同时进行 3 个任务，其余排队（waiting）；
  * - 断点：已下载分片写入 Cache Storage（网络层断点）；
- *   保存目标（FS Access / 内存）活不过页面刷新，恢复时由用户点击「继续」重新选择。
+ *   浏览器保存目标活不过刷新，恢复时由用户点击「继续」重新选择；App 目标为片库。
  */
 
 const MAX_CONCURRENT_DOWNLOADS = 3;
@@ -30,6 +47,29 @@ const PROGRESS_PERSIST_INTERVAL_MS = 1000;
 const ADD_TASK_EVENT = 'libretv:add-download';
 const SHOW_MANAGER_EVENT = 'libretv:show-download-manager';
 export const DOWNLOADS_UPDATED_EVENT = 'libretv:downloads-updated';
+
+const appLibraryPersist: ChunkedPersist = {
+  writeChunk: saveDownloadedChunk,
+  finishMeta: saveDownloadedFile,
+  cleanup: deleteDownloadedChunks,
+  roomCheck: hasRoomForBytes,
+};
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+function suggestedFilename(url: string, title: string, format: 'TS' | 'MP4'): string {
+  try {
+    const pathname = new URL(url, typeof window === 'undefined' ? 'https://libretv.local' : window.location.href).pathname;
+    const extension = pathname.match(/\.(mp4|m4v|mkv|webm|mov|avi|flv|mpg|mpeg|ts)$/i)?.[1];
+    return `${title}.${extension?.toLowerCase() ?? format.toLowerCase()}`;
+  } catch {
+    return `${title}.${format.toLowerCase()}`;
+  }
+}
 
 export interface AddDownloadPayload {
   url: string;
@@ -48,7 +88,8 @@ interface RunningHandle {
 export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const { toast } = useToast();
   const [tasks, setTasks] = useState<DownloadTaskEntry[]>([]);
-  const [capability, setCapability] = useState<'fs-access' | 'memory'>('memory');
+  const [saveEnvironment, setSaveEnvironment] = useState<SaveEnvironment>('mobile');
+  const [storageRoom, setStorageRoom] = useState<StorageRoom | null>(null);
   const [chunkCache, setChunkCache] = useState(true);
   const [proxy, setProxy] = useState(false);
   const running = useRef(new Map<string, RunningHandle>());
@@ -76,6 +117,25 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       const pause = new PauseResumeController();
       running.current.set(entry.id, { abort, pause, hasTarget });
       await updateEntry(entry.id, { status: 'downloading' });
+      const savedTarget = (
+        globalThis as unknown as { __dlSaveTarget?: { id: string; target: SaveTarget } }
+      ).__dlSaveTarget;
+      const target =
+        savedTarget?.id === entry.id
+          ? savedTarget.target
+          : isAppWebView()
+            ? await pickSaveTarget(entry.filename ?? suggestedFilename(entry.url, entry.title, entry.format), undefined, {
+                title: entry.title,
+                persist: appLibraryPersist,
+              })
+            : {
+                kind: 'memory' as const,
+                write: async () => {
+                  throw new Error('保存位置已失效，请点击「继续」重新选择');
+                },
+                close: async () => {},
+                abort: async () => {},
+              };
 
       let lastPersistAt = 0;
       const onProgress = (p: DownloadProgress) => {
@@ -98,17 +158,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         // 中转开关在任务启动时取当前值：切换只影响之后开始的任务
         proxy,
         onProgress,
-        target: (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget?.id === entry.id
-          ? (globalThis as unknown as { __dlSaveTarget: { target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget.target
-          : {
-              // 目标已失效（页面刷新后句柄消亡）：显式报错引导用户点「继续」重选
-              kind: 'memory',
-              write: async () => {
-                throw new Error('保存位置已失效，请点击「继续」重新选择');
-              },
-              close: async () => {},
-              abort: async () => {},
-            },
+        target,
       });
 
       void job
@@ -123,6 +173,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           toast(`《${entry.title}》下载失败：${err.message}`, 'error');
         })
         .finally(() => {
+          void target.abort().catch(() => {});
           running.current.delete(entry.id);
           scheduleNext();
         });
@@ -164,11 +215,13 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       }
       void (async () => {
         const format = detail.format ?? 'MP4';
+        const filename = suggestedFilename(detail.url, detail.title, format);
         const id = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const entry: DownloadTaskEntry = {
           id,
           url: detail.url,
           title: detail.title,
+          filename,
           format,
           status: 'waiting',
           finished: 0,
@@ -179,7 +232,10 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         };
         // 用户手势内预选保存目标（FS Access 弹窗必须在手势内）
         try {
-          const target = await pickSaveTarget(`${detail.title}.${format.toLowerCase()}`);
+          const target = await pickSaveTarget(filename, undefined, {
+            title: detail.title,
+            persist: appLibraryPersist,
+          });
           (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget = {
             id,
             target,
@@ -193,6 +249,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         await db.downloads.put(entry);
         refresh();
         scheduleNext();
+        if (isAppWebView()) window.dispatchEvent(new CustomEvent(SHOW_MANAGER_EVENT));
         toast(`《${detail.title}》已加入下载队列`, 'success');
       })();
     };
@@ -206,8 +263,9 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   // 抽屉打开时：刷新保存能力与任务列表，并启动排队中的任务
   useEffect(() => {
     if (!isOpen) return;
-    setCapability(detectSavingCapability());
+    setSaveEnvironment(detectSaveEnvironment());
     setChunkCache(supportsChunkCache());
+    void getStorageRoom().then(setStorageRoom);
     setProxy(loadDownloadSettings().proxy);
     refresh();
     scheduleNext();
@@ -228,10 +286,18 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       await updateEntry(entry.id, { status: 'paused' });
       return;
     }
+    if (handle && entry.status === 'paused') {
+      handle.pause.resume();
+      await updateEntry(entry.id, { status: 'downloading' });
+      return;
+    }
     if (entry.status === 'paused' || entry.status === 'waiting' || entry.status === 'error') {
-      // 恢复：需要用户手势内重选保存目标（浏览器限制）
+      // 恢复：需要用户手势内重选保存目标（浏览器限制）；App 会重新创建片库目标
       try {
-        const target = await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`);
+        const target = await pickSaveTarget(entry.filename ?? suggestedFilename(entry.url, entry.title, entry.format), undefined, {
+          title: entry.title,
+          persist: appLibraryPersist,
+        });
         (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget = {
           id: entry.id,
           target,
@@ -272,21 +338,43 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   return (
     <Drawer open={isOpen} onClose={onClose} title="下载管理" width="max-w-lg">
       <div className="space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm text-content">
+            保存位置：{saveEnvironment === 'app' ? '应用内片库' : saveEnvironment === 'desktop' ? '电脑磁盘' : '浏览器下载'}
+          </p>
+          <Link href="/downloads" className="text-xs text-accent hover:underline">
+            打开我的片库
+          </Link>
+        </div>
         <div className="card p-3 flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="text-sm text-content">经服务器中转下载</p>
             <p className="text-xs text-faint">
-              直连被跨域 / 防盗链 / 混合内容拦下时开启：整集流量（含分片与密钥）经服务器转发，
-              带宽由部署者承担。仅对之后开始的任务生效。
+              默认先直连，失败时自动尝试服务器中转；开启后新任务始终经服务器转发，带宽由部署者承担。
+              仅对之后开始的任务生效。
             </p>
           </div>
           <Switch checked={proxy} onChange={onToggleProxy} label="经服务器中转下载" />
         </div>
         <p className="text-xs text-faint">
-          保存能力：{capability === 'fs-access' ? '磁盘直写（边下边存）' : '内存聚合（完成后浏览器下载）'}
-          {chunkCache ? ' · 支持断点续传' : ' · 当前环境无断点缓存（需 HTTPS 访问）'} ·
+          {saveEnvironment === 'app'
+            ? '大文件逐片写入应用片库，不会整部影片堆进内存；中断后需重新下载'
+            : saveEnvironment === 'desktop'
+              ? '支持选择磁盘保存位置'
+              : '保存到系统浏览器下载目录'}
+          {saveEnvironment === 'app'
+            ? ''
+            : chunkCache
+              ? ' · 支持断点续传'
+              : ' · 当前环境无断点缓存（需 HTTPS 访问）'} ·
           同时进行 {Math.min(running.current.size, MAX_CONCURRENT_DOWNLOADS)}/{MAX_CONCURRENT_DOWNLOADS} 个任务
         </p>
+        {storageRoom && saveEnvironment === 'app' && (
+          <p className={`text-xs ${storageRoom.available < 512 * 1024 * 1024 ? 'text-amber-400' : 'text-faint'}`}>
+            应用可用空间 {formatBytes(storageRoom.available)}
+            {storageRoom.available < 512 * 1024 * 1024 ? ' · 空间较少，大文件可能无法保存' : ''}
+          </p>
+        )}
         {tasks.length === 0 && (
           <div className="py-10 text-center text-sm text-faint">
             暂无下载任务。在播放页点击「下载本集」开始。
@@ -298,8 +386,14 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
               <div className="min-w-0">
                 <p className="text-sm text-content truncate">{t.title}</p>
                 <p className="text-xs text-faint">
-                  {t.format.toUpperCase()} · {statusLabel[t.status]}
-                  {t.status === 'downloading' && t.total > 0 ? ` · ${t.finished}/${t.total} 分片` : ''}
+                  {(t.filename?.split('.').pop() || t.format).toUpperCase()} · {statusLabel[t.status]}
+                  {t.status === 'downloading' && t.total > 100_000
+                    ? ` · ${Math.round((t.finished / t.total) * 100)}%（${(t.finished / 1024 ** 2).toFixed(1)}/${(t.total / 1024 ** 2).toFixed(1)} MB）`
+                    : t.status === 'downloading' && t.total > 0
+                      ? ` · ${t.finished}/${t.total} 分片`
+                      : t.status === 'downloading' && t.finished > 0
+                        ? ` · 已下载 ${(t.finished / 1024 ** 2).toFixed(1)} MB`
+                        : ''}
                 </p>
               </div>
               <div className="flex items-center gap-1 shrink-0">

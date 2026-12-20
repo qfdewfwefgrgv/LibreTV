@@ -57,9 +57,11 @@ export type DownloadStatus = 'waiting' | 'downloading' | 'paused' | 'completed' 
 
 export interface DownloadTaskEntry {
   id: string;
-  /** 播放页 m3u8 地址（直连或代理形式，入队时的原样） */
+  /** 播放页的视频地址（直连或代理形式，入队时的原样） */
   url: string;
   title: string;
+  /** 直链视频保留源文件扩展名；HLS 输出使用 format 对应扩展名 */
+  filename?: string;
   /** 输出格式 */
   format: 'TS' | 'MP4';
   status: DownloadStatus;
@@ -70,6 +72,24 @@ export interface DownloadTaskEntry {
   updatedAt: number;
 }
 
+export interface DownloadedFileEntry {
+  id: string;
+  title: string;
+  filename: string;
+  mime: string;
+  bytes: number;
+  createdAt: number;
+  chunkCount: number;
+}
+
+export interface DownloadChunkEntry {
+  key: string;
+  fileId: string;
+  index: number;
+  blob: Blob;
+  bytes: number;
+}
+
 export const db = new Dexie('libretv') as Dexie & {
   history: EntityTable<HistoryEntry, 'id'>;
   progress: EntityTable<ProgressEntry, 'key'>;
@@ -77,6 +97,8 @@ export const db = new Dexie('libretv') as Dexie & {
   liveProbe: EntityTable<LiveProbeEntry & { url: string }, 'url'>;
   segmentMeta: EntityTable<SegmentMetaEntry, 'key'>;
   downloads: EntityTable<DownloadTaskEntry, 'id'>;
+  downloadedFiles: EntityTable<DownloadedFileEntry, 'id'>;
+  downloadChunks: EntityTable<DownloadChunkEntry, 'key'>;
 };
 
 db.version(1).stores({
@@ -94,6 +116,14 @@ db.version(2).stores({
 db.version(3).stores({
   segmentMeta: 'key, episodeKey, lastAccess',
   downloads: 'id, createdAt',
+});
+
+db.version(4).stores({
+  downloadedFiles: 'id, createdAt',
+});
+
+db.version(5).stores({
+  downloadChunks: 'key, fileId, [fileId+index]',
 });
 
 export const MAX_HISTORY = 100;
@@ -180,6 +210,76 @@ export async function removeSearchHistory(text: string): Promise<void> {
 
 export async function clearSearchHistory(): Promise<void> {
   await db.searchHistory.clear();
+}
+
+export async function saveDownloadedChunk(fileId: string, index: number, blob: Blob): Promise<void> {
+  await db.downloadChunks.put({
+    key: `${fileId}:${String(index).padStart(8, '0')}`,
+    fileId,
+    index,
+    blob,
+    bytes: blob.size,
+  });
+}
+
+export async function deleteDownloadedChunks(fileId: string): Promise<void> {
+  await db.downloadChunks.where('fileId').equals(fileId).delete();
+}
+
+export async function saveDownloadedFile(entry: DownloadedFileEntry): Promise<void> {
+  await db.downloadedFiles.put(entry);
+}
+
+export async function listDownloadedFiles(): Promise<DownloadedFileEntry[]> {
+  return db.downloadedFiles.orderBy('createdAt').reverse().toArray();
+}
+
+export async function getDownloadedFileBlob(id: string): Promise<Blob | null> {
+  const file = await db.downloadedFiles.get(id);
+  if (!file) return null;
+  const chunks = await db.downloadChunks.where('fileId').equals(id).sortBy('index');
+  if (chunks.length !== file.chunkCount) return null;
+  return new Blob(chunks.map((chunk) => chunk.blob), { type: file.mime });
+}
+
+export async function removeDownloadedFile(id: string): Promise<void> {
+  await db.transaction('rw', db.downloadedFiles, db.downloadChunks, async () => {
+    await db.downloadedFiles.delete(id);
+    await db.downloadChunks.where('fileId').equals(id).delete();
+  });
+}
+
+export async function clearDownloadedFiles(): Promise<void> {
+  await db.transaction('rw', db.downloadedFiles, db.downloadChunks, async () => {
+    await db.downloadedFiles.clear();
+    await db.downloadChunks.clear();
+  });
+}
+
+export interface StorageRoom {
+  quota: number;
+  usage: number;
+  available: number;
+}
+
+export async function getStorageRoom(): Promise<StorageRoom | null> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return null;
+  try {
+    const estimate = await navigator.storage.estimate();
+    if (typeof estimate.quota !== 'number' || typeof estimate.usage !== 'number') return null;
+    return {
+      quota: estimate.quota,
+      usage: estimate.usage,
+      available: Math.max(0, estimate.quota - estimate.usage),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function hasRoomForBytes(bytes: number): Promise<boolean> {
+  const room = await getStorageRoom();
+  return !room || room.available > bytes * 1.15;
 }
 
 /** 撤销「清空搜索记录」：按原时间戳回填，保持原有顺序 */
