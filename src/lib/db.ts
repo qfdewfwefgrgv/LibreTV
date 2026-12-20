@@ -87,8 +87,24 @@ export interface DownloadedFileEntry {
   mime: string;
   bytes: number;
   createdAt: number;
-  /** 视频内容本体（IndexedDB 原生支持 Blob 存储） */
+  /** 视频内容本体（IndexedDB 原生支持 Blob 存储）。
+   * 分片写入（chunked=true）时这里是空 Blob，本体在 downloadChunks 表里。 */
   blob: Blob;
+  /** 大文件分片存储：字节在 downloadChunks 中逐片落盘，不整包进内存 */
+  chunked?: boolean;
+  /** chunked 时的分片总数，用于完整性校验 */
+  chunkCount?: number;
+}
+
+/** 大文件边下边写的分片记录：每片独立成行，避免 2GB 整包 Blob 撑爆内存 */
+export interface DownloadChunkEntry {
+  /** `${fileId}:${index}` */
+  key: string;
+  fileId: string;
+  /** 从 0 开始的顺序号 */
+  index: number;
+  blob: Blob;
+  bytes: number;
 }
 
 /** 不含 blob 的片库条目：列表页只读元信息，播放时才按 id 取本体 */
@@ -121,6 +137,7 @@ export const db = new Dexie('libretv') as Dexie & {
   segmentMeta: EntityTable<SegmentMetaEntry, 'key'>;
   downloads: EntityTable<DownloadTaskEntry, 'id'>;
   downloadedFiles: EntityTable<DownloadedFileEntry, 'id'>;
+  downloadChunks: EntityTable<DownloadChunkEntry, 'key'>;
   favorites: EntityTable<FavoriteEntry, 'id'>;
 };
 
@@ -152,6 +169,12 @@ db.version(4).stores({
 // 而不是复用 history.timestamp，否则看一次就把收藏顶到最前。
 db.version(5).stores({
   favorites: 'id, addedAt',
+});
+
+// v6：大文件分片存储表。按 fileId 查询、按 index 排序即可拼回整片，
+// 单条记录只是一次 write 的数据量（通常几 MB），不会把整部电影塞进内存。
+db.version(6).stores({
+  downloadChunks: 'key, fileId, [fileId+index]',
 });
 
 export const MAX_HISTORY = 100;
@@ -287,12 +310,12 @@ export async function listDownloadedFiles(): Promise<DownloadedFileEntry[]> {
 }
 
 export async function removeDownloadedFile(id: string): Promise<void> {
-  await db.downloadedFiles.delete(id);
+  await Promise.all([db.downloadedFiles.delete(id), deleteDownloadedChunks(id)]);
   notifyDownloadedFilesChanged();
 }
 
 export async function clearDownloadedFiles(): Promise<void> {
-  await db.downloadedFiles.clear();
+  await Promise.all([db.downloadedFiles.clear(), db.downloadChunks.clear()]);
   notifyDownloadedFilesChanged();
 }
 
@@ -320,10 +343,48 @@ export async function listDownloadedFilesMeta(): Promise<DownloadedFileMeta[]> {
   return out;
 }
 
-/** 按 id 取单个视频本体（供播放 / 导出，用完记得 revokeObjectURL） */
+/**
+ * 逐片写入大文件。每片独立事务，写一片落一片——页面刷新/崩溃时最多丢最后一片，
+ * 不会像整包 Blob 那样把几 GB 堆在 JS 内存里导致标签页被杀。
+ * 调用方在 close 时再写元信息（chunked=true / chunkCount）。
+ */
+export async function saveDownloadedChunk(
+  fileId: string,
+  index: number,
+  blob: Blob
+): Promise<void> {
+  await db.downloadChunks.put({
+    key: `${fileId}:${String(index).padStart(8, '0')}`,
+    fileId,
+    index,
+    blob,
+    bytes: blob.size,
+  });
+}
+
+/** 大文件写完后清理残留分片（中止/失败时调用），避免半截文件留在磁盘上 */
+export async function deleteDownloadedChunks(fileId: string): Promise<void> {
+  await db.downloadChunks.where('fileId').equals(fileId).delete();
+}
+
+/** 已写入的分片数：用于断点续传与完整性校验 */
+export async function countDownloadedChunks(fileId: string): Promise<number> {
+  return db.downloadChunks.where('fileId').equals(fileId).count();
+}
+
+/** 按 id 取单个视频本体（供播放 / 导出，用完记得 revokeObjectURL）。
+ * chunked 文件按 index 顺序把分片拼回一个 Blob —— 拼接只建立引用，不复制字节。 */
 export async function getDownloadedFileBlob(id: string): Promise<Blob | null> {
   const row = await db.downloadedFiles.get(id);
-  return row?.blob ?? null;
+  if (!row) return null;
+  if (!row.chunked) return row.blob;
+  const chunks = await db.downloadChunks.where('fileId').equals(id).sortBy('index');
+  if (chunks.length === 0) return null;
+  // 缺失分片会导致视频损坏：宁可明确报「文件不完整」，也不要拼出个能播一半的坏片
+  if (row.chunkCount && chunks.length < row.chunkCount) return null;
+  // 只取元信息记录的数量，忽略异常残留的多余分片
+  const parts = row.chunkCount ? chunks.slice(0, row.chunkCount) : chunks;
+  return new Blob(parts.map((c) => c.blob), { type: row.mime });
 }
 
 /** 片库已占用字节数（游标累加元字段，不触碰 blob） */
@@ -340,15 +401,28 @@ export async function downloadedBytesTotal(): Promise<number> {
  * bytes 字节时返回 false，调用方据此降级为「只交给系统下载」而不是写库失败。
  * 拿不到 estimate（Safari 部分版本）时放行，交给 put 本身的 QuotaExceededError 兜底。
  */
-export async function hasRoomForBytes(bytes: number): Promise<boolean> {
-  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return true;
+export interface StorageRoom {
+  quota: number;
+  usage: number;
+  available: number;
+}
+
+/** 可用存储空间（字节）。浏览器不给 estimate 时返回 null，调用方据此隐藏提示。 */
+export async function getStorageRoom(): Promise<StorageRoom | null> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return null;
   try {
     const est = await navigator.storage.estimate();
-    if (typeof est.quota !== 'number' || typeof est.usage !== 'number') return true;
-    return est.quota - est.usage > bytes * 1.15;
+    if (typeof est.quota !== 'number' || typeof est.usage !== 'number') return null;
+    return { quota: est.quota, usage: est.usage, available: Math.max(0, est.quota - est.usage) };
   } catch {
-    return true;
+    return null;
   }
+}
+
+export async function hasRoomForBytes(bytes: number): Promise<boolean> {
+  const room = await getStorageRoom();
+  if (!room) return true;
+  return room.available > bytes * 1.15;
 }
 
 // —— 视频收藏 ——

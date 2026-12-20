@@ -5,7 +5,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Drawer } from './drawer';
 import { Icon } from './icon';
 import { useToast } from './toast';
-import { db, hasRoomForBytes, saveDownloadedFile, type DownloadTaskEntry } from '@/lib/db';
+import {
+  db,
+  hasRoomForBytes,
+  getStorageRoom,
+  saveDownloadedFile,
+  saveDownloadedChunk,
+  deleteDownloadedChunks,
+  type DownloadTaskEntry,
+  type StorageRoom,
+} from '@/lib/db';
 import {
   PauseResumeController,
   clearDownloadChunks,
@@ -20,6 +29,7 @@ import {
   handOffToBrowserDownload,
   isAppWebView,
   pickSaveTarget,
+  type ChunkedPersist,
   type LibraryMirror,
   type SaveEnvironment,
   type SaveTarget,
@@ -48,6 +58,12 @@ export interface AddDownloadPayload {
   format?: 'TS' | 'MP4';
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(2)} GB`;
+  if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MB`;
+  return `${(bytes / 1024).toFixed(0)} KB`;
+}
+
 /** 把底层英文错误翻译成用户能看懂的中文，避免 toast 里出现一串「指令式」报错 */
 function friendlyError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
@@ -57,6 +73,8 @@ function friendlyError(err: unknown): string {
     [/QuotaExceeded|quota/i, '设备存储空间不足，请清理后重试'],
     [/timeout|timed out|ETIMEDOUT/i, '连接超时，请重试'],
     [/ERR_ABORTED|AbortError/i, '下载被中断'],
+    [/存储空间不足|StorageSpace/i, '设备存储空间不足，请清理空间后重试'],
+    [/文件不完整|分片.*缺失/i, '文件不完整，请删除后重新下载'],
   ];
   for (const [re, zh] of map) if (re.test(msg)) return zh;
   return msg;
@@ -78,7 +96,25 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   const [chunkCache, setChunkCache] = useState(true);
   const [proxy, setProxy] = useState(false);
   const [libraryMirror, setLibraryMirror] = useState(true);
+  const [storageRoom, setStorageRoom] = useState<StorageRoom | null>(null);
   const running = useRef(new Map<string, RunningHandle>());
+
+  // App 端边下边写：每次 write 落一片，close 只写元信息。
+  // 用 useCallback 固定引用，避免任务回调闭包里拿到旧函数。
+  const chunkedPersist = useCallback<() => ChunkedPersist>(
+    () => ({
+      writeChunk: saveDownloadedChunk,
+      finishMeta: (meta) =>
+        saveDownloadedFile({
+          ...meta,
+          blob: new Blob([]),
+          chunked: true,
+        }),
+      cleanup: deleteDownloadedChunks,
+      roomCheck: async (bytes) => hasRoomForBytes(bytes),
+    }),
+    []
+  );
 
   const refresh = useCallback(() => {
     void db.downloads.orderBy('createdAt').reverse().toArray().then(setTasks);
@@ -150,7 +186,12 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         savedTarget?.id === entry.id
           ? savedTarget.target
           : isAppWebView()
-            ? appLibraryTarget(`${entry.title}.${entry.format.toLowerCase()}`, entry.title, saveDownloadedFile)
+            ? appLibraryTarget(
+                `${entry.title}.${entry.format.toLowerCase()}`,
+                entry.title,
+                saveDownloadedFile,
+                chunkedPersist()
+              )
             : {
                 kind: 'memory',
                 write: async () => {
@@ -216,6 +257,9 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           toast(`《${entry.title}》下载失败：${reason}`, 'error');
         })
         .finally(() => {
+          // 分片写入的 App 目标：取消/失败时清掉已落盘的半成品分片。
+          // 成功关闭后 done=true，abort 是空操作，不会误删已完成的文件。
+          if (targetKind === 'app-library') void target.abort().catch(() => {});
           running.current.delete(entry.id);
           scheduleNext();
         });
@@ -283,6 +327,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           const target = await pickSaveTarget(`${detail.title}.${format.toLowerCase()}`, undefined, {
             title: detail.title,
             persistAppFile: saveDownloadedFile,
+            chunked: chunkedPersist(),
             mirror: buildMirror(detail.title),
           });
           (globalThis as unknown as { __dlSaveTarget?: { id: string; target: SaveTarget } }).__dlSaveTarget = {
@@ -320,6 +365,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     const s = loadDownloadSettings();
     setProxy(s.proxy);
     setLibraryMirror(s.libraryMirror);
+    void getStorageRoom().then(setStorageRoom);
     refresh();
     scheduleNext();
   }, [isOpen, refresh, scheduleNext]);
@@ -354,6 +400,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         const target = await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`, undefined, {
           title: entry.title,
           persistAppFile: saveDownloadedFile,
+          chunked: chunkedPersist(),
           mirror: buildMirror(entry.title),
         });
         (globalThis as unknown as { __dlSaveTarget?: { id: string; target: SaveTarget } }).__dlSaveTarget = {
@@ -433,6 +480,20 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
             打开片库
           </Link>
         </p>
+        {storageRoom && (
+          <div
+            className={`card p-3 text-xs ${
+              storageRoom.available < 512 * 1024 * 1024 ? 'text-amber-400' : 'text-faint'
+            }`}
+          >
+            设备可用空间 {formatBytes(storageRoom.available)}（共 {formatBytes(storageRoom.quota)}）
+            {storageRoom.available < 512 * 1024 * 1024
+              ? ' · 空间不足，大文件可能无法保存，建议先清理'
+              : saveEnv === 'app'
+                ? ' · 应用内下载会边下边写入片库，不占满运行内存'
+                : ''}
+          </div>
+        )}
         {tasks.length === 0 && (
           <div className="py-10 text-center text-sm text-faint">
             暂无下载任务。在播放页点击「下载本集」开始。

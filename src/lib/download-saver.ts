@@ -108,7 +108,42 @@ export type PersistFileFn = (entry: {
   bytes: number;
   createdAt: number;
   blob: Blob;
+  /** 分片写入标记：整包 blob 为空，本体在分片表里 */
+  chunked?: boolean;
+  chunkCount?: number;
 }) => Promise<void>;
+
+/**
+ * 大文件边下边写回调（由调用方注入 db 实现）。
+ * 每攒够一片就 writeChunk 落盘，close 时只写一条元信息；
+ * 全程 JS 内存里只有一个分片，2GB 影片也不会把标签页撑爆。
+ */
+export interface ChunkedPersist {
+  writeChunk: (fileId: string, index: number, blob: Blob) => Promise<void>;
+  finishMeta: (entry: {
+    id: string;
+    title: string;
+    filename: string;
+    mime: string;
+    bytes: number;
+    createdAt: number;
+    chunkCount: number;
+  }) => Promise<void>;
+  cleanup: (fileId: string) => Promise<void>;
+  /** 写盘前查询可用空间；返回 false 表示空间不足，调用方抛错终止 */
+  roomCheck?: (bytes: number) => Promise<boolean>;
+}
+
+/** 分片大小 8MB：内存占用可控，IndexedDB 事务数也不至于太多 */
+const CHUNK_BYTES = 8 * 1024 * 1024;
+
+/** 空间不足的专用错误类型，便于 UI 给出针对性提示 */
+export class StorageSpaceError extends Error {
+  constructor() {
+    super('设备存储空间不足，无法保存该文件，请清理空间后重试');
+    this.name = 'StorageSpaceError';
+  }
+}
 
 /**
  * 片库镜像参数：浏览器下载完成后，把**同一份 Blob** 再写一份进 IndexedDB，
@@ -130,6 +165,11 @@ export interface LibraryMirror {
 
 function mimeOf(filename: string): string {
   return /\.ts$/i.test(filename) ? 'video/mp2t' : 'video/mp4';
+}
+
+/** Uint8Array 视图 → 精确长度的 ArrayBuffer，避免 SharedArrayBuffer 类型报错与 byteOffset 越界 */
+function toBlobPart(view: Uint8Array): ArrayBuffer {
+  return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer;
 }
 
 /** 触发浏览器（系统）下载 */
@@ -229,33 +269,107 @@ export function appLibraryTarget(
   filename: string,
   title: string,
   persist: PersistFileFn,
+  chunked?: ChunkedPersist,
 ): SaveTarget {
-  const chunks: Uint8Array[] = [];
-  let done = false;
   const mime = mimeOf(filename);
+  // 未传 chunked 时保留旧行为：整包聚合（兼容既有调用方与单测）
+  if (!chunked) {
+    const chunks: Uint8Array[] = [];
+    let done = false;
+    return {
+      kind: 'app-library',
+      async write(data) {
+        if (done) return;
+        chunks.push(data);
+      },
+      async close() {
+        if (done) return;
+        done = true;
+        const blob = new Blob(chunks.map(toBlobPart), { type: mime });
+        await persist({
+          id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          title,
+          filename,
+          mime,
+          bytes: blob.size,
+          createdAt: Date.now(),
+          blob,
+        });
+      },
+      async abort() {
+        done = true;
+        chunks.length = 0;
+      },
+    };
+  }
+
+  // —— 边下边写：每攒够 CHUNK_BYTES 就落一片，内存里只留一个分片 ——
+  const fileId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const pending: Uint8Array[] = [];
+  let pendingBytes = 0;
+  let totalBytes = 0;
+  let chunkCount = 0;
+  let done = false;
+
+  const flush = async () => {
+    if (pendingBytes === 0) return;
+    // new Blob 只做引用拷贝，Uint8Array 视图的 byteOffset/length 会被正确处理
+    const blob = new Blob(pending.map(toBlobPart), { type: mime });
+    if (chunked.roomCheck && !(await chunked.roomCheck(blob.size))) {
+      throw new StorageSpaceError();
+    }
+    const index = chunkCount++;
+    pending.length = 0;
+    pendingBytes = 0;
+    await chunked.writeChunk(fileId, index, blob);
+  };
+
   return {
     kind: 'app-library',
     async write(data) {
       if (done) return;
-      chunks.push(data);
+      totalBytes += data.byteLength;
+      pending.push(data);
+      pendingBytes += data.byteLength;
+      if (pendingBytes < CHUNK_BYTES) return;
+      try {
+        await flush();
+      } catch (err) {
+        // 写盘失败（空间不足等）：标记终止并清掉已落盘的分片，
+        // 否则调用方拿到错误后不会调 close()，半截文件会留在片库里
+        done = true;
+        pending.length = 0;
+        pendingBytes = 0;
+        await chunked.cleanup(fileId).catch(() => {});
+        throw err;
+      }
     },
     async close() {
       if (done) return;
       done = true;
-      const blob = new Blob(chunks.map((c) => c.buffer as ArrayBuffer), { type: mime });
-      await persist({
-        id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        title,
-        filename,
-        mime,
-        bytes: blob.size,
-        createdAt: Date.now(),
-        blob,
-      });
+      try {
+        await flush();
+        await chunked.finishMeta({
+          id: fileId,
+          title,
+          filename,
+          mime,
+          bytes: totalBytes,
+          createdAt: Date.now(),
+          chunkCount,
+        });
+      } catch (err) {
+        // 写入失败就清掉半成品分片，不让片库里留下打不开的条目
+        await chunked.cleanup(fileId).catch(() => {});
+        throw err;
+      }
     },
     async abort() {
+      if (done) return;
       done = true;
-      chunks.length = 0;
+      pending.length = 0;
+      pendingBytes = 0;
+      await chunked.cleanup(fileId).catch(() => {});
     },
   };
 }
@@ -274,6 +388,8 @@ export async function pickSaveTarget(
   meta?: {
     title?: string;
     persistAppFile?: PersistFileFn;
+    /** 大文件边下边写：App 端逐片落盘，避免整包进内存 */
+    chunked?: ChunkedPersist;
     /** 浏览器下载镜像入库参数（手机/电脑端 memory 路径生效；App 端本就入库，忽略） */
     mirror?: LibraryMirror;
   },
@@ -281,7 +397,7 @@ export async function pickSaveTarget(
   const env = detectSaveEnvironment();
   if (env === 'app') {
     if (!meta?.persistAppFile) throw new Error('应用内下载存储未初始化');
-    return appLibraryTarget(filename, meta.title ?? filename, meta.persistAppFile);
+    return appLibraryTarget(filename, meta.title ?? filename, meta.persistAppFile, meta.chunked);
   }
   if (env === 'mobile') {
     if (estimatedBytes && estimatedBytes > 500 * 1024 * 1024) {

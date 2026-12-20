@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  appLibraryTarget,
   attachmentDownloadUrl,
   detectSaveEnvironment,
   mirrorToLibrary,
+  StorageSpaceError,
+  type ChunkedPersist,
   type LibraryMirror,
   type PersistFileFn,
 } from './download-saver';
@@ -128,5 +131,83 @@ describe('mirrorToLibrary（浏览器下载镜像进片库）', () => {
     });
     await expect(mirrorToLibrary(blob, 'x.mp4', base({ persist, onResult }))).resolves.toBeUndefined();
     expect(onResult).toHaveBeenCalledWith(false, expect.stringContaining('存储空间不足'));
+  });
+});
+
+describe('appLibraryTarget 大文件边下边写', () => {
+  function harness(roomOk = true) {
+    const chunks: Array<{ fileId: string; index: number; blob: Blob }> = [];
+    const metas: Array<{ id: string; bytes: number; chunkCount: number }> = [];
+    const cleaned: string[] = [];
+    const chunked: ChunkedPersist = {
+      writeChunk: vi.fn(async (fileId, index, blob) => {
+        chunks.push({ fileId, index, blob });
+      }),
+      finishMeta: vi.fn(async (meta) => {
+        metas.push(meta);
+      }),
+      cleanup: vi.fn(async (fileId) => {
+        cleaned.push(fileId);
+      }),
+      roomCheck: vi.fn(async () => roomOk),
+    };
+    return { chunks, metas, cleaned, chunked };
+  }
+
+  it('每片独立落盘，close 只写一次元信息，bytes/chunkCount 正确', async () => {
+    const { chunks, metas, chunked } = harness();
+    const target = appLibraryTarget('movie.mp4', '电影', vi.fn(async () => {}), chunked);
+    const part = new Uint8Array(3).fill(1);
+    // 每片 3 字节；内部阈值 8MB，用超大单块模拟跨阈值写入
+    await target.write(part);
+    await target.write(new Uint8Array(9 * 1024 * 1024).fill(2));
+    await target.write(new Uint8Array(1024).fill(3));
+    await target.close();
+
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    expect(chunks.map((c) => c.index)).toEqual(chunks.map((_, i) => i));
+    expect(chunks.every((c) => c.blob.size > 0)).toBe(true);
+    expect(metas).toHaveLength(1);
+    expect(metas[0].bytes).toBe(3 + 9 * 1024 * 1024 + 1024);
+    expect(metas[0].chunkCount).toBe(chunks.length);
+    expect(metas[0].id).toBe(chunks[0].fileId);
+  });
+
+  it('close 时 flush 余数并写元信息（小文件也至少一片）', async () => {
+    const { chunks, metas, chunked } = harness();
+    const target = appLibraryTarget('small.mp4', '短片', vi.fn(async () => {}), chunked);
+    await target.write(new Uint8Array(7).fill(9));
+    await target.close();
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0].blob.size).toBe(7);
+    expect(metas[0].chunkCount).toBe(1);
+  });
+
+  it('空间不足时立即抛 StorageSpaceError 并清理已落盘分片', async () => {
+    const { cleaned, chunked } = harness(false);
+    const target = appLibraryTarget('big.mp4', '大片', vi.fn(async () => {}), chunked);
+    await expect(target.write(new Uint8Array(9 * 1024 * 1024).fill(1))).rejects.toBeInstanceOf(StorageSpaceError);
+    expect(cleaned).toHaveLength(1);
+  });
+
+  it('abort 清理已写分片且不写元信息', async () => {
+    const { chunks, metas, cleaned, chunked } = harness();
+    const target = appLibraryTarget('x.mp4', 'x', vi.fn(async () => {}), chunked);
+    await target.write(new Uint8Array(9 * 1024 * 1024).fill(1));
+    await target.abort();
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(metas).toHaveLength(0);
+    expect(cleaned).toHaveLength(1);
+  });
+
+  it('未传 chunked 时走旧整包路径（向后兼容）', async () => {
+    const persist = vi.fn(async (_entry: Parameters<PersistFileFn>[0]) => {});
+    const target = appLibraryTarget('legacy.mp4', '旧片', persist);
+    await target.write(new Uint8Array(5).fill(1));
+    await target.close();
+    expect(persist).toHaveBeenCalledTimes(1);
+    const entry = persist.mock.calls[0][0] as unknown as { bytes: number; chunked?: boolean };
+    expect(entry.bytes).toBe(5);
+    expect(entry.chunked).toBeUndefined();
   });
 });
