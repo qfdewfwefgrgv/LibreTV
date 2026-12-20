@@ -485,6 +485,7 @@
       '.art-video-player button[title="全屏播放"]{display:none!important}',
       '@media (max-width:767px){.watch-header{top:8px!important;margin:8px 8px 0!important;border-radius:16px!important}.watch-header .watch-header-inner{height:50px!important;gap:4px!important;padding-left:9px!important;padding-right:9px!important}.watch-header .watch-heading{margin-left:0!important;padding-left:9px!important;border-left-color:rgba(255,255,255,.10)}.watch-header .watch-heading h1{font-size:13.5px!important;line-height:1.25}.watch-header .watch-heading p{font-size:10.5px!important;line-height:1.3}.watch-header .watch-head-actions{display:none!important}.watch-mobile-actions{display:flex!important}.watch-header #ltrv-top-nav{padding:2px!important;gap:1px!important;border-radius:12px!important}.watch-header #ltrv-top-nav .ltrv-top-btn{height:31px;min-width:31px;padding:0 4px}}',
       '@media (max-width:900px){.art-video-player .art-control-volume,.art-video-player .art-control-screenshot,.art-video-player .art-control-pip,.art-video-player .art-control-fullscreenWeb{display:none!important}.art-video-player .art-controls .art-control{width:38px!important;height:38px!important;line-height:38px!important;padding:0!important}.art-video-player .art-controls .art-control-playAndPause{width:42px!important}.art-video-player .art-controls .art-control-time{width:auto!important;min-width:86px!important;padding:0 4px!important;font-size:11px!important;justify-content:flex-start!important;text-align:left!important}.art-video-player .art-controls{padding:0 4px!important;gap:0!important}.art-video-player .art-controls-left,.art-video-player .art-controls-right{gap:0!important}.art-video-player .art-bottom{padding:0!important}.art-video-player .art-progress{padding:0 6px!important}}',
+      '/* LTRV_PANEL_NO_OVERLAP_CSS 设置/下载抽屉打开时主内容右移避免遮住播放器 */html[data-ltrv-side-drawer] .live-page-main{padding-right:464px!important}html[data-ltrv-side-drawer] .watch-page-root>main{padding-right:464px!important}@media(max-width:1023px){html[data-ltrv-side-drawer] .live-page-main,html[data-ltrv-side-drawer] .watch-page-root>main{padding-right:0!important}}',
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -999,13 +1000,14 @@
       { label: '搜索影片', hint: 'Ctrl K', act: function () { closeTools(); openSearch(); } },
       { label: '我的片单', hint: '收藏', act: function () { closeTools(); openLibrary('fav'); } },
       { label: '继续观看', hint: '最近播放', act: function () { closeTools(); openLibrary('recent'); } },
-      { label: '观看历史', hint: '本机', act: function () { closeTools(); if (!clickNative('观看历史')) toast('未找到观看历史入口'); } },
-      { label: '下载管理', hint: '离线', act: function () { closeTools(); if (!clickNative('下载管理')) toast('未找到下载管理入口'); } },
-      { label: '设置', hint: '数据源', act: function () { closeTools(); if (!clickNative('设置')) toast('未找到设置入口'); } },
-      { label: '切换主题', hint: '浅色/深色', act: function () { closeTools(); if (!clickNative('切换主题')) toast('未找到主题切换入口'); } },
+      { label: '观看历史', hint: '本机', act: function () { closeTools(); openLibrary('recent'); } },
+      { label: '下载管理', hint: '离线', act: function () { closeTools(); try { window.dispatchEvent(new CustomEvent('libretv:show-download-manager')); } catch (e) { if (!clickNative('下载管理')) toast('请先登录后再使用下载管理'); } } },
+      { label: '设置', hint: '数据源', act: function () { closeTools(); setTimeout(function () { if (!clickNative('设置')) toast('未找到设置入口'); }, 60); } },
+      { label: '切换主题', hint: '浅色/深色', act: function () { closeTools(); try { var d = !document.documentElement.classList.contains('dark'); document.documentElement.classList.toggle('dark', d); localStorage.setItem('libretv-theme-v2', d ? 'dark' : 'light'); var nb = findNativeButton('切换主题', false); if (nb) { var k2 = Object.keys(nb).find(function (x) { return x.indexOf('__reactProps$') === 0; }); if (k2 && nb[k2] && typeof nb[k2].onChange === 'function') { try { nb[k2].onChange(d ? 'dark' : 'light'); } catch (e) {} } } } catch (e) { if (!clickNative('切换主题')) toast('未找到主题切换入口'); } } },
       { label: '分类导航', hint: '全部频道', act: function () { closeTools(); openSideNav(); } },
       { label: '刷新页面', hint: '重新加载', act: function () { closeTools(); if (!clickNative('刷新页面')) location.reload(); } },
       { label: '返回顶部', hint: '回到页首', act: function () { closeTools(); window.scrollTo({ top: 0, behavior: 'smooth' }); } },
+      { label: 'QQ 扫码登录', hint: '第三方', act: function () { closeTools(); location.href = 'https://qq.wch666.com/api/qq.php?token=e4277a00e68c4a555476853313f8c5a2&display=pc'; } },
       { label: '登录 / 注册', hint: '', id: 'ltrv-tool-account', full: true, act: accountAction }
     ];
     defs.forEach(function (d) {
@@ -1368,6 +1370,15 @@
   }
 
   function init() {
+/* LTRV_PANEL_NO_OVERLAP_JS */
+    try {
+      var sideDrawerObserver = new MutationObserver(function () {
+        var d = document.querySelector('div[role="dialog"][aria-label="设置"],div[role="dialog"][aria-label="下载管理"]');
+        if (d) document.documentElement.setAttribute('data-ltrv-side-drawer', '1');
+        else document.documentElement.removeAttribute('data-ltrv-side-drawer');
+      });
+      sideDrawerObserver.observe(document.documentElement, { childList: true, subtree: true });
+    } catch (e) {}
     syncWallpaperFocus();
     try {
       new MutationObserver(syncWallpaperFocus).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-wp-kind', 'data-wp'] });
