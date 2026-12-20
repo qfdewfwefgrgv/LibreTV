@@ -29,6 +29,11 @@ function hmac(payload: string): string {
   return crypto.createHmac('sha256', getSecret()).update(payload).digest('hex');
 }
 
+/** 短期防篡改签名（OAuth state 等场景）：与服务端会话同一密钥派生 */
+export function hmacSign(payload: string): string {
+  return hmac(payload);
+}
+
 /** 生成签名会话 token：`<expiresAtMs>.<hmac>` */
 export function signSession(): { token: string; expiresAt: number } {
   const expiresAt = Date.now() + SESSION_TTL_MS;
@@ -133,7 +138,6 @@ function decodeSignedToken(token: string | undefined | null): Record<string, unk
   if (!Number.isFinite(expiresAt) || Date.now() >= expiresAt) return null;
 
   if (segments.length === 1) {
-    // 旧格式：只有过期时间，说明是早期「统一密码」会话 → 访客
     return { sub: 'guest', username: '访客', role: 'guest' };
   }
   try {

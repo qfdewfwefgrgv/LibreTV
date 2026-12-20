@@ -19,6 +19,8 @@ export interface StoredUser {
   email?: string;
   /** 手机号登录绑定（可选） */
   phone?: string;
+  /** QQ 互联 openid 绑定（可选，QQ 登录用户首次登录时创建） */
+  qqOpenId?: string;
   passwordHash: string;
   salt: string;
   role: StoredRole;
@@ -177,6 +179,39 @@ export function findByContact(channel: 'email' | 'sms', target: string): StoredU
         : (u.phone || '').replace(/\D/g, '') === value.replace(/\D/g, '')
     ) ?? null
   );
+}
+
+/** 按 QQ 互联 openid 查用户（QQ 登录用） */
+export function findByQQOpenId(openId: string): StoredUser | null {
+  return readUsers().find((u) => u.qqOpenId === openId) ?? null;
+}
+
+/**
+ * QQ 登录：openid 已绑定则直接返回该账号；
+ * 首次登录自动建号（昵称做用户名候选，随机口令哈希防空密码）。
+ */
+export function ensureQQUser(openId: string, nickname?: string): StoredUser {
+  ensureDeveloper();
+  ensureAdmin();
+  const existing = findByQQOpenId(openId);
+  if (existing) return existing;
+
+  const base = (nickname || '').trim() || `QQ用户${openId.slice(-4)}`;
+  const username = uniqueUsername(base);
+  const salt = crypto.randomBytes(16).toString('hex');
+  const users = readUsers();
+  const user: StoredUser = {
+    id: crypto.randomUUID(),
+    username,
+    qqOpenId: openId,
+    passwordHash: hashPassword(crypto.randomBytes(24).toString('hex'), salt),
+    salt,
+    role: 'user',
+    createdAt: Date.now(),
+  };
+  users.push(user);
+  writeUsers(users);
+  return user;
 }
 
 /** 生成一个未被占用的用户名（验证码首次登录自动建号） */
