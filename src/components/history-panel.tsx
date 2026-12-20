@@ -19,6 +19,7 @@ import {
 import { buildWatchUrl, cn, formatRelativeTime, formatTime } from '@/lib/utils';
 import { useToast } from './toast';
 import { resolveSource, useAppStore } from '@/lib/store';
+import { useHideCornerActions } from './hide-corner';
 
 /**
  * 观看历史面板（IndexedDB 实时查询）。
@@ -37,6 +38,7 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
   );
   const { toast } = useToast();
   const [confirmClear, setConfirmClear] = useState(false);
+  useHideCornerActions(open);
   const [query, setQuery] = useState('');
 
   // 关闭后重置搜索词：下次打开回到完整列表，不残留上次的过滤状态

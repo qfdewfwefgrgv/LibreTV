@@ -271,6 +271,54 @@ export interface SessionUser {
   phone?: string;
 }
 
+/** 管理员可见的一次登录记录 */
+export interface AdminVisitor {
+  id: string;
+  username: string;
+  role: string;
+  method: string;
+  ip: string;
+  createdAt: number;
+}
+
+/** 平台参数。密钥只给「已配置 / 未配置」，不返回原文。 */
+export interface PlatformInfo {
+  version: string;
+  startedAt: number;
+  uptimeSec: number;
+  passwordConfigured: boolean;
+  proxySecret: string;
+  guestCode: string;
+  debug: boolean;
+  requestTimeout: string;
+  maxRetries: string;
+  cookieSecure: string;
+  email: boolean;
+  sms: boolean;
+  wechat: boolean;
+  qq: boolean;
+  imageMode: string;
+  recommendSource: string;
+  liveAllowPrivate: boolean;
+  dataDir: string;
+  node: string;
+  sources: string[];
+  liveSources: string[];
+  subscriptions: string[];
+}
+
+export interface AdminOverview {
+  visitors: AdminVisitor[];
+  platform: PlatformInfo;
+  accounts: {
+    total: number;
+    emails: number;
+    phones: number;
+    roles: { role: string; count: number }[];
+    recent: { username: string; role: string; email?: string; phone?: string; createdAt: number }[];
+  };
+}
+
 /** 用户管理列表里的账号（不含密码） */
 export interface ManagedUser {
   id: string;

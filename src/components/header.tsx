@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { ThemeToggle } from './theme';
 import { SourceManagerDrawer } from './source-manager';
@@ -103,16 +103,19 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
           <div className="flex-1 sm:hidden" />
 
-          <nav className="flex items-center gap-1 ml-auto">
-            <HeaderLink href="/space" active={pathname === '/space'}>
-              观测宇宙
-            </HeaderLink>
-            <HeaderLink href="/live" active={pathname === '/live'}>
-              直播
-            </HeaderLink>
-            <HeaderLink href="/about" active={pathname === '/about'}>
-              关于
-            </HeaderLink>
+          <nav className="flex items-center gap-0.5 sm:gap-1 ml-auto">
+            <div className="hidden lg:flex items-center gap-1">
+              <HeaderLink href="/space" active={pathname === '/space'}>
+                观测宇宙
+              </HeaderLink>
+              <HeaderLink href="/live" active={pathname === '/live'}>
+                直播
+              </HeaderLink>
+              <HeaderLink href="/about" active={pathname === '/about'}>
+                关于
+              </HeaderLink>
+            </div>
+            <SiteMenu />
             <ThemeToggle />
             <IconButton label="观看历史" onClick={() => setHistoryOpen(true)}>
               <Icon name="clock" />
@@ -148,7 +151,7 @@ function HeaderLink({ href, active, children }: { href: string; active: boolean;
     <Link
       href={href}
       className={cn(
-        'px-2.5 py-1.5 rounded-md text-sm transition-colors',
+        'px-2.5 py-1.5 rounded-md text-sm whitespace-nowrap transition-colors',
         active ? 'text-content bg-hover' : 'text-muted hover:text-content'
       )}
     >
@@ -157,10 +160,76 @@ function HeaderLink({ href, active, children }: { href: string; active: boolean;
   );
 }
 
+const MENU_LINKS = [
+  { href: '/space', label: '观测宇宙' },
+  { href: '/live', label: '直播' },
+  { href: '/about', label: '关于' },
+  { href: '/comic', label: '漫画' },
+];
+
+/** 窄屏装不下「观测宇宙」这类文字时，收进一个菜单，顶栏保持一行。 */
+function SiteMenu() {
+  const pathname = usePathname();
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={boxRef} className="relative lg:hidden">
+      <button
+        type="button"
+        className="p-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
+        aria-label="打开菜单"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Icon name="menu" className="w-5 h-5" />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className="absolute right-0 top-full z-50 mt-1.5 w-40 rounded-xl border border-line bg-surface p-1.5 shadow-xl"
+        >
+          {MENU_LINKS.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              role="menuitem"
+              onClick={() => setOpen(false)}
+              className={cn(
+                'block rounded-lg px-3 py-2 text-sm whitespace-nowrap',
+                pathname === item.href ? 'bg-hover text-content' : 'text-muted hover:bg-hover hover:text-content'
+              )}
+            >
+              {item.label}
+            </Link>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function IconButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
   return (
     <button
-      className="p-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
+      className="p-1.5 sm:p-2 shrink-0 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
       title={label}
       aria-label={label}
       onClick={onClick}

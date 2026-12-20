@@ -1,6 +1,6 @@
 'use client';
 
-import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, SessionUser, ManagedUser } from './types';
+import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, SessionUser, ManagedUser, AdminOverview } from './types';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -114,15 +114,18 @@ export const api = {
   /** 图形验证码：{ id, image(SVG data URI) }，提交登录时回传 id + 用户输入 */
   captcha: () => request<{ id: string; image: string }>('/api/auth/captcha'),
 
-  /** 发送邮箱/手机验证码（需先通过图形验证码）。devMode=true 表示未配置真实通道，验证码已打印到服务端日志 */
-  sendCode: (channel: 'email' | 'sms', target: string, captchaId: string, captchaCode: string) =>
+  /** 发送邮箱/手机验证码。只校验联系方式；图形验证码在登录提交时再校验。devMode=true 表示未配置真实通道，验证码已打印到服务端日志 */
+  sendCode: (channel: 'email' | 'sms', target: string) =>
     request<{ success: boolean; cooldown?: number; devMode?: boolean }>('/api/auth/code', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ channel, target, captchaId, captchaCode }),
+      body: JSON.stringify({ channel, target }),
     }),
 
-  /** 验证码登录（邮箱/手机号，未注册会自动建号） */
+  /**
+   * 验证码登录（邮箱/手机号）。
+   * 已注册用户直接登录；新用户返回 needsPassword + setupToken，先设密码再入库。
+   */
   loginByCode: (
     channel: 'email' | 'sms',
     target: string,
@@ -130,10 +133,47 @@ export const api = {
     captchaId: string,
     captchaCode: string
   ) =>
-    request<{ success: boolean; user?: SessionUser; token?: string; expiresAt?: number }>('/api/auth', {
+    request<{
+      success: boolean;
+      needsPassword?: boolean;
+      setupToken?: string;
+      user?: SessionUser;
+      token?: string;
+      expiresAt?: number;
+    }>('/api/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'code', channel, target, code, captchaId, captchaCode }),
+    }),
+
+  /** 新用户验证码通过后设置密码，写入邮箱/手机号和密码并登录 */
+  completeCodeSignup: (setupToken: string, password: string, confirm: string) =>
+    request<{ success: boolean; user?: SessionUser; token?: string; expiresAt?: number }>('/api/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'setup', setupToken, password, confirm }),
+    }),
+
+  /** 申请站内扫码登录二维码 */
+  createScan: (provider: 'wechat' | 'qq') =>
+    request<{ success: boolean; ticket: string; url: string; image: string }>('/api/auth/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider }),
+    }),
+
+  /** 电脑端轮询扫码结果。confirmed 时响应里已经写好登录会话。 */
+  pollScan: (ticket: string) =>
+    request<{ success: boolean; status: 'pending' | 'confirmed' | 'expired'; user?: SessionUser }>(
+      `/api/auth/scan?ticket=${encodeURIComponent(ticket)}`
+    ),
+
+  /** 手机确认把当前账号交给电脑 */
+  confirmScan: (ticket: string) =>
+    request<{ success: boolean; user?: SessionUser }>('/api/auth/scan/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket }),
     }),
 
   /** 本机一键登录：用设备凭证换发会话 */
@@ -181,6 +221,17 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'login', username, password, captchaId, captchaCode }),
     }),
+
+  /** 管理员登录：只有管理员或开发者能通过，成功后可看平台信息 */
+  loginAdmin: (username: string, password: string, captchaId: string, captchaCode: string) =>
+    request<{ success: boolean; user?: SessionUser; token?: string; expiresAt?: number }>('/api/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'admin', username, password, captchaId, captchaCode }),
+    }),
+
+  /** 最近访客和平台参数（仅管理员 / 开发者） */
+  adminOverview: () => request<AdminOverview & { success: boolean }>('/api/admin/overview'),
 
   /** 当前会话身份 */
   me: () => request<{ success: boolean; verified: boolean; user: SessionUser | null }>('/api/auth'),
