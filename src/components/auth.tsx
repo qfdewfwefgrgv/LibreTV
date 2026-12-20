@@ -124,8 +124,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 登录前以 401 失败的查询（如豆瓣推荐）需要重新拉取
       queryClient.invalidateQueries();
       toast('验证成功', 'success');
-      // 预置订阅（DEFAULT_SUBSCRIPTIONS）的首屏同步发生在登录之前，会 401 静默失败，
-      // 这里用缓存中的 /api/status 补跑一次（缓存缺失时回落为一次请求）
       try {
         const cached = queryClient.getQueryData<AuthStatusResponse>(STATUS_QUERY_KEY);
         const status =
@@ -195,7 +193,6 @@ function LoginModal({
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
   const [countdown, setCountdown] = useState(0);
-  /** 验证码发送后是否处于「开发模式」（未配置真实通道，验证码已打印到服务端日志） */
   const [devMode, setDevMode] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -226,7 +223,6 @@ function LoginModal({
     return () => window.removeEventListener('keydown', handler);
   }, [onClose]);
 
-  // 发送验证码倒计时
   useEffect(() => {
     if (countdown <= 0) return;
     const timer = setTimeout(() => setCountdown((n) => n - 1), 1000);
@@ -345,11 +341,21 @@ function LoginModal({
 
   const oauthNotice = (label: '微信' | 'QQ') => {
     const enabled = label === '微信' ? capabilities?.wechat : capabilities?.qq;
+    if (label === 'QQ') {
+      // QQ 登录已实现完整 OAuth：服务器配置 QQ_APP_ID / QQ_APP_KEY 后跳转授权页，
+      // 回调自动建号/绑定并签发会话（qqOpenId 绑定）
+      if (enabled) {
+        window.location.href = '/api/auth/qq';
+        return;
+      }
+      toast('QQ 登录未开通：需在服务器配置 QQ_APP_ID / QQ_APP_KEY（QQ 互联平台凭据，回调域名需已备案）', 'info');
+      return;
+    }
     if (enabled) {
       toast(`${label}登录已配置凭据，接入流程将在下一版本开放`, 'info');
       return;
     }
-    const keys = label === '微信' ? 'WECHAT_APP_ID / WECHAT_APP_SECRET' : 'QQ_APP_ID / QQ_APP_KEY';
+    const keys = 'WECHAT_APP_ID / WECHAT_APP_SECRET';
     toast(`${label}登录未开通：需配置 ${keys}，且开放平台回调域名需已备案`, 'info');
   };
 
@@ -545,7 +551,6 @@ function LoginModal({
                 </>
               )}
 
-              {/* 图形验证码：仅验证码/密码/注册登录需要 */}
               {tab !== 'guest' && (
               <div className="flex items-center gap-2">
                 <input
