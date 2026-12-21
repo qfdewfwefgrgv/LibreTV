@@ -100,6 +100,8 @@ function parseAesConf(line: string): AesConf | undefined {
 export interface ParseOptions {
   /** 剔除广告段（URL 特征的中插段 + 片头无特征插入段）；缺省 true */
   stripLeadAd?: boolean;
+  signal?: AbortSignal;
+  variant?: Pick<ParsedVariant, 'height' | 'bandwidth'>;
 }
 
 /** 解析播放列表：master 递归选档，media 输出分片清单。fetch 失败 / 超限直接抛错由调用方降级 */
@@ -114,7 +116,7 @@ export async function parseM3u8Playlist(
   // 否则 new URL(相对分片, 相对基址) 抛错，segments[].url 就停留在相对形式，
   // 与 hls.js 按绝对清单地址解析出的同一个分片不再是同一个缓存 key
   const base = makeAbsolute(url, documentBaseURI());
-  const res = await fetch(base, { headers: { Accept: '*/*' } });
+  const res = await fetch(base, { headers: { Accept: '*/*' }, signal: opts?.signal });
   if (!res.ok) throw new Error(`m3u8 拉取失败：HTTP ${res.status}`);
   // 剔除片头广告段要在统计时长/分片之前做，下载产物才不会带上广告
   const text = opts?.stripLeadAd === false ? await res.text() : stripAdGroups(await res.text());
@@ -126,7 +128,7 @@ export async function parseM3u8Playlist(
     for (const raw of text.split('\n')) {
       const line = raw.trim();
       if (line.startsWith('#EXT-X-STREAM-INF')) {
-        const bandwidth = parseInt(line.match(/BANDWIDTH=(\d+)/)?.[1] || '0', 10);
+        const bandwidth = parseInt(line.match(/[:,]BANDWIDTH=(\d+)/)?.[1] || '0', 10);
         const resolution = line.match(/RESOLUTION=(\d+)x(\d+)/);
         pending = {
           bandwidth,
@@ -146,8 +148,12 @@ export async function parseM3u8Playlist(
       }
     }
     if (!variants.length) throw new Error('master m3u8 未解析到可用档位');
-    const chosen = pickVariant(variants, preferredHeight);
-    const inner = await parseM3u8Playlist(chosen.url, depth + 1, preferredHeight, opts);
+    const selected = opts?.variant;
+    const chosen = selected && depth === 0
+      ? variants.find((variant) => variant.height === selected.height && variant.bandwidth === selected.bandwidth)
+      : pickVariant(variants, preferredHeight);
+    if (!chosen) throw new Error('所选清晰度已不可用，请重新选择');
+    const inner = await parseM3u8Playlist(chosen.url, depth + 1, selected?.height ?? preferredHeight, opts);
     return { ...inner, variants };
   }
 

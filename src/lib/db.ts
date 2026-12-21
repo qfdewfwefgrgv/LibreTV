@@ -55,6 +55,17 @@ export interface SegmentMetaEntry {
 
 export type DownloadStatus = 'waiting' | 'downloading' | 'paused' | 'completed' | 'error';
 
+export interface DownloadEpisode {
+  id: string;
+  title: string;
+  index: number;
+}
+
+export interface DownloadVariant {
+  height: number;
+  bandwidth: number;
+}
+
 export interface DownloadTaskEntry {
   id: string;
   ownerId?: string;
@@ -64,6 +75,9 @@ export interface DownloadTaskEntry {
   /** 播放页 m3u8 地址（直连或代理形式，入队时的原样） */
   url: string;
   title: string;
+  episode?: DownloadEpisode;
+  variant?: DownloadVariant;
+  estimatedBytes?: number;
   /** 输出格式 */
   format: 'TS' | 'MP4';
   status: DownloadStatus;
@@ -87,6 +101,7 @@ export interface DownloadedFileEntry {
   id: string;
   ownerId?: string;
   title: string;
+  episode?: DownloadEpisode;
   /** 文件名（含扩展名） */
   filename: string;
   mime: string;
@@ -452,6 +467,7 @@ export async function listDownloadedFilesMeta(ownerId: string): Promise<Download
       out.push({
         id: row.id,
         title: row.title,
+        episode: row.episode,
         filename: row.filename,
         mime: row.mime,
         bytes: row.bytes,

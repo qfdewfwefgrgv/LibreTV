@@ -21,9 +21,10 @@ import {
   removeHistory,
   dismissFavoriteUpdate,
   upsertHistory,
+  type DownloadEpisode,
   type DownloadedFileMeta,
 } from '@/lib/db';
-import { downloadAccountId } from '@/lib/download-storage';
+import { downloadAccountId, groupDownloadedFiles } from '@/lib/download-storage';
 import {
   checkFavoriteUpdates,
   describeFavoriteUpdates,
@@ -146,11 +147,24 @@ export default function DownloadsPage() {
 
 // —— 已下载 ——
 
-type PlayingFile = { id: string; url: string; title: string };
+type PlayingFile = { id: string; url: string; title: string; episode?: DownloadEpisode };
+
+function seriesResumeKey(ownerId: string, seriesId: string) {
+  return `libretv-offline-series-${JSON.stringify([ownerId, seriesId])}`;
+}
+
+function lastSeriesFile(ownerId: string, seriesId: string) {
+  try {
+    return localStorage.getItem(seriesResumeKey(ownerId, seriesId));
+  } catch {
+    return null;
+  }
+}
 
 function FilesTab({ ownerId }: { ownerId: string }) {
   const { toast } = useToast();
   const files = useLiveQuery(() => listDownloadedFilesMeta(ownerId), [ownerId]);
+  const autoplayNext = useAppStore((store) => store.autoplayNext);
   useHideCornerActions(Boolean(files && files.length > 0));
   const [playing, setPlaying] = useState<PlayingFile | null>(null);
   const activeFile = useRef<PlayingFile | null>(null);
@@ -214,7 +228,7 @@ function FilesTab({ ownerId }: { ownerId: string }) {
       if (!blob) throw new Error('文件缺失或不完整，请重新下载');
       releaseFile();
       lastSavedRef.current = 0;
-      const file = { id: f.id, url: URL.createObjectURL(blob), title: f.title };
+      const file = { id: f.id, url: URL.createObjectURL(blob), title: f.title, episode: f.episode };
       activeFile.current = file;
       setPlaying(file);
     } catch {
@@ -261,11 +275,46 @@ function FilesTab({ ownerId }: { ownerId: string }) {
     }
   };
 
+  const groups = groupDownloadedFiles(files);
+  const episode = playing?.episode;
+  const nextEpisode = episode
+    ? files.find((file) => file.episode?.id === episode.id && file.episode.index === episode.index + 1)
+    : undefined;
+
+  const renderFile = (file: DownloadedFileMeta, insideSeries = false) => (
+    <li key={file.id} className={insideSeries ? 'border-t border-line px-3 py-2.5' : 'card p-3'}>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm text-content">
+            {insideSeries && file.episode ? `第 ${file.episode.index + 1} 集` : file.title}
+          </p>
+          <p className="mt-0.5 text-xs text-faint">{formatBytes(file.bytes)} · {new Date(file.createdAt).toLocaleString()}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <button type="button" className="rounded bg-accent/15 px-2.5 py-1.5 text-xs font-medium text-accent" onClick={() => void onPlay(file)}>
+            播放
+          </button>
+          <button type="button" className="rounded bg-chip px-2.5 py-1.5 text-xs text-content" onClick={() => void onExport(file)}>
+            导出
+          </button>
+          <button
+            type="button"
+            aria-label={`删除 ${file.title}`}
+            className="rounded bg-chip p-1.5 text-muted transition-colors hover:text-danger"
+            onClick={() => void onDelete(file)}
+          >
+            <Icon name="trash" className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+    </li>
+  );
+
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs text-faint">
-          共 {files.length} 部 · 占用 {formatBytes(totalBytes)}（保存在本机，不上传）
+          共 {groups.length} 部 · {files.length} 个文件 · 占用 {formatBytes(totalBytes)}
         </p>
         <button
           type="button"
@@ -277,42 +326,26 @@ function FilesTab({ ownerId }: { ownerId: string }) {
       </div>
 
       <ul className="space-y-2">
-        {files.map((f) => (
-          <li key={f.id} className="card p-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-content">{f.title}</p>
-                <p className="mt-0.5 text-xs text-faint">
-                  {formatBytes(f.bytes)} · {new Date(f.createdAt).toLocaleString()}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  className="rounded bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-accent/25"
-                  onClick={() => void onPlay(f)}
-                >
-                  播放
-                </button>
-                <button
-                  type="button"
-                  className="rounded bg-chip px-2.5 py-1.5 text-xs text-content transition-colors hover:bg-hover"
-                  onClick={() => void onExport(f)}
-                >
-                  导出
-                </button>
-                <button
-                  type="button"
-                  aria-label={`删除 ${f.title}`}
-                  className="rounded bg-chip p-1.5 text-muted transition-colors hover:bg-hover hover:text-danger"
-                  onClick={() => void onDelete(f)}
-                >
-                  <Icon name="trash" className="h-4 w-4" />
+        {groups.map((group) => {
+          const first = group.files[0];
+          if (!first.episode) return renderFile(first);
+          const savedId = lastSeriesFile(ownerId, first.episode.id);
+          const resume = group.files.find((file) => file.id === savedId);
+          return (
+            <li key={group.key} className="card overflow-hidden">
+              <div className="flex items-center justify-between gap-3 px-3 pt-3">
+                <p className="min-w-0 truncate text-sm font-medium text-content">{group.title}</p>
+                <button type="button" className="btn-primary btn-sm shrink-0" onClick={() => void onPlay(resume ?? first)}>
+                  {resume ? '继续观看' : '播放'}
                 </button>
               </div>
-            </div>
-          </li>
-        ))}
+              <details>
+                <summary className="cursor-pointer px-3 pb-3 pt-1.5 text-xs text-muted">已下载 {group.files.length} 集</summary>
+                <ul>{group.files.map((file) => renderFile(file, true))}</ul>
+              </details>
+            </li>
+          );
+        })}
       </ul>
 
       {playing && (
@@ -344,7 +377,11 @@ function FilesTab({ ownerId }: { ownerId: string }) {
                 const v = e.currentTarget;
                 const pos = readFilePos(playing.id);
                 if (pos > 5 && Number.isFinite(v.duration) && pos < v.duration - 3) v.currentTime = pos;
+                if (playing.episode) {
+                  try { localStorage.setItem(seriesResumeKey(ownerId, playing.episode.id), playing.id); } catch { /* 隐私模式 */ }
+                }
               }}
+              onEnded={() => { if (autoplayNext && nextEpisode) void onPlay(nextEpisode); }}
               onTimeUpdate={(e) => {
                 const t = e.currentTarget.currentTime;
                 if (t > 5 && t - lastSavedRef.current >= 5) {

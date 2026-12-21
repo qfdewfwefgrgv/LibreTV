@@ -20,6 +20,7 @@ import {
   saveDownloadedChunk,
   deleteDownloadedChunks,
   type DownloadTaskEntry,
+  type DownloadEpisode,
   type StorageRoom,
 } from '@/lib/db';
 import {
@@ -28,6 +29,7 @@ import {
   runDownloadJob,
   supportsChunkCache,
   type DownloadProgress,
+  type DownloadOption,
 } from '@/lib/m3u8-downloader';
 import { loadDownloadSettings, saveDownloadSettings, MIRROR_MAX_BYTES } from '@/lib/download-settings';
 import {
@@ -57,10 +59,11 @@ const ADD_TASK_EVENT = 'libretv:add-download';
 const SHOW_MANAGER_EVENT = 'libretv:show-download-manager';
 export const DOWNLOADS_UPDATED_EVENT = 'libretv:downloads-updated';
 
-export interface AddDownloadPayload {
+export interface AddDownloadPayload extends DownloadOption {
   url: string;
   title: string;
   format?: 'TS' | 'MP4';
+  episode?: DownloadEpisode;
 }
 
 function formatBytes(bytes: number): string {
@@ -119,7 +122,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     window.dispatchEvent(new Event(DOWNLOADS_UPDATED_EVENT));
   }, [owner]);
 
-  const buildMirror = useCallback((title: string): LibraryMirror | undefined => {
+  const buildMirror = useCallback((title: string, episode?: DownloadEpisode): LibraryMirror | undefined => {
     const ownerId = activeAccount.current;
     if (!ownerId || !loadDownloadSettings().libraryMirror) return undefined;
     return {
@@ -127,7 +130,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       maxBytes: MIRROR_MAX_BYTES,
       persist: async (entry) => {
         if (activeAccount.current !== ownerId) throw new Error('账号已切换');
-        await saveDownloadedFile({ ...entry, ownerId });
+        await saveDownloadedFile({ ...entry, episode, ownerId });
       },
       roomCheck: hasRoomForBytes,
       onResult: (ok, message) => { if (!ok && message) toast(message, 'info'); },
@@ -186,7 +189,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
             }
             clearInterval(heartbeat);
             await completeAppDownload(entry.id, runId, {
-              ...meta, blob: new Blob([]), chunked: true, ownerId,
+              ...meta, blob: new Blob([]), chunked: true, ownerId, episode: entry.episode,
             }, abort.signal);
           },
           cleanup: deleteDownloadedChunks,
@@ -196,13 +199,14 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         target = targets.current.get(entry.id);
         targets.current.delete(entry.id);
         if (!target && env === 'mobile') {
-          target = await pickSaveTarget(filename, undefined, { mirror: buildMirror(entry.title) });
+          target = await pickSaveTarget(filename, entry.estimatedBytes, { mirror: buildMirror(entry.title, entry.episode) });
         }
         if (!target) throw new Error('保存位置已失效，请点击「继续」');
       }
       refresh();
       await runDownloadJob({
         taskId: entry.id, url: entry.url, title: entry.title, format: entry.format,
+        variant: entry.variant, estimatedBytes: entry.estimatedBytes,
         signal: abort.signal, pause, proxy, onProgress, target,
         handOffDirectFile: env === 'mobile' ? (url) => {
           if (abort.signal.aborted) return false;
@@ -293,7 +297,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       const filename = `${detail.title}.${format.toLowerCase()}`;
       // 桌面保存选择器要在点击手势内调用。
       const picking = env === 'app' ? Promise.resolve(undefined)
-        : pickSaveTarget(filename, undefined, { mirror: buildMirror(detail.title) });
+        : pickSaveTarget(filename, detail.estimatedBytes, { mirror: buildMirror(detail.title, detail.episode) });
       void picking.then(async (target) => {
         try {
           if (ownerId !== activeAccount.current) {
@@ -303,6 +307,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           if (target) targets.current.set(id, target);
           await db.downloads.put({
             id, url: detail.url, title: detail.title, format,
+            episode: detail.episode, variant: detail.variant, estimatedBytes: detail.estimatedBytes,
             destination: env === 'app' ? 'app' : 'browser', ownerId: ownerId ?? undefined,
             status: 'waiting', finished: 0, total: 0, errorNum: 0, createdAt: Date.now(), updatedAt: Date.now(),
           });
@@ -355,7 +360,8 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         if (!pauseTask) handle.pause.resume();
       } else {
         const filename = `${entry.title}.${entry.format.toLowerCase()}`;
-        const target = env === 'app' ? undefined : await pickSaveTarget(filename, undefined, { mirror: buildMirror(entry.title) });
+        const target = env === 'app' ? undefined
+          : await pickSaveTarget(filename, entry.estimatedBytes, { mirror: buildMirror(entry.title, entry.episode) });
         let queued = false;
         try {
           queued = Boolean(await withDownloadTaskLock(entry.id, async (exclusive) => {

@@ -18,7 +18,8 @@ const PlayerShell = dynamic(() => import('@/components/player-shell').then((m) =
 import { EmptyState, LoadingState, Spinner } from '@/components/states';
 import { DoubanCard } from '@/components/video-card';
 import { SwitchSourceModal } from '@/components/switch-source';
-import { enqueueDownload, requestShowDownloadManager } from '@/components/download-manager';
+import { enqueueDownload, requestShowDownloadManager, type AddDownloadPayload } from '@/components/download-manager';
+import { DownloadOptionsDialog } from '@/components/download-options-dialog';
 import { useAuth } from '@/components/auth';
 import { Icon } from '@/components/icon';
 import { resolveSource, useAppStore } from '@/lib/store';
@@ -63,6 +64,7 @@ function WatchContent() {
 
   const [reversed, setReversed] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
+  const [downloadRequest, setDownloadRequest] = useState<AddDownloadPayload | null>(null);
   // 下载 / 收藏 / 观看记录属于账号数据，未登录不提供入口
   const { verified } = useAuth();
 
@@ -90,6 +92,8 @@ function WatchContent() {
     }
     return directUrl;
   }, [episodes, indexParam, directUrl]);
+
+  useEffect(() => setDownloadRequest(null), [currentUrl, sourceKey, vodId]);
 
   const currentIndex = useMemo(() => {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
@@ -242,11 +246,16 @@ function WatchContent() {
     // 仅登录用户可下载：入口已在渲染处隐藏，这里再兜一层，
     // 防止注入脚本或旧页面残留按钮绕过（服务器 /api/proxy?dl=1 同样要求登录）。
     if (!verified) return;
-    enqueueDownload({
+    setDownloadRequest({
       url: currentUrl,
       // 多集才带集数后缀；单集影片（含电影）文件名就是纯标题
       title: `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`,
       format: 'MP4',
+      episode: vodId && episodes.length > 1 ? {
+        id: JSON.stringify([sourceKey, source.url, vodId]),
+        title: videoTitle,
+        index: currentIndex,
+      } : undefined,
     });
     // 「已加入下载队列」由 DownloadManager 在真正入队后提示：
     // 这里先提示的话，用户随后取消保存位置会出现「已加入→已取消」的矛盾
@@ -271,6 +280,16 @@ function WatchContent() {
 
   return (
     <div className="watch-page-root min-h-screen flex flex-col">
+      {verified && downloadRequest?.url === currentUrl && (
+        <DownloadOptionsDialog
+          request={downloadRequest}
+          onClose={() => setDownloadRequest(null)}
+          onStart={(option) => {
+            enqueueDownload({ ...downloadRequest, ...option });
+            setDownloadRequest(null);
+          }}
+        />
+      )}
       <header className="watch-header sticky top-0 z-40 bg-surface/90 backdrop-blur border-b border-line">
         <div className="watch-header-inner max-w-7xl mx-auto px-4 h-14 flex items-center gap-3">
           <BackButton />

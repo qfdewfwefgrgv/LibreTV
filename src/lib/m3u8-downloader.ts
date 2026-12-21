@@ -2,6 +2,7 @@ import { isProxiedUri, PROXY_BASE } from './m3u8';
 import { parseM3u8Playlist, type ParsedPlaylist } from './m3u8-parse';
 import { StreamingTransmuxer } from './mp4-transmuxer';
 import { DynamicGate, FailureBurst, StallWatchdog, isExpiredAddressError } from './download-watchdog';
+import type { DownloadVariant } from './db';
 
 /**
  * 整集离线下载：
@@ -362,6 +363,8 @@ export interface DownloadJobOptions {
   url: string;
   title: string;
   format: 'TS' | 'MP4';
+  variant?: DownloadVariant;
+  estimatedBytes?: number;
   concurrency?: number;
   signal: AbortSignal;
   pause: PauseResumeController;
@@ -528,6 +531,65 @@ async function hasPlaylistHeader(response: Response): Promise<boolean> {
   }
 }
 
+function downloadCandidates(url: string, proxy?: boolean): string[] {
+  if (isProxiedUri(url)) return [url];
+  const proxied = `${PROXY_BASE}${encodeURIComponent(url)}`;
+  return proxy ? [proxied] : [url, proxied];
+}
+
+function contentLength(response: Response): number {
+  const size = Number(response.headers.get('content-length'));
+  return Number.isSafeInteger(size) && size > 0 ? size : 0;
+}
+
+async function downloadResponseKind(response: Response): Promise<'hls' | 'file' | 'error'> {
+  const type = response.headers.get('content-type')?.toLowerCase() ?? '';
+  if (type.includes('mpegurl')) return 'hls';
+  if (type.includes('text/html') || type.includes('application/json')) return 'error';
+  if (/^(video|audio)\//.test(type) || type.includes('mp4') || contentLength(response) > 2 * 1024 * 1024) return 'file';
+  return (await hasPlaylistHeader(response)) ? 'hls' : 'file';
+}
+
+export interface DownloadOption {
+  variant?: DownloadVariant;
+  estimatedBytes?: number;
+}
+
+export async function inspectDownload(url: string, proxy: boolean, signal: AbortSignal): Promise<DownloadOption[]> {
+  for (const candidate of downloadCandidates(url, proxy)) {
+    if (signal.aborted) break;
+    try {
+      const response = await fetch(candidate, { signal });
+      let kind: Awaited<ReturnType<typeof downloadResponseKind>>;
+      try {
+        kind = response.ok ? await downloadResponseKind(response) : 'error';
+      } finally {
+        void response.body?.cancel().catch(() => {});
+      }
+      if (kind === 'error') continue;
+      if (kind === 'file') return [{ estimatedBytes: contentLength(response) || undefined }];
+
+      const parsed = await parseM3u8Playlist(candidate, 0, undefined, { signal });
+      if (parsed.variants?.length) {
+        return [...parsed.variants].sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth)
+          .map(({ height, bandwidth }) => ({
+            variant: { height, bandwidth },
+            estimatedBytes: Math.round(bandwidth * parsed.totalDuration / 8) || undefined,
+          }));
+      }
+
+      const sample = parsed.segments[Math.floor(parsed.segments.length / 2)];
+      if (!sample?.duration) return [{}];
+      const headers = await fetch(sample.url, { method: 'HEAD', signal }).catch(() => null);
+      const length = headers?.ok ? contentLength(headers) : 0;
+      return [{ estimatedBytes: Math.round(length * parsed.totalDuration / sample.duration) || undefined }];
+    } catch {
+      // 预览失败仍可用默认画质下载，下载器会重新探测地址。
+    }
+  }
+  return [{}];
+}
+
 /**
  * 执行一次整集下载。调用方（DownloadManager）负责：
  * 选择保存目标、构造 AbortSignal/PauseResumeController、
@@ -562,10 +624,7 @@ async function downloadWithSignal(opts: DownloadJobOptions, hardStop: AbortContr
   // 候选地址：默认直连；直连失败（跨域 / 防盗链 / 混合内容）时自动改用同源
   // /api/proxy 再试一次——与播放器 player-shell 的代理回退一致，用户不必先去
   // 设置里手动打开「下载中转」。显式开了中转或地址已是代理形态则直接用代理。
-  const proxyBase = (u: string) => (isProxiedUri(u) ? u : `${PROXY_BASE}${encodeURIComponent(u)}`);
-  const candidates: string[] = [];
-  if (isProxiedUri(url) || opts.proxy) candidates.push(proxyBase(url));
-  else { candidates.push(url); candidates.push(proxyBase(url)); }
+  const candidates = downloadCandidates(url, opts.proxy);
 
   let parsed: ParsedPlaylist | undefined;
   let playlistUrl = url;
@@ -580,25 +639,14 @@ async function downloadWithSignal(opts: DownloadJobOptions, hardStop: AbortContr
     }
     if (!probe.ok) {
       lastErr = new Error(`m3u8 拉取失败：HTTP ${probe.status}`);
+      void probe.body?.cancel().catch(() => {});
       continue;
     }
-    const ct = (probe.headers.get('content-type') || '').toLowerCase();
-    // 判断这一地址是 HLS 播放列表还是直链媒体文件：
-    // 播放器对非 .m3u8 地址走原生 <video>，下载侧过去一律按 m3u8 解析，
-    // 直链影片（mp4/mkv 等）会直接报「m3u8 未解析到分片」。
-    let kind: 'hls' | 'file' = 'hls';
-    if (ct.includes('mpegurl')) kind = 'hls';
-    else if (ct.includes('text/html') || ct.includes('application/json')) {
-      // 防盗链 / 错误页：不是可下载内容，换下一个候选（代理）重试
-      lastErr = new Error(`源站返回了网页（${ct.split(';')[0]}）而不是视频，可能被防盗链拦截`);
+    const kind = await downloadResponseKind(probe);
+    if (kind === 'error' || (kind === 'file' && opts.variant)) {
+      lastErr = new Error(kind === 'error' ? '源站返回了网页而不是视频，可能被防盗链拦截' : '所选清晰度已不可用，请重新选择');
+      void probe.body?.cancel().catch(() => {});
       continue;
-    }
-    else if (/^(video|audio)\//.test(ct) || ct.includes('mp4')) kind = 'file';
-    else {
-      // 无明确类型（octet-stream / text/plain 等）：大响应按直链文件算，小的看内容里有没有 #EXTM3U
-      const len = Number(probe.headers.get('content-length') || 0);
-      if (len > 2 * 1024 * 1024) kind = 'file';
-      else kind = (await hasPlaylistHeader(probe)) ? 'hls' : 'file';
     }
     if (kind === 'file') {
       // 手机/平板：直链影片不进内存，改成浏览器原生接管，本任务到此结束。
@@ -622,7 +670,9 @@ async function downloadWithSignal(opts: DownloadJobOptions, hardStop: AbortContr
     // 探测返回的播放列表文本不再需要（parseM3u8Playlist 会自行拉取并解析 master 变体）
     try { await probe.body?.cancel(); } catch { /* 忽略 */ }
     try {
-      parsed = await parseM3u8Playlist(cand, 0, undefined, { stripLeadAd: true });
+      const candidate = await parseM3u8Playlist(cand, 0, undefined, { signal: jobSignal, variant: opts.variant });
+      if (opts.variant && !candidate.variants?.length) throw new Error('所选清晰度已不可用，请重新选择');
+      parsed = candidate;
       playlistUrl = cand;
       lastErr = undefined;
       break;
@@ -637,7 +687,7 @@ async function downloadWithSignal(opts: DownloadJobOptions, hardStop: AbortContr
 
   const total = parsed.segments.length;
   report(0, total, 'downloading');
-  await target.prepare?.(0);
+  await target.prepare?.(opts.estimatedBytes ?? 0);
 
   // —— AES key 预取 ——
   let aesKey: ArrayBuffer | undefined;
@@ -695,7 +745,8 @@ async function downloadWithSignal(opts: DownloadJobOptions, hardStop: AbortContr
   /** 用同一播放列表地址重解析一次，拿到新签名的分片地址；分片数不一致时保守放弃 */
   const refreshPlaylist = async (): Promise<boolean> => {
     try {
-      const next = await parseM3u8Playlist(playlistUrl, 0, undefined, { stripLeadAd: true });
+      const next = await parseM3u8Playlist(playlistUrl, 0, undefined, { signal: jobSignal, variant: opts.variant });
+      if (opts.variant && !next.variants?.length) return false;
       if (next.segments.length !== total) return false;
       playlist.segments = next.segments;
       if (next.aesConf && playlist.aesConf) playlist.aesConf = next.aesConf;

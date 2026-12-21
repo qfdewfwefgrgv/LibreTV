@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db, listDownloadedFiles, removeDownloadedFile } from './db';
-import { downloadAccountId } from './download-storage';
+import { downloadAccountId, groupDownloadedFiles } from './download-storage';
 import type { SessionUser } from './types';
 
 const member: SessionUser = { sub: 'account-a', username: '用户 A', role: 'user' };
@@ -8,6 +8,18 @@ const member: SessionUser = { sub: 'account-a', username: '用户 A', role: 'use
 afterEach(() => vi.restoreAllMocks());
 
 describe('App 下载库的账号归属', () => {
+  it('按片源和影片归组、按集数排序，并保留旧文件的单独入口', () => {
+    const file = { id: 'legacy', title: '旧影片', filename: 'film.mp4', mime: 'video/mp4', bytes: 1, createdAt: 0 };
+    const series = { id: 'source-a:12', title: '剧集' };
+    const groups = groupDownloadedFiles([
+      { ...file, id: 'b', episode: { ...series, index: 1 } },
+      { ...file, id: 'other', episode: { id: 'source-b:12', title: '剧集', index: 0 } },
+      { ...file, id: 'a', episode: { ...series, index: 0 } },
+      file,
+    ]);
+    expect(groups.map((group) => group.files.map((item) => item.id))).toEqual([['a', 'b'], ['other'], ['legacy']]);
+  });
+
   it('只给当前已验证的个人账号打开片库', () => {
     expect(downloadAccountId(true, member)).toBe('account-a');
     expect(downloadAccountId(false, member)).toBeNull();
