@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { checkRateLimit, clearRateLimit, isPasswordConfigured, readCookie, sessionIdentityFromRequest } from '@/lib/auth';
+import { SESSION_COOKIE, checkRateLimit, clearRateLimit, isPasswordConfigured, readCookie, sessionIdentityFromRequest } from '@/lib/auth';
 import { bindVerifiedPhone, getOAuthUser } from '@/lib/account-db';
 import {
   CARRIER_CHALLENGE_SECONDS,
@@ -19,6 +19,22 @@ export const runtime = 'nodejs';
 const PROVIDER = 'aliyun-phone';
 const COOKIE_PATH = '/api/auth/carrier';
 const cookie = { httpOnly: true, sameSite: 'strict', secure: true, path: COOKIE_PATH } as const;
+const MAX_ATTEMPTS = 1024;
+
+type Attempt = { session: string; expiresAt: number } & (
+  | { stage: 'prepared' | 'verifying' }
+  | { stage: 'verified'; phone: string }
+);
+
+// 单实例部署。重启后，未确认的授权需要重新发起。
+const attempts = new Map<string, Attempt>();
+const cleanup = setInterval(() => {
+  const now = Date.now();
+  for (const [challenge, attempt] of attempts) {
+    if (attempt.expiresAt <= now) attempts.delete(challenge);
+  }
+}, 30_000);
+cleanup.unref();
 
 function json(body: object, status = 200) {
   return NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -28,19 +44,33 @@ function fail(error: string, status = 400) {
   return json({ success: false, error }, status);
 }
 
+function sessionKey(req: Request, cookies: string | null, session: ReturnType<typeof sessionIdentityFromRequest>) {
+  return createHash('sha256')
+    .update(JSON.stringify([session?.sub, session?.role, readCookie(cookies, SESSION_COOKIE), req.headers.get('authorization')]))
+    .digest('base64url');
+}
+
 export async function POST(req: Request) {
   const config = carrierAuthConfig();
   if (!config || !isPasswordConfigured()) return fail('本机号码授权尚未配置', 503);
   if (req.headers.get('origin') !== config.origin || isCrossSiteWrite(req)) return fail('请从 LibreTV 页面发起授权', 403);
   if (!req.headers.get('content-type')?.startsWith('application/json')) return fail('请求格式错误', 415);
+  const cookies = req.headers.get('cookie');
+  const saved = readCookie(cookies, CARRIER_COOKIE);
+  const session = sessionIdentityFromRequest(req);
+  const owner = sessionKey(req, cookies, session);
   const limitKey = `carrier:${clientIp(req)}`;
-  if (!checkRateLimit(limitKey)) return fail('授权尝试次数过多，请稍后重试', 429);
 
   const body = await req.json().catch(() => null) as { stage?: unknown; challenge?: unknown; spToken?: unknown } | null;
   if (body?.stage === 'prepare') {
+    if (!checkRateLimit(limitKey)) return fail('授权尝试次数过多，请稍后重试', 429);
+    if (saved && attempts.get(saved)?.session === owner) attempts.delete(saved);
+    if (attempts.size >= MAX_ATTEMPTS) return fail('号码授权繁忙，请稍后重试', 503);
     try {
       const tokens = await prepareCarrierLogin(config);
+      if (attempts.size >= MAX_ATTEMPTS) return fail('号码授权繁忙，请稍后重试', 503);
       const challenge = issueCarrierChallenge();
+      attempts.set(challenge, { session: owner, expiresAt: Date.now() + CARRIER_CHALLENGE_SECONDS * 1000, stage: 'prepared' });
       const res = json({ success: true, ...tokens, challenge });
       res.cookies.set(CARRIER_COOKIE, challenge, { ...cookie, maxAge: CARRIER_CHALLENGE_SECONDS });
       return res;
@@ -48,23 +78,50 @@ export async function POST(req: Request) {
       return fail('暂时无法发起号码授权，请稍后重试', 502);
     }
   }
-  if (body?.stage !== 'complete' || typeof body.spToken !== 'string' || !body.spToken.trim() || body.spToken.length > 8192) {
-    return fail('没有收到运营商授权凭证，请重新授权');
+  if (body?.stage !== 'complete' && body?.stage !== 'confirm' && body?.stage !== 'cancel') {
+    return fail('号码授权请求无效');
   }
-  if (!verifyCarrierChallenge(body.challenge, readCookie(req.headers.get('cookie'), CARRIER_COOKIE))) {
-    return fail('授权已过期，请从原页面重新授权');
+  const expired = () => fail('授权已失效，请从原页面重新授权');
+  if (typeof body.challenge !== 'string' || !verifyCarrierChallenge(body.challenge, saved)) {
+    return expired();
+  }
+  const challenge = body.challenge;
+  const attempt = attempts.get(challenge);
+  if (!attempt || attempt.expiresAt <= Date.now() || attempt.session !== owner) return expired();
+
+  if (body.stage === 'cancel') {
+    attempts.delete(challenge);
+    return json({ success: true });
+  }
+  if (body.stage === 'complete') {
+    if (attempt.stage !== 'prepared') return fail('号码授权已提交，请重新授权', 409);
+    if (typeof body.spToken !== 'string' || !body.spToken.trim() || body.spToken.length > 8192) {
+      return fail('没有收到运营商授权凭证，请重新授权');
+    }
+    if (!checkRateLimit(limitKey)) return fail('授权尝试次数过多，请稍后重试', 429);
+    const verifying: Attempt = { ...attempt, stage: 'verifying' };
+    attempts.set(challenge, verifying);
+    try {
+      const phone = await verifyCarrierPhone(config, body.spToken);
+      if (attempts.get(challenge) !== verifying || !verifyCarrierChallenge(challenge, saved)) return expired();
+      attempts.set(challenge, { ...verifying, stage: 'verified', phone });
+      return json({
+        success: true,
+        maskedPhone: `${phone.slice(0, 3)}****${phone.slice(-4)}`,
+        action: session && session.role !== 'guest' ? 'bind' : 'login',
+      });
+    } catch {
+      attempts.delete(challenge);
+      return fail('运营商未能验证本机号码，请检查移动数据后重新授权', 422);
+    }
   }
 
-  let phone: string;
+  if (attempt.stage !== 'verified') return fail('请先完成运营商号码授权', 409);
+  attempts.delete(challenge);
+  const { phone } = attempt;
   try {
-    phone = await verifyCarrierPhone(config, body.spToken);
-  } catch {
-    return fail('运营商未能验证本机号码，请检查移动数据后重新授权', 422);
-  }
-
-  try {
-    const session = sessionIdentityFromRequest(req);
     const active = session && session.role !== 'guest' ? findById(session.sub) : null;
+    if (session && session.role !== 'guest' && !active) return expired();
     let user = getOAuthUser(PROVIDER, phone);
     if (!user) {
       const existing = findByContact('sms', phone);

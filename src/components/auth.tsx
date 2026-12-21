@@ -12,12 +12,12 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { api, onUnauthorized, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
-import { loginByCarrier } from '@/lib/carrier-login-client';
 import { detectSaveEnvironment } from '@/lib/download-saver';
 import type { AuthStatusResponse, SessionUser } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { useToast } from './toast';
 import { useHideCornerActions } from './hide-corner';
+import { CarrierPhoneConfirmation, useCarrierLogin } from './carrier-phone-confirmation';
 
 /**
  * 认证上下文：
@@ -186,6 +186,11 @@ function LoginModal({
 }) {
   const { toast } = useToast();
   const [tab, setTab] = useState<LoginTab>('guest');
+  const { start: startCarrierLogin, cancel: cancelCarrierLogin, prompt: carrierPrompt } = useCarrierLogin();
+  const closeLogin = useCallback(() => {
+    cancelCarrierLogin();
+    onClose();
+  }, [cancelCarrierLogin, onClose]);
   const [channel, setChannel] = useState<ContactChannel>('email');
   const [target, setTarget] = useState('');
   const [code, setCode] = useState('');
@@ -267,11 +272,11 @@ function LoginModal({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') closeLogin();
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [onClose]);
+  }, [closeLogin]);
 
   // 发送验证码倒计时：邮箱与手机号各自独立计时，互不影响
   useEffect(() => {
@@ -448,7 +453,7 @@ function LoginModal({
     }
   };
 
-  const useCarrierLogin = capabilities?.carrier === true &&
+  const showCarrierLogin = capabilities?.carrier === true &&
     typeof navigator !== 'undefined' &&
     (detectSaveEnvironment() === 'app' || /Android|iPhone|iPad/i.test(navigator.userAgent));
 
@@ -457,7 +462,8 @@ function LoginModal({
     setError('');
     setLoading(true);
     try {
-      onSuccess(await loginByCarrier());
+      const identity = await startCarrierLogin();
+      if (identity) onSuccess(identity);
     } catch (err) {
       setError(err instanceof Error ? err.message : '本机号码授权失败');
     } finally {
@@ -497,7 +503,7 @@ function LoginModal({
     <div
       className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/50 animate-fade-in px-0 sm:px-4 pb-0 sm:pb-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) closeLogin();
       }}
     >
       <div
@@ -523,7 +529,7 @@ function LoginModal({
               </div>
               <button
                 className="p-1.5 rounded-full text-muted hover:text-content hover:bg-hover"
-                onClick={onClose}
+                onClick={closeLogin}
                 aria-label="关闭"
               >
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -882,7 +888,7 @@ function LoginModal({
                 </svg>
                 已绑定设备免密
               </button>
-              {useCarrierLogin && (
+              {showCarrierLogin && (
                 <button type="button" onClick={() => void carrierLogin()} disabled={loading} className="btn-ghost w-full">
                   本机授权登录
                 </button>
@@ -930,6 +936,7 @@ function LoginModal({
           </>
         )}
       </div>
+      <CarrierPhoneConfirmation prompt={carrierPrompt} />
     </div>
   );
 }

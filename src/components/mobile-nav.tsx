@@ -11,7 +11,7 @@ import { Icon, type IconName } from './icon';
 import { requestShowDownloadManager } from './download-manager';
 import { SourceManagerDrawer } from './source-manager';
 import { useFavoriteUpdateCount } from '@/lib/favorite-updates';
-import { loginByCarrier } from '@/lib/carrier-login-client';
+import { CarrierPhoneConfirmation, useCarrierLogin } from './carrier-phone-confirmation';
 import { useToast } from './toast';
 
 /**
@@ -117,6 +117,7 @@ export function MobileNav() {
 function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { checked, verified, user, carrierAvailable, openLogin, logout } = useAuth();
   const { toast } = useToast();
+  const { start: startCarrierLogin, cancel: cancelCarrierLogin, prompt: carrierPrompt } = useCarrierLogin();
   const [authorizing, setAuthorizing] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -126,7 +127,10 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const role = user?.role || 'guest';
   const isGuest = role === 'guest';
 
-  const close = () => onClose();
+  const close = () => {
+    cancelCarrierLogin();
+    onClose();
+  };
 
   return (
     <>
@@ -176,8 +180,7 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
               onClick={async () => {
                 setAuthorizing(true);
                 try {
-                  await loginByCarrier();
-                  toast('已开通本机授权登录', 'success');
+                  if (await startCarrierLogin()) toast('已开通本机授权登录', 'success');
                 } catch (error) {
                   toast(error instanceof Error ? error.message : '授权失败', 'error');
                 } finally {
@@ -245,6 +248,7 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
         )}
       </Drawer>
 
+      <CarrierPhoneConfirmation prompt={carrierPrompt} />
       <HistoryPanel open={historyOpen} onClose={() => setHistoryOpen(false)} />
       <SourceManagerDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </>
