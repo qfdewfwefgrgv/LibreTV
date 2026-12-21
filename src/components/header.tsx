@@ -167,6 +167,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <HeaderLink href="/space" active={pathname === '/space'} className="hidden lg:inline-flex">
               探索宇宙
             </HeaderLink>
+            <HeaderLink href="/ocean" active={pathname === '/ocean'} className="hidden lg:inline-flex">
+              探索海洋
+            </HeaderLink>
             <HeaderLink href="/live" active={pathname === '/live'}>
               直播
             </HeaderLink>
@@ -203,6 +206,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
                 <div className="absolute right-0 top-full mt-1 w-36 rounded-lg border border-line bg-surface shadow-xl p-1 z-50 animate-fade-in">
                   {[
                     { href: '/space', label: '探索宇宙' },
+                    { href: '/ocean', label: '探索海洋' },
                     { href: '/game', label: '游戏中心' },
                     { href: '/ai', label: '拥抱AI' },
                     { href: '/comic', label: '漫画' },
