@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { SESSION_COOKIE, checkRateLimit, clearRateLimit, isPasswordConfigured, readCookie, sessionIdentityFromRequest } from '@/lib/auth';
 import { bindVerifiedPhone, getOAuthUser } from '@/lib/account-db';
+import { safeCarrierCodes, safeCarrierRequestId } from '@/lib/carrier-diagnostics';
 import {
   CARRIER_CHALLENGE_SECONDS,
   CARRIER_COOKIE,
@@ -67,6 +68,8 @@ export async function POST(req: Request) {
     spToken?: unknown;
     sdkStage?: unknown;
     sdkCode?: unknown;
+    sdkCarrierCodes?: unknown;
+    sdkRequestId?: unknown;
   } | null;
   if (body?.stage === 'prepare') {
     if (!checkRateLimit(limitKey)) return fail('授权尝试次数过多，请稍后重试', 429);
@@ -99,7 +102,9 @@ export async function POST(req: Request) {
     attempts.delete(challenge);
     if (body.sdkStage === 'availability' || body.sdkStage === 'authorization' || body.sdkStage === 'closed') {
       const code = typeof body.sdkCode === 'string' && /^600\d{3}$/.test(body.sdkCode) ? body.sdkCode : 'none';
-      console.info('[carrier] H5 SDK ended', body.sdkStage, code);
+      const carrierCodes = safeCarrierCodes(body.sdkCarrierCodes);
+      const requestId = safeCarrierRequestId(body.sdkRequestId);
+      console.info('[carrier] H5 SDK ended', body.sdkStage, code, `operators=${carrierCodes.join(',') || 'none'}`, `requestId=${requestId ?? 'none'}`);
     }
     return json({ success: true });
   }

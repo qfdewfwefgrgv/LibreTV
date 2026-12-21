@@ -1,4 +1,5 @@
 import type { SessionUser } from './types';
+import { getSdkDiagnostics } from './carrier-diagnostics';
 
 interface CarrierResult {
   code?: string | number;
@@ -52,12 +53,15 @@ export async function loginByCarrier(
   }>({ stage: 'prepare' }, { signal });
   let confirmed = false;
   let sdkStage: 'availability' | 'authorization' = 'availability';
-  let sdkReport: { sdkStage: 'availability' | 'authorization' | 'closed'; sdkCode?: string } | undefined;
+  let sdkReport: ({
+    sdkStage: 'availability' | 'authorization' | 'closed';
+    sdkCode?: string;
+  } & ReturnType<typeof getSdkDiagnostics>) | undefined;
   const sdkFailure = (result?: unknown) => {
     const rawCode = result && typeof result === 'object' && 'code' in result ? result.code : result;
     const value = typeof rawCode === 'string' || typeof rawCode === 'number' ? String(rawCode) : '';
     const sdkCode = /^600\d{3}$/.test(value) && value !== '600000' ? value : undefined;
-    sdkReport = { sdkStage, sdkCode };
+    sdkReport = { sdkStage, sdkCode, ...getSdkDiagnostics(result) };
     const step = sdkStage === 'availability' ? '运营商鉴权' : '运营商授权';
     const message = sdkCode === '600015' ? `${step}超时` : `${step}失败`;
     return new Error(`${message}${sdkCode ? `（${sdkCode}）` : ''}，请用手机移动数据重试`);
