@@ -51,40 +51,58 @@ export async function loginByCarrier(
     accessToken: string; jwtToken: string; challenge: string;
   }>({ stage: 'prepare' }, { signal });
   let confirmed = false;
+  let sdkStage: 'availability' | 'authorization' = 'availability';
+  let sdkReport: { sdkStage: 'availability' | 'authorization' | 'closed'; sdkCode?: string } | undefined;
+  const sdkFailure = (result?: unknown) => {
+    const rawCode = result && typeof result === 'object' && 'code' in result ? result.code : result;
+    const value = typeof rawCode === 'string' || typeof rawCode === 'number' ? String(rawCode) : '';
+    const sdkCode = /^600\d{3}$/.test(value) && value !== '600000' ? value : undefined;
+    sdkReport = { sdkStage, sdkCode };
+    const step = sdkStage === 'availability' ? '运营商鉴权' : '运营商授权';
+    const message = sdkCode === '600015' ? `${step}超时` : `${step}失败`;
+    return new Error(`${message}${sdkCode ? `（${sdkCode}）` : ''}，请用手机移动数据重试`);
+  };
   try {
     // closeLoginPage 在官方 SDK 文档中提供，2.1.15 的类型声明遗漏了它。
     const server = new PhoneNumberServer() as InstanceType<typeof PhoneNumberServer> & { closeLoginPage(): void };
     let spToken: string | null;
     try {
       await waitForSdk<void>(signal, (resolve, reject) => {
-        const unavailable = () => reject(new Error('本机号码授权不可用，请开启手机移动数据后重试'));
         server.checkLoginAvailable({
           accessToken,
           jwtToken,
           success: (result) => {
             if (typeof result !== 'string' && String(result?.code) === '600000') resolve();
-            else unavailable();
+            else reject(sdkFailure(result));
           },
-          error: unavailable,
+          error: (result) => reject(sdkFailure(result)),
         });
       });
+      sdkStage = 'authorization';
       spToken = await waitForSdk<string | null>(signal, (resolve, reject) => {
         server.getLoginToken({
+          timeout: 10,
           success: (result: CarrierResult) => {
             if (String(result?.code) === '600000' && result.spToken) resolve(result.spToken);
-            else reject(new Error('运营商未能确认本机号码'));
+            else reject(sdkFailure(result));
           },
-          error: () => reject(new Error('本机号码授权失败，请重试')),
+          error: (result: unknown) => reject(sdkFailure(result)),
           watch: (status) => {
             if (Number(status) === 2) resolve(null);
           },
-          authPageOption: { navText: '本机号码授权', btnText: '同意并授权', isDialog: true, manualClose: true },
+          authPageOption: { navText: '本机号码授权', btnText: '同意授权并继续登录', isDialog: true, manualClose: true },
         });
       });
+    } catch (error) {
+      if (signal.aborted || sdkReport) throw error;
+      throw sdkFailure();
     } finally {
       try { server.closeLoginPage(); } catch { /* 授权页可能已主动关闭 */ }
     }
-    if (!spToken) return null;
+    if (!spToken) {
+      sdkReport = { sdkStage: 'closed' };
+      return null;
+    }
     const preview = await requestCarrier<CarrierPreview>({ stage: 'complete', challenge, spToken }, { signal });
     if (!/^1[3-9]\d\*{4}\d{4}$/.test(preview.maskedPhone) || !['login', 'bind'].includes(preview.action)) {
       throw new Error('未取得用于确认的号码，请重新授权');
@@ -95,6 +113,6 @@ export async function loginByCarrier(
     confirmed = true;
     return user;
   } finally {
-    if (!confirmed) void requestCarrier({ stage: 'cancel', challenge }, { keepalive: true }).catch(() => {});
+    if (!confirmed) void requestCarrier({ stage: 'cancel', challenge, ...sdkReport }, { keepalive: true }).catch(() => {});
   }
 }

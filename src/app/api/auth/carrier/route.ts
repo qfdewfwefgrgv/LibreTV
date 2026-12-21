@@ -61,7 +61,13 @@ export async function POST(req: Request) {
   const owner = sessionKey(req, cookies, session);
   const limitKey = `carrier:${clientIp(req)}`;
 
-  const body = await req.json().catch(() => null) as { stage?: unknown; challenge?: unknown; spToken?: unknown } | null;
+  const body = await req.json().catch(() => null) as {
+    stage?: unknown;
+    challenge?: unknown;
+    spToken?: unknown;
+    sdkStage?: unknown;
+    sdkCode?: unknown;
+  } | null;
   if (body?.stage === 'prepare') {
     if (!checkRateLimit(limitKey)) return fail('授权尝试次数过多，请稍后重试', 429);
     if (saved && attempts.get(saved)?.session === owner) attempts.delete(saved);
@@ -91,6 +97,10 @@ export async function POST(req: Request) {
 
   if (body.stage === 'cancel') {
     attempts.delete(challenge);
+    if (body.sdkStage === 'availability' || body.sdkStage === 'authorization' || body.sdkStage === 'closed') {
+      const code = typeof body.sdkCode === 'string' && /^600\d{3}$/.test(body.sdkCode) ? body.sdkCode : 'none';
+      console.info('[carrier] H5 SDK ended', body.sdkStage, code);
+    }
     return json({ success: true });
   }
   if (body.stage === 'complete') {
@@ -105,6 +115,7 @@ export async function POST(req: Request) {
       const phone = await verifyCarrierPhone(config, body.spToken);
       if (attempts.get(challenge) !== verifying || !verifyCarrierChallenge(challenge, saved)) return expired();
       attempts.set(challenge, { ...verifying, stage: 'verified', phone });
+      console.info('[carrier] Number verified, waiting for confirmation');
       return json({
         success: true,
         maskedPhone: `${phone.slice(0, 3)}****${phone.slice(-4)}`,
