@@ -52,10 +52,8 @@ export function Providers({ children }: { children: ReactNode }) {
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <ToastProvider>
-          {/* 全站常驻：下载事件监听（enqueueDownload）依赖它存在——
-              挂在 Header 里会让 /watch 等不渲染 Header 的页面派发的事件凭空丢失 */}
-          <GlobalDownloadManager />
           <AuthProvider>
+            <GlobalDownloadManager />
             {/* 账号云同步 + 追更后台检查：登录后常驻，不渲染任何 UI */}
             <CloudSyncBridge />
             {children}

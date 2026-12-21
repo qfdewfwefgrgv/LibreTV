@@ -2,11 +2,13 @@
 
 import { usePathname } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '@/lib/db';
+import { db, type DownloadTaskEntry } from '@/lib/db';
 import { cn } from '@/lib/utils';
 import { useAuth } from './auth';
 import { Icon } from './icon';
 import { requestShowDownloadManager } from './download-manager';
+import { detectSaveEnvironment } from '@/lib/download-saver';
+import { downloadAccountId, taskIsVisible } from '@/lib/download-storage';
 
 /**
  * 手机端常驻下载浮标（md 以下显示）。
@@ -17,15 +19,20 @@ import { requestShowDownloadManager } from './download-manager';
  */
 export function MobileDownloadPill() {
   const pathname = usePathname();
-  const { verified } = useAuth();
-  const tasks = useLiveQuery(() => db.downloads.orderBy('createdAt').reverse().toArray(), []);
+  const { verified, user } = useAuth();
+  const ownerId = downloadAccountId(verified, user);
+  const tasks = useLiveQuery<DownloadTaskEntry[]>(() => verified
+    ? db.downloads.orderBy('createdAt').reverse().toArray()
+    : Promise.resolve([]), [verified]);
 
   if (!verified || !tasks) return null;
 
-  const active = tasks.filter((t) => t.status === 'downloading');
-  const waiting = tasks.filter((t) => t.status === 'waiting');
-  const paused = tasks.filter((t) => t.status === 'paused');
-  const errored = tasks.filter((t) => t.status === 'error');
+  const env = detectSaveEnvironment();
+  const visibleTasks = tasks.filter((task) => taskIsVisible(task, env, ownerId));
+  const active = visibleTasks.filter((t) => t.status === 'downloading');
+  const waiting = visibleTasks.filter((t) => t.status === 'waiting');
+  const paused = visibleTasks.filter((t) => t.status === 'paused');
+  const errored = visibleTasks.filter((t) => t.status === 'error');
   if (active.length === 0 && waiting.length === 0 && paused.length === 0 && errored.length === 0) return null;
 
   const cur = active[0];

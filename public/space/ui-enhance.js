@@ -1340,7 +1340,7 @@
 
   /* ---------------- 全局事件 / 初始化 ---------------- */
   function registerServiceWorker() {
-    if (!('serviceWorker' in navigator) || location.protocol !== 'https:') return;
+    if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
     window.addEventListener('load', function () {
       navigator.serviceWorker.register('/sw.js').catch(function () {});
     });

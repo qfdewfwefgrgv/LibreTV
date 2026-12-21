@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Header } from '@/components/header';
@@ -14,13 +14,16 @@ import { useHideCornerActions } from '@/components/hide-corner';
 import {
   db,
   getDownloadedFileBlob,
+  listDownloadedFilesMeta,
   removeDownloadedFile,
   clearDownloadedFiles,
   removeFavorite,
   removeHistory,
   dismissFavoriteUpdate,
   upsertHistory,
+  type DownloadedFileMeta,
 } from '@/lib/db';
+import { downloadAccountId } from '@/lib/download-storage';
 import {
   checkFavoriteUpdates,
   describeFavoriteUpdates,
@@ -70,20 +73,10 @@ function writeFilePos(id: string, position: number): void {
 }
 
 export default function DownloadsPage() {
-  const { checked, verified, openLogin } = useAuth();
+  const { checked, verified, user, openLogin } = useAuth();
+  const ownerId = downloadAccountId(verified, user);
   const [tab, setTab] = useState<TabKey>('files');
 
-  // 只订阅元信息（游标逐条取字段），绝不把整包 Blob 读进内存
-  const files = useLiveQuery(async () => {
-    const out: { id: string; title: string; filename: string; mime: string; bytes: number; createdAt: number }[] = [];
-    await db.downloadedFiles
-      .orderBy('createdAt')
-      .reverse()
-      .each((r) => {
-        out.push({ id: r.id, title: r.title, filename: r.filename, mime: r.mime, bytes: r.bytes, createdAt: r.createdAt });
-      });
-    return out;
-  }, []);
   const favorites = useLiveQuery(() => db.favorites.orderBy('addedAt').reverse().toArray(), []);
   const history = useLiveQuery(() => db.history.orderBy('timestamp').reverse().limit(100).toArray(), []);
 
@@ -98,7 +91,7 @@ export default function DownloadsPage() {
           </h1>
         </div>
 
-        {checked && !verified ? (
+        {!checked ? <LoadingState /> : !verified ? (
           <div className="card p-8 text-center space-y-3">
             <p className="text-sm text-muted">登录后可查看本机的已下载影片、收藏与观看历史。</p>
             <button type="button" className="btn-primary btn-sm" onClick={() => openLogin()}>
@@ -133,7 +126,14 @@ export default function DownloadsPage() {
               })}
             </div>
 
-            {tab === 'files' && <FilesTab files={files} />}
+            {tab === 'files' && (
+              ownerId ? <FilesTab key={ownerId} ownerId={ownerId} /> : (
+                <div className="card p-8 text-center space-y-3">
+                  <p className="text-sm text-muted">请登录个人账号查看已下载的影片。</p>
+                  <button type="button" className="btn-primary btn-sm" onClick={openLogin}>登录</button>
+                </div>
+              )
+            )}
             {tab === 'favorites' && <FavoritesTab favorites={favorites} />}
             {tab === 'history' && <HistoryTab history={history} />}
           </>
@@ -144,35 +144,47 @@ export default function DownloadsPage() {
   );
 }
 
-type FileMeta = { id: string; title: string; filename: string; mime: string; bytes: number; createdAt: number };
-
 // —— 已下载 ——
 
-function FilesTab({ files }: { files: FileMeta[] | undefined }) {
+type PlayingFile = { id: string; url: string; title: string };
+
+function FilesTab({ ownerId }: { ownerId: string }) {
   const { toast } = useToast();
+  const files = useLiveQuery(() => listDownloadedFilesMeta(ownerId), [ownerId]);
   useHideCornerActions(Boolean(files && files.length > 0));
-  const [playing, setPlaying] = useState<{ id: string; url: string; title: string } | null>(null);
+  const [playing, setPlaying] = useState<PlayingFile | null>(null);
+  const activeFile = useRef<PlayingFile | null>(null);
+  const playRequest = useRef(0);
+  const mounted = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastSavedRef = useRef(0);
 
-  const closePlayer = useCallback(() => {
-    setPlaying((cur) => {
-      if (cur) {
-        const v = videoRef.current;
-        if (v && v.currentTime > 5) writeFilePos(cur.id, v.currentTime);
-        URL.revokeObjectURL(cur.url);
-      }
-      return null;
-    });
+  const releaseFile = useCallback(() => {
+    const current = activeFile.current;
+    if (!current) return;
+    activeFile.current = null;
+    const video = videoRef.current;
+    if (video) {
+      video.pause();
+      if (video.currentTime > 5) writeFilePos(current.id, video.currentTime);
+    }
+    URL.revokeObjectURL(current.url);
   }, []);
 
-  // 组件卸载（切标签 / 离页）时收掉播放器并 revoke，避免后台继续出声
-  useEffect(() => () => {
-    setPlaying((cur) => {
-      if (cur) URL.revokeObjectURL(cur.url);
-      return null;
-    });
-  }, []);
+  const closePlayer = () => {
+    playRequest.current += 1;
+    releaseFile();
+    setPlaying(null);
+  };
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      playRequest.current += 1;
+      releaseFile();
+    };
+  }, [releaseFile]);
 
   if (!files) return <LoadingState />;
 
@@ -181,7 +193,7 @@ function FilesTab({ files }: { files: FileMeta[] | undefined }) {
       <div className="card p-8 text-center space-y-2">
         <p className="text-sm text-content">片库里还没有已下载的影片</p>
         <p className="text-xs text-faint leading-relaxed">
-          在播放页点「下载本集」，下载完成后（开启「下载后同时存入片库」时）会出现在这里，可直接在线回看。
+          在 App 播放页点「下载本集」，下载完成后可回到这里播放。
           <br />
           手机 / 电脑浏览器还可以通过系统下载目录查看文件。
         </p>
@@ -194,18 +206,29 @@ function FilesTab({ files }: { files: FileMeta[] | undefined }) {
 
   const totalBytes = files.reduce((s, f) => s + (f.bytes || 0), 0);
 
-  const onPlay = async (f: FileMeta) => {
-    const blob = await getDownloadedFileBlob(f.id);
-    if (!blob) {
-      toast('文件已不存在，可能已被清理', 'error');
-      return;
+  const onPlay = async (f: DownloadedFileMeta) => {
+    const request = ++playRequest.current;
+    try {
+      const blob = await getDownloadedFileBlob(f.id, ownerId);
+      if (playRequest.current !== request) return;
+      if (!blob) throw new Error('文件缺失或不完整，请重新下载');
+      releaseFile();
+      lastSavedRef.current = 0;
+      const file = { id: f.id, url: URL.createObjectURL(blob), title: f.title };
+      activeFile.current = file;
+      setPlaying(file);
+    } catch {
+      if (playRequest.current === request) toast('无法读取影片，请检查文件或重新下载', 'error');
     }
-    setPlaying({ id: f.id, url: URL.createObjectURL(blob), title: f.title });
   };
 
-  const onExport = async (f: FileMeta) => {
-    const blob = await getDownloadedFileBlob(f.id);
-    if (!blob) return;
+  const onExport = async (f: DownloadedFileMeta) => {
+    const blob = await getDownloadedFileBlob(f.id, ownerId).catch(() => null);
+    if (!mounted.current) return;
+    if (!blob) {
+      toast('无法读取影片，请检查文件或重新下载', 'error');
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -217,17 +240,25 @@ function FilesTab({ files }: { files: FileMeta[] | undefined }) {
     toast(`《${f.title}》已交给浏览器下载`, 'success');
   };
 
-  const onDelete = async (f: FileMeta) => {
+  const onDelete = async (f: DownloadedFileMeta) => {
     closePlayer();
-    await removeDownloadedFile(f.id);
-    toast(`《${f.title}》已从片库删除`, 'info');
+    try {
+      await removeDownloadedFile(f.id, ownerId);
+      toast(`《${f.title}》已从片库删除`, 'info');
+    } catch {
+      toast('删除失败，请重试', 'error');
+    }
   };
 
   const onClear = async () => {
     if (!window.confirm(`确定删除片库里全部 ${files.length} 部影片？删除后不可恢复（不影响系统下载目录里的文件）。`)) return;
     closePlayer();
-    await clearDownloadedFiles();
-    toast('片库已清空', 'info');
+    try {
+      await clearDownloadedFiles(ownerId);
+      toast('片库已清空', 'info');
+    } catch {
+      toast('部分影片未能删除，请重试', 'error');
+    }
   };
 
   return (
@@ -301,11 +332,13 @@ function FilesTab({ files }: { files: FileMeta[] | undefined }) {
               </button>
             </div>
             <video
+              key={playing.url}
               ref={videoRef}
               src={playing.url}
               controls
               autoPlay
               playsInline
+              onError={() => toast('设备暂时无法播放此文件，可导出后用本机播放器打开', 'error')}
               className="max-h-[75vh] w-full rounded-lg bg-black"
               onLoadedMetadata={(e) => {
                 const v = e.currentTarget;

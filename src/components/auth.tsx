@@ -12,6 +12,8 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { api, onUnauthorized, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
+import { loginByCarrier } from '@/lib/carrier-login-client';
+import { detectSaveEnvironment } from '@/lib/download-saver';
 import type { AuthStatusResponse, SessionUser } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { useToast } from './toast';
@@ -34,6 +36,7 @@ interface AuthContextValue {
   user: SessionUser | null;
   /** /api/status 返回的应用版本（构建时从 package.json 注入） */
   version: string | null;
+  carrierAvailable: boolean;
   openLogin: () => void;
   logout: () => Promise<void>;
 }
@@ -44,6 +47,7 @@ const AuthContext = createContext<AuthContextValue>({
   setupRequired: false,
   user: null,
   version: null,
+  carrierAvailable: false,
   openLogin: () => {},
   logout: async () => {},
 });
@@ -145,7 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   return (
-    <AuthContext.Provider value={{ checked, verified, setupRequired, user, version, openLogin, logout }}>
+    <AuthContext.Provider value={{ checked, verified, setupRequired, user, version, carrierAvailable: capabilities?.carrier === true, openLogin, logout }}>
       {children}
       {modalOpen && (
         <LoginModal
@@ -444,6 +448,23 @@ function LoginModal({
     }
   };
 
+  const useCarrierLogin = capabilities?.carrier === true &&
+    typeof navigator !== 'undefined' &&
+    (detectSaveEnvironment() === 'app' || /Android|iPhone|iPad/i.test(navigator.userAgent));
+
+  const carrierLogin = async () => {
+    if (loading) return;
+    setError('');
+    setLoading(true);
+    try {
+      onSuccess(await loginByCarrier());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '本机号码授权失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const startProvider = async (provider: 'wechat' | 'qq', mode: 'direct' | 'qr') => {
     if (mode === 'qr') {
       setError('');
@@ -534,7 +555,7 @@ function LoginModal({
                 <a href={scan.url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-accent hover:underline">
                   在本机打开确认页
                 </a>
-                {error && <p className="text-sm text-danger mt-3">{error}</p>}
+                {error && <p role="alert" className="text-sm text-danger mt-3">{error}</p>}
               </div>
             ) : (
             <>
@@ -822,7 +843,7 @@ function LoginModal({
               </div>
               )}
 
-              {error && <p className="text-sm text-danger">{error}</p>}
+              {error && <p role="alert" className="text-sm text-danger">{error}</p>}
 
               <button type="submit" className="btn-primary w-full" disabled={loading}>
                 {loading
@@ -859,8 +880,13 @@ function LoginModal({
                   />
                   <path strokeLinecap="round" strokeWidth={1.8} d="M11 18h2" />
                 </svg>
-                本机一键登录
+                已绑定设备免密
               </button>
+              {useCarrierLogin && (
+                <button type="button" onClick={() => void carrierLogin()} disabled={loading} className="btn-ghost w-full">
+                  本机授权登录
+                </button>
+              )}
 
               <div className="grid grid-cols-2 gap-2">
                 <button type="button" onClick={() => startProvider('wechat', 'direct')} disabled={loading} className="btn-ghost w-full">

@@ -239,6 +239,49 @@ describe('runDownloadJob · 源站缺片与存储错误', () => {
     expect(progress.at(-1)?.status).toBe('done');
   });
 
+  it('支持文件写入时，先写出一段再请求下一段，即使有分片缓存也不保存双份影片', async () => {
+    const writeCache = vi.fn(async () => {});
+    stubCaches(writeCache);
+    const events: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('.m3u8')) return new Response(PLAYLIST);
+      events.push(url.split('/').at(-1)!);
+      return new Response(Uint8Array.of(0x47));
+    }));
+    const unsupported = vi.spyOn(AbortSignal, 'any').mockImplementation(() => {
+      throw new Error('旧 WebView 没有 AbortSignal.any');
+    });
+    try {
+      await runDownloadJob(jobOptions({
+        target: {
+          kind: 'app-library',
+          diskBacked: true,
+          write: async () => { events.push('write'); },
+          close: async () => {},
+          abort: async () => {},
+        },
+      }));
+    } finally {
+      unsupported.mockRestore();
+    }
+    expect(events).toEqual(['s0.ts', 'write', 's1.ts', 'write', 's2.ts', 'write']);
+    expect(writeCache).not.toHaveBeenCalled();
+  });
+
+  it('直链先用 Content-Length 检查配额，空间不足时不写入数据', async () => {
+    const write = vi.fn();
+    const prepare = vi.fn(async () => { throw new Error('设备存储空间不足'); });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(Uint8Array.of(1), {
+      headers: { 'content-type': 'video/mp4', 'content-length': '250000000' },
+    })));
+    await expect(runDownloadJob(jobOptions({
+      target: { kind: 'app-library', diskBacked: true, prepare, write, close: vi.fn(), abort: vi.fn() },
+    }))).rejects.toThrow('设备存储空间不足');
+    expect(prepare).toHaveBeenCalledWith(250000000);
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it('proxy 开启：m3u8 经 /api/proxy 拉取（直连被 CORS / 混合内容拦下时的兜底）', async () => {
     stubCaches();
     const calls: string[] = [];
@@ -289,6 +332,31 @@ describe('runDownloadJob · 源站缺片与存储错误', () => {
 });
 
 describe('runDownloadJob · 直链影片与自动代理回退', () => {
+  it('直链实际字节少于 Content-Length 时，不发布半成品', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(Uint8Array.of(1, 2), {
+      headers: { 'content-type': 'video/mp4', 'content-length': '5' },
+    })));
+    const close = vi.fn();
+    await expect(runDownloadJob(jobOptions({
+      target: { kind: 'app-library', write: vi.fn(), close, abort: vi.fn() },
+    }))).rejects.toThrow('影片下载不完整');
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('拒绝只返回文件一部分的 HTTP 206', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(Uint8Array.of(1, 2), {
+      status: 206,
+      headers: { 'content-type': 'video/mp4', 'content-range': 'bytes 0-1/8', 'content-length': '2' },
+    })));
+    const write = vi.fn();
+    const close = vi.fn();
+    await expect(runDownloadJob(jobOptions({
+      target: { kind: 'app-library', write, close, abort: vi.fn() },
+    }))).rejects.toThrow('源站只返回了部分影片');
+    expect(write).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it('直链 mp4（Content-Type: video/mp4）：按文件流直接写入保存目标，不走 m3u8 分片', async () => {
     stubCaches();
     const payload = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);

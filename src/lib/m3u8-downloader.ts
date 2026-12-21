@@ -165,6 +165,21 @@ class SegmentFetchError extends Error {
   }
 }
 
+async function readWithIdleTimeout(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const idle = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new SegmentFetchError(`读取超时（${SEGMENT_IDLE_TIMEOUT_MS / 1000}s 无数据）`, true)),
+      SEGMENT_IDLE_TIMEOUT_MS
+    );
+  });
+  try {
+    return await Promise.race([reader.read(), idle]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function readBodyIdle(
   res: Response,
   signal: AbortSignal,
@@ -179,19 +194,7 @@ async function readBodyIdle(
   let total = 0;
   try {
     for (;;) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const idle = new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new SegmentFetchError(`读取超时（${SEGMENT_IDLE_TIMEOUT_MS / 1000}s 无数据）`, true)),
-          SEGMENT_IDLE_TIMEOUT_MS
-        );
-      });
-      let result: ReadableStreamReadResult<Uint8Array>;
-      try {
-        result = await Promise.race([reader.read(), idle]);
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
-      }
+      const result = await readWithIdleTimeout(reader);
       if (result.done) break;
       if (result.value && result.value.byteLength) {
         chunks.push(result.value);
@@ -217,6 +220,13 @@ async function readBodyIdle(
   return out.buffer as ArrayBuffer;
 }
 
+function forwardAbort(source: AbortSignal, target: AbortController): () => void {
+  const abort = () => target.abort(source.reason);
+  if (source.aborted) abort();
+  else source.addEventListener('abort', abort, { once: true });
+  return () => source.removeEventListener('abort', abort);
+}
+
 async function fetchSegment(
   url: string,
   signal: AbortSignal,
@@ -226,25 +236,26 @@ async function fetchSegment(
   // 响应头超时：只在「还没拿到响应头」阶段计时，拿到头立刻撤掉——
   // 不能把定时中止信号一直挂在 fetch 上，否则慢速但持续有数据的响应体会被半路掐断
   const headerAbort = new AbortController();
+  const detach = forwardAbort(signal, headerAbort);
   const timer = setTimeout(
     () => headerAbort.abort(new DOMException(`响应头超时（${headerTimeoutMs / 1000}s 无响应）`, 'TimeoutError')),
     headerTimeoutMs
   );
-  let res: Response;
   try {
-    res = await fetch(url, {
-      signal: AbortSignal.any([headerAbort.signal, signal]),
-      headers: { Accept: '*/*' },
-    });
+    const res = await fetch(url, {
+      signal: headerAbort.signal, headers: { Accept: '*/*' },
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) {
+      void res.body?.cancel().catch(() => {});
+      // 5xx / 408 / 429 多为源站抖动或限流，其余 4xx 视为确定性失败。
+      const retryable = res.status >= 500 || res.status === 408 || res.status === 429;
+      throw new SegmentFetchError(`HTTP ${res.status}`, retryable);
+    }
+    return await readBodyIdle(res, signal, onActivity);
   } finally {
     clearTimeout(timer);
+    detach();
   }
-  if (!res.ok) {
-    // 5xx / 408 / 429 多为源站抖动或限流，值得退避重试；其余 4xx 视为确定性缺失
-    const retryable = res.status >= 500 || res.status === 408 || res.status === 429;
-    throw new SegmentFetchError(`HTTP ${res.status}`, retryable);
-  }
-  return readBodyIdle(res, signal, onActivity);
 }
 
 const TS_PACKET_SIZE = 188;
@@ -377,7 +388,7 @@ export interface DownloadJobOptions {
   stallMs?: number;
 }
 
-/** 无 Cache Storage 的降级：串行下载并立即写出，不落缓存（无断点、并发 1） */
+/** 按顺序下载并直接写出分片，省掉同时存放整部影片和缓存的空间。 */
 async function runStreamingJob(ctx: {
   parsed: ParsedPlaylist;
   format: 'TS' | 'MP4';
@@ -397,6 +408,7 @@ async function runStreamingJob(ctx: {
   for (let i = 1; i <= total; i++) {
     if (signal.aborted) return;
     await pause.waitIfPaused();
+    if (signal.aborted) return;
     const buffer = await fetchSegmentWithRetry(parsed.segments[i - 1].url, i, signal, playlistUrl);
     if (!buffer) return;
     let data: ArrayBuffer = buffer;
@@ -408,6 +420,7 @@ async function runStreamingJob(ctx: {
     else await target.write(new Uint8Array(data));
     report(i, total, 'downloading');
   }
+  if (signal.aborted) return;
   if (transmuxer) await transmuxer.finish();
   else await target.close();
 }
@@ -451,19 +464,31 @@ async function streamResponseToFile(
   const { signal, pause, target, report } = ctx;
   const body = res.body;
   if (!body) throw new Error('直链下载失败：响应为空');
-  const total = Number(res.headers.get('content-length') || 0) || 0;
+  const reportedSize = Number(res.headers.get('content-length') || 0);
+  const encoded = res.headers.get('content-encoding');
+  const total = (!encoded || encoded === 'identity') && Number.isSafeInteger(reportedSize) && reportedSize > 0 ? reportedSize : 0;
+  if (res.status === 206) {
+    const range = res.headers.get('content-range')?.match(/^bytes 0-(\d+)\/(\d+)$/i);
+    if (!range || Number(range[1]) + 1 !== Number(range[2]) || (total && Number(range[2]) !== total)) {
+      void body.cancel().catch(() => {});
+      throw new Error('源站只返回了部分影片，请更换来源后重试');
+    }
+  }
   const reader = body.getReader();
   let received = 0;
+  let finished = false;
   report(0, total, 'downloading');
   try {
+    await target.prepare?.(total);
     for (;;) {
-      if (signal.aborted) {
-        try { await reader.cancel(); } catch { /* 忽略 */ }
-        return;
-      }
+      if (signal.aborted) return;
       await pause.waitIfPaused();
-      const { done, value } = await reader.read();
-      if (done) break;
+      if (signal.aborted) return;
+      const { done, value } = await readWithIdleTimeout(reader);
+      if (done) {
+        finished = true;
+        break;
+      }
       if (!value || value.byteLength === 0) continue;
       await target.write(value);
       received += value.byteLength;
@@ -472,27 +497,56 @@ async function streamResponseToFile(
   } catch (err) {
     if (signal.aborted) return; // 用户取消：交由调用方按 aborted 处理
     throw err;
+  } finally {
+    if (!finished) void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
+  if (signal.aborted) return;
+  if (total && received !== total) throw new Error('影片下载不完整，请重试');
   await target.close();
   report(total || received, total || received, 'done');
 }
 
+/** 未标记类型的数据只读一个很短的前缀，避免把未知长度的影片读进内存。 */
+async function hasPlaylistHeader(response: Response): Promise<boolean> {
+  const reader = response.clone().body?.getReader();
+  if (!reader) return false;
+  const decoder = new TextDecoder();
+  let prefix = '';
+  try {
+    while (prefix.length < 1024) {
+      const { value, done } = await readWithIdleTimeout(reader);
+      if (done) break;
+      prefix += decoder.decode(value.subarray(0, 1024), { stream: true });
+      if (/#EXTM3U|#EXTINF/i.test(prefix)) return true;
+      if (/[^\s#]/.test(prefix) && !prefix.trimStart().startsWith('#')) return false;
+    }
+    return false;
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 /**
  * 执行一次整集下载。调用方（DownloadManager）负责：
- * 在用户手势内 pickSaveTarget、构造 AbortSignal/PauseResumeController、
+ * 选择保存目标、构造 AbortSignal/PauseResumeController、
  * 更新 Dexie 任务状态；本函数只负责解析 → 并发下载 → 顺序写出。
  */
 export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
-  const { taskId, url, format, signal, pause, onProgress, target } = opts;
-  // 采集源按连接限速，实测（哪吒·非凡源 3000k）8 路 ≈615KB/s、16 路 ≈837KB/s，
-  // 翻倍并发能带来约 +35% 聚合吞吐，再多就撞 IP 级限流，所以上限给到 24。
-  const concurrency = Math.min(Math.max(opts.concurrency ?? 16, 1), 24);
-
-  // 内部硬停控制器：任一 worker 判失败就掐掉其余 worker。否则 Promise.all 已经
-  // reject、任务早已标记失败，后台 worker 还在继续请求分片耗流量。与外部 signal
-  // 组合后，用户取消（外部 abort）的语义保持不变。
   const hardStop = new AbortController();
-  const jobSignal = AbortSignal.any([signal, hardStop.signal]);
+  const detach = forwardAbort(opts.signal, hardStop);
+  try {
+    await downloadWithSignal(opts, hardStop);
+  } finally {
+    detach();
+  }
+}
+
+async function downloadWithSignal(opts: DownloadJobOptions, hardStop: AbortController): Promise<void> {
+  const { taskId, url, format, pause, onProgress, target } = opts;
+  const concurrency = Math.min(Math.max(opts.concurrency ?? 16, 1), 24);
+  const jobSignal = hardStop.signal;
 
   const report = (current: number, total: number, status: DownloadProgress['status'], message?: string) => {
     onProgress({
@@ -544,10 +598,7 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
       // 无明确类型（octet-stream / text/plain 等）：大响应按直链文件算，小的看内容里有没有 #EXTM3U
       const len = Number(probe.headers.get('content-length') || 0);
       if (len > 2 * 1024 * 1024) kind = 'file';
-      else {
-        const txt = await probe.clone().text().catch(() => '');
-        kind = txt.includes('#EXTM3U') || txt.includes('#EXTINF') ? 'hls' : 'file';
-      }
+      else kind = (await hasPlaylistHeader(probe)) ? 'hls' : 'file';
     }
     if (kind === 'file') {
       // 手机/平板：直链影片不进内存，改成浏览器原生接管，本任务到此结束。
@@ -586,6 +637,7 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
 
   const total = parsed.segments.length;
   report(0, total, 'downloading');
+  await target.prepare?.(0);
 
   // —— AES key 预取 ——
   let aesKey: ArrayBuffer | undefined;
@@ -595,9 +647,8 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
     aesKey = await res.arrayBuffer();
   }
 
-  // —— 无 Cache Storage（HTTP 页面 / 老浏览器）：退化为串行「边下边写」 ——
-  // 没有断点、并发为 1，但功能可用；原先这条路径是直接失败的
-  if (!supportsChunkCache()) {
+  // 直写文件时无需同时保存整份分片缓存，旧环境仍可使用原来的缓存下载。
+  if (target.diskBacked || !supportsChunkCache()) {
     await runStreamingJob({ parsed, format, aesKey, target, pause, signal: jobSignal, total, report, playlistUrl });
     if (!jobSignal.aborted) report(total, total, 'done');
     return;

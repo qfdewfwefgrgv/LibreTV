@@ -13,6 +13,8 @@ import { isProxiedUri } from './m3u8';
 export interface SaveTarget {
   /** 'fs' = 磁盘直写；'memory' = 内存聚合后交给浏览器下载；'app-library' = 存入应用「已下载文件」 */
   kind: 'fs' | 'memory' | 'app-library';
+  diskBacked?: boolean;
+  prepare?(estimatedBytes: number): Promise<void>;
   write(data: Uint8Array): Promise<void>;
   close(): Promise<void>;
   abort(): Promise<void>;
@@ -47,7 +49,9 @@ export function isAppWebView(): boolean {
 
 export function detectSaveEnvironment(): SaveEnvironment {
   if (typeof navigator === 'undefined') return 'desktop';
-  if (isAppWebView()) return 'app';
+  if (isAppWebView() || (typeof window !== 'undefined' &&
+    (window.matchMedia?.('(display-mode: standalone)').matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone))) return 'app';
   // 有 FS Access（桌面 Chromium）→ 让用户选保存路径；
   // 手机/平板浏览器基本都没有该能力 → 走浏览器自带下载
   return supportsFileSystemAccess() ? 'desktop' : 'mobile';
@@ -119,6 +123,7 @@ export type PersistFileFn = (entry: {
  * 全程 JS 内存里只有一个分片，2GB 影片也不会把标签页撑爆。
  */
 export interface ChunkedPersist {
+  fileId?: string;
   writeChunk: (fileId: string, index: number, blob: Blob) => Promise<void>;
   finishMeta: (entry: {
     id: string;
@@ -232,7 +237,9 @@ function memoryTarget(
   const flush = async () => {
     if (done) return;
     done = true;
-    const blob = new Blob(chunks.map((c) => c.buffer as ArrayBuffer), { type: mimeOf(filename) });
+    const blob = new Blob(chunks.map(toBlobPart), { type: mimeOf(filename) });
+    if (!blob.size) throw new Error('没有收到视频数据');
+    chunks.length = 0;
     // 顺序要紧：先交给浏览器下载，再尝试镜像入库。
     // 反过来一旦写库抛错，用户会得到「下载完成」却一个文件都没有。
     triggerBrowserDownload(blob, filename);
@@ -304,7 +311,7 @@ export function appLibraryTarget(
   }
 
   // —— 边下边写：每攒够 CHUNK_BYTES 就落一片，内存里只留一个分片 ——
-  const fileId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const fileId = chunked.fileId ?? `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const pending: Uint8Array[] = [];
   let pendingBytes = 0;
   let totalBytes = 0;
@@ -326,6 +333,10 @@ export function appLibraryTarget(
 
   return {
     kind: 'app-library',
+    diskBacked: true,
+    async prepare(bytes) {
+      if (bytes > 0 && chunked.roomCheck && !(await chunked.roomCheck(bytes))) throw new StorageSpaceError();
+    },
     async write(data) {
       if (done) return;
       totalBytes += data.byteLength;

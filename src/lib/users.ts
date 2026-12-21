@@ -201,7 +201,8 @@ function uniqueUsername(base: string): string {
 export function registerVerifiedContact(
   channel: 'email' | 'sms',
   target: string,
-  password: string
+  password: string,
+  verifiedPhoneProvider?: string,
 ): { user?: StoredUser; error?: string } {
   ensureDeveloper();
   ensureAdmin();
@@ -226,7 +227,7 @@ export function registerVerifiedContact(
     createdAt: now,
   };
   try {
-    insertUser(user);
+    insertUser(user, verifiedPhoneProvider);
   } catch (err) {
     if (isUniqueConstraint(err, 'user_emails')) return { error: '该邮箱已注册' };
     if (isUniqueConstraint(err, 'user_phones')) return { error: '该手机号已注册' };

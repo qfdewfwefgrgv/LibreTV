@@ -57,6 +57,10 @@ export type DownloadStatus = 'waiting' | 'downloading' | 'paused' | 'completed' 
 
 export interface DownloadTaskEntry {
   id: string;
+  ownerId?: string;
+  destination?: 'app' | 'browser';
+  runId?: string;
+  leaseUntil?: number;
   /** 播放页 m3u8 地址（直连或代理形式，入队时的原样） */
   url: string;
   title: string;
@@ -81,6 +85,7 @@ export interface DownloadTaskEntry {
 export interface DownloadedFileEntry {
   /** 主键：`dl_<时间戳>_<随机串>` */
   id: string;
+  ownerId?: string;
   title: string;
   /** 文件名（含扩展名） */
   filename: string;
@@ -203,6 +208,9 @@ db.version(6).stores({
 // 下次同步把它推给服务端，避免另一台设备把已删数据又同步回来。
 db.version(7).stores({
   syncTombstones: 'key, kind, deletedAt',
+});
+db.version(8).stores({
+  downloadedFiles: 'id, createdAt, ownerId',
 });
 
 /** 本地账号数据变更事件：cloud-sync 监听后防抖推送（db.ts 不反向依赖云同步模块） */
@@ -386,20 +394,47 @@ export async function saveDownloadedFile(entry: DownloadedFileEntry): Promise<vo
   notifyDownloadedFilesChanged();
 }
 
+export async function completeAppDownload(
+  taskId: string,
+  runId: string,
+  entry: DownloadedFileEntry & { ownerId: string },
+  signal?: AbortSignal,
+): Promise<void> {
+  await db.transaction('rw', db.downloads, db.downloadedFiles, async () => {
+    const task = await db.downloads.get(taskId);
+    if (signal?.aborted || task?.runId !== runId || task.destination !== 'app' ||
+        task.ownerId !== entry.ownerId || entry.id !== runId) {
+      throw new DOMException('下载已经中断', 'AbortError');
+    }
+    await db.downloadedFiles.put(entry);
+    await db.downloads.update(taskId, {
+      status: 'completed', finished: task.total || task.finished, runId: undefined, leaseUntil: undefined, updatedAt: Date.now(),
+    });
+    if (signal?.aborted) throw new DOMException('下载已经中断', 'AbortError');
+  });
+  notifyDownloadedFilesChanged();
+}
+
 /** 列出已下载文件（含 blob，新→旧排序） */
-export async function listDownloadedFiles(): Promise<DownloadedFileEntry[]> {
-  const rows = await db.downloadedFiles.orderBy('createdAt').reverse().toArray();
-  return rows;
+export async function listDownloadedFiles(ownerId?: string): Promise<DownloadedFileEntry[]> {
+  if (!ownerId) return [];
+  const rows = await db.downloadedFiles.where('ownerId').equals(ownerId).toArray();
+  return rows.sort((a, b) => b.createdAt - a.createdAt);
 }
 
-export async function removeDownloadedFile(id: string): Promise<void> {
-  await Promise.all([db.downloadedFiles.delete(id), deleteDownloadedChunks(id)]);
+export async function removeDownloadedFile(id: string, ownerId?: string): Promise<void> {
+  if (!ownerId || (await db.downloadedFiles.get(id))?.ownerId !== ownerId) return;
+  await db.transaction('rw', db.downloadedFiles, db.downloadChunks, async () => {
+    await db.downloadedFiles.delete(id);
+    await deleteDownloadedChunks(id);
+  });
   notifyDownloadedFilesChanged();
 }
 
-export async function clearDownloadedFiles(): Promise<void> {
-  await Promise.all([db.downloadedFiles.clear(), db.downloadChunks.clear()]);
-  notifyDownloadedFilesChanged();
+export async function clearDownloadedFiles(ownerId?: string): Promise<void> {
+  if (!ownerId) return;
+  const ids = await db.downloadedFiles.where('ownerId').equals(ownerId).primaryKeys();
+  for (const id of ids) await removeDownloadedFile(id, ownerId);
 }
 
 /**
@@ -408,11 +443,11 @@ export async function clearDownloadedFiles(): Promise<void> {
  * 存了 5 部 2GB 影片就是 10GB，列表页必崩。这里用游标只挑元字段，
  * 播放时再按 id 单独取本体。
  */
-export async function listDownloadedFilesMeta(): Promise<DownloadedFileMeta[]> {
+export async function listDownloadedFilesMeta(ownerId: string): Promise<DownloadedFileMeta[]> {
   const out: DownloadedFileMeta[] = [];
   await db.downloadedFiles
-    .orderBy('createdAt')
-    .reverse()
+    .where('ownerId')
+    .equals(ownerId)
     .each((row) => {
       out.push({
         id: row.id,
@@ -423,7 +458,7 @@ export async function listDownloadedFilesMeta(): Promise<DownloadedFileMeta[]> {
         createdAt: row.createdAt,
       });
     });
-  return out;
+  return out.sort((a, b) => b.createdAt - a.createdAt);
 }
 
 /**
@@ -457,17 +492,19 @@ export async function countDownloadedChunks(fileId: string): Promise<number> {
 
 /** 按 id 取单个视频本体（供播放 / 导出，用完记得 revokeObjectURL）。
  * chunked 文件按 index 顺序把分片拼回一个 Blob —— 拼接只建立引用，不复制字节。 */
-export async function getDownloadedFileBlob(id: string): Promise<Blob | null> {
+export async function getDownloadedFileBlob(id: string, ownerId: string): Promise<Blob | null> {
   const row = await db.downloadedFiles.get(id);
-  if (!row) return null;
-  if (!row.chunked) return row.blob;
+  if (!ownerId || !row || row.ownerId !== ownerId) return null;
+  if (!row.chunked) return row.blob.size === row.bytes && row.bytes > 0 ? row.blob : null;
   const chunks = await db.downloadChunks.where('fileId').equals(id).sortBy('index');
   if (chunks.length === 0) return null;
   // 缺失分片会导致视频损坏：宁可明确报「文件不完整」，也不要拼出个能播一半的坏片
   if (row.chunkCount && chunks.length < row.chunkCount) return null;
   // 只取元信息记录的数量，忽略异常残留的多余分片
   const parts = row.chunkCount ? chunks.slice(0, row.chunkCount) : chunks;
-  return new Blob(parts.map((c) => c.blob), { type: row.mime });
+  if (parts.some((part, index) => part.index !== index)) return null;
+  const blob = new Blob(parts.map((c) => c.blob), { type: row.mime });
+  return blob.size === row.bytes && row.bytes > 0 ? blob : null;
 }
 
 /** 片库已占用字节数（游标累加元字段，不触碰 blob） */

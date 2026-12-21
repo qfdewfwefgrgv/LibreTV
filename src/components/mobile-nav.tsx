@@ -11,6 +11,8 @@ import { Icon, type IconName } from './icon';
 import { requestShowDownloadManager } from './download-manager';
 import { SourceManagerDrawer } from './source-manager';
 import { useFavoriteUpdateCount } from '@/lib/favorite-updates';
+import { loginByCarrier } from '@/lib/carrier-login-client';
+import { useToast } from './toast';
 
 /**
  * 手机底部导航（md 以上隐藏）：
@@ -113,7 +115,9 @@ export function MobileNav() {
 }
 
 function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { checked, verified, user, openLogin, logout } = useAuth();
+  const { checked, verified, user, carrierAvailable, openLogin, logout } = useAuth();
+  const { toast } = useToast();
+  const [authorizing, setAuthorizing] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const favoriteUpdates = useFavoriteUpdateCount();
@@ -164,6 +168,26 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
             value={verified ? (isGuest ? '访客' : name) : '未登录'}
             detail={verified ? <LoginInfo /> : undefined}
           />
+          {carrierAvailable && verified && role === 'user' && (
+            <button
+              type="button"
+              className="w-full px-3 py-2.5 text-left text-sm text-content hover:bg-hover"
+              disabled={authorizing}
+              onClick={async () => {
+                setAuthorizing(true);
+                try {
+                  await loginByCarrier();
+                  toast('已开通本机授权登录', 'success');
+                } catch (error) {
+                  toast(error instanceof Error ? error.message : '授权失败', 'error');
+                } finally {
+                  setAuthorizing(false);
+                }
+              }}
+            >
+              {authorizing ? '正在授权…' : '开通本机授权登录'}
+            </button>
+          )}
         </div>
 
         {/* 功能：历史 / 下载 / 已下载文件属账号数据，仅登录后可见 */}

@@ -6,6 +6,7 @@ import { getEnvLiveSources } from '@/lib/env-live-sources';
 import { getEnvSubscriptions } from '@/lib/env-subscriptions';
 import { getEnvRecommendSource } from '@/lib/env-recommend-source';
 import { getEnvImageMode } from '@/lib/env-image-mode';
+import { carrierAuthAvailable } from '@/lib/carrier-auth';
 
 export const runtime = 'nodejs';
 
@@ -17,6 +18,7 @@ function authCapabilities() {
     wechat: Boolean(process.env.WECHAT_APP_ID && process.env.WECHAT_APP_SECRET),
     qq: Boolean(process.env.QQ_APP_ID && process.env.QQ_APP_KEY),
     device: true,
+    carrier: carrierAuthAvailable(),
   };
 }
 

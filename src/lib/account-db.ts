@@ -249,6 +249,23 @@ export function linkOAuth(provider: string, openid: string, userId: string) {
     .run(provider, openid, userId, Date.now());
 }
 
+export function bindVerifiedPhone(user: StoredUser, phone: string, provider: string): void {
+  const database = getAccountDb();
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    if (!user.phone) {
+      const now = Date.now();
+      database.prepare('INSERT INTO user_phones (phone, user_id, verified_at, created_at) VALUES (?, ?, ?, ?)')
+        .run(phone, user.id, now, now);
+    }
+    linkOAuth(provider, phone, user.id);
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 export function getUserByPhone(phone: string): StoredUser | null {
   const value = normalizePhone(phone);
   if (!value) return null;
@@ -256,7 +273,7 @@ export function getUserByPhone(phone: string): StoredUser | null {
   return row ? rowToUser(row) : null;
 }
 
-export function insertUser(user: StoredUser) {
+export function insertUser(user: StoredUser, verifiedPhoneProvider?: string) {
   const database = getAccountDb();
   const insertAccount = database.prepare(
     `INSERT INTO users (id, username, password_hash, salt, role, created_at)
@@ -275,6 +292,7 @@ export function insertUser(user: StoredUser) {
     insertAccount.run(user.id, user.username, user.passwordHash, user.salt, user.role, user.createdAt);
     if (user.email) insertEmail.run(normalizeEmail(user.email), user.id, user.createdAt, user.createdAt);
     if (user.phone) insertPhone.run(normalizePhone(user.phone), user.id, user.createdAt, user.createdAt);
+    if (user.phone && verifiedPhoneProvider) linkOAuth(verifiedPhoneProvider, user.phone, user.id);
     database.exec('COMMIT');
   } catch (err) {
     database.exec('ROLLBACK');

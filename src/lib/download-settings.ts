@@ -26,15 +26,13 @@ export interface DownloadSettings {
 /** 镜像入库的单片体积上限：超过则只交给浏览器下载，避免撑爆配额 / 拖死标签页 */
 export const MIRROR_MAX_BYTES = 1024 * 1024 * 1024;
 
-export const DEFAULT_DOWNLOAD_SETTINGS: DownloadSettings = { proxy: false, libraryMirror: true };
+export const DEFAULT_DOWNLOAD_SETTINGS: DownloadSettings = { proxy: false, libraryMirror: false };
 
 export function normalizeDownloadSettings(input: unknown): DownloadSettings {
   const raw = (input ?? {}) as Partial<DownloadSettings>;
   return {
     proxy: raw.proxy === true,
-    // 旧配置（如 {"proxy":true}）没有该字段：按默认「开启」处理，
-    // 不能用 `=== true`，否则老用户升级后镜像入库会被静默关掉
-    libraryMirror: raw.libraryMirror === undefined ? true : raw.libraryMirror === true,
+    libraryMirror: raw.libraryMirror === true,
   };
 }
 

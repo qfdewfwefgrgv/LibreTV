@@ -1,9 +1,14 @@
-/* LibreTV 轻量 Service Worker：仅缓存静态壁纸与图标，其他请求全部走网络，避免缓存旧页面 */
-var LTRV_CACHE = 'ltrv-static-v15';
+/* 仅缓存静态资源。导航断网时提示恢复连接，以便验证登录。 */
+var LTRV_CACHE = 'ltrv-static-v18';
 var LTRV_CACHEABLE = /^\/(wallpapers|icons)\//;
+var LTRV_OFFLINE = '/offline-downloads.html';
 
 self.addEventListener('install', function (event) {
-  self.skipWaiting();
+  event.waitUntil(
+    caches.open(LTRV_CACHE).then(function (cache) {
+      return cache.add(new Request(LTRV_OFFLINE, { cache: 'reload' }));
+    }).then(function () { return self.skipWaiting(); })
+  );
 });
 
 self.addEventListener('activate', function (event) {
@@ -23,6 +28,14 @@ self.addEventListener('fetch', function (event) {
   var url;
   try { url = new URL(req.url); } catch (e) { return; }
   if (url.origin !== self.location.origin) return;
+  if (req.mode === 'navigate') {
+    event.respondWith(fetch(req).catch(function () {
+      return caches.match(LTRV_OFFLINE).then(function (offline) {
+        return offline || Response.error();
+      });
+    }));
+    return;
+  }
   if (!LTRV_CACHEABLE.test(url.pathname)) return;
   event.respondWith(
     caches.open(LTRV_CACHE).then(function (cache) {
