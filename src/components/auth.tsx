@@ -148,13 +148,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [toast, queryClient]
   );
 
+  const carrierOrigin = capabilities?.carrierOrigin;
+  const carrierLoginUrl = carrierOrigin && typeof window !== 'undefined' && window.location.origin !== carrierOrigin
+    ? `${carrierOrigin}/login`
+    : null;
+  const carrierAvailable = capabilities?.carrier === true && !carrierLoginUrl;
+
   return (
-    <AuthContext.Provider value={{ checked, verified, setupRequired, user, version, carrierAvailable: capabilities?.carrier === true, openLogin, logout }}>
+    <AuthContext.Provider value={{ checked, verified, setupRequired, user, version, carrierAvailable, openLogin, logout }}>
       {children}
       {modalOpen && (
         <LoginModal
           setupRequired={setupRequired}
           capabilities={capabilities}
+          carrierLoginUrl={carrierLoginUrl}
           onSuccess={handleLoginSuccess}
           onClose={() => setModalOpen(false)}
         />
@@ -176,11 +183,13 @@ const TABS: { key: LoginTab; label: string }[] = [
 function LoginModal({
   setupRequired,
   capabilities,
+  carrierLoginUrl,
   onSuccess,
   onClose,
 }: {
   setupRequired: boolean;
   capabilities?: AuthStatusResponse['authCapabilities'];
+  carrierLoginUrl: string | null;
   onSuccess: (user: SessionUser | null) => void;
   onClose: () => void;
 }) {
@@ -888,11 +897,13 @@ function LoginModal({
                 </svg>
                 已绑定设备免密
               </button>
-              {showCarrierLogin && (
+              {showCarrierLogin && (carrierLoginUrl ? (
+                <a href={carrierLoginUrl} className="btn-ghost w-full">前往本机号码授权</a>
+              ) : (
                 <button type="button" onClick={() => void carrierLogin()} disabled={loading} className="btn-ghost w-full">
                   本机授权登录
                 </button>
-              )}
+              ))}
 
               <div className="grid grid-cols-2 gap-2">
                 <button type="button" onClick={() => startProvider('wechat', 'direct')} disabled={loading} className="btn-ghost w-full">

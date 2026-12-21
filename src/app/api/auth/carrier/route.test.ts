@@ -7,6 +7,7 @@ import { closeAccountDb } from '@/lib/account-db';
 import { DEVICE_COOKIE, SESSION_COOKIE, signSessionFor } from '@/lib/auth';
 import { CARRIER_COOKIE } from '@/lib/carrier-auth';
 import { findByContact, registerUser, toIdentity } from '@/lib/users';
+import { GET as getStatus } from '../../status/route';
 import { POST } from './route';
 
 const origin = 'https://tv.example.com';
@@ -68,6 +69,14 @@ async function carrierSession(ip: string, phone: string, session = '', beforePho
 }
 
 describe('本机号码授权登录', () => {
+  it('公开配置的授权域名，供其他域名引导用户前往正确的入口', async () => {
+    const alternateOrigin = 'https://www.tv.example.com';
+    const status = await getStatus(new Request(`${alternateOrigin}/api/status`));
+    expect((await status.json()).authCapabilities).toMatchObject({ carrier: true, carrierOrigin: origin });
+    const response = await request(`192.0.2.${++client}`, { stage: 'prepare' }, '', alternateOrigin);
+    expect(response.status).toBe(403);
+  });
+
   it('取号阶段只返回脱敏号码，确认后才注册并使用运营商号码登录', async () => {
     const flow = await carrierSession(`192.0.2.${++client}`, '13900001234');
     expect((await flow.confirm()).status).toBe(409);

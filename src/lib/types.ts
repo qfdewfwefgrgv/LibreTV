@@ -142,6 +142,7 @@ export interface AuthStatusResponse {
     qq: boolean;
     device: boolean;
     carrier?: boolean;
+    carrierOrigin?: string;
   };
   /** 部署者通过 DEFAULT_SOURCES 环境变量预置的采集站（未配置时为空数组） */
   defaultSources: SourceConfig[];

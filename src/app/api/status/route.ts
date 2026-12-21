@@ -12,13 +12,15 @@ export const runtime = 'nodejs';
 
 /** 登录能力：前端据此把没开通的按钮变成「会说明原因」的按钮，而不是死按钮 */
 function authCapabilities() {
+  const carrier = carrierAuthConfig();
   return {
     email: isEmailConfigured(),
     sms: isSmsConfigured(),
     wechat: Boolean(process.env.WECHAT_APP_ID && process.env.WECHAT_APP_SECRET),
     qq: Boolean(process.env.QQ_APP_ID && process.env.QQ_APP_KEY),
     device: true,
-    carrier: Boolean(carrierAuthConfig()),
+    carrier: Boolean(carrier),
+    carrierOrigin: carrier?.origin,
   };
 }
 
