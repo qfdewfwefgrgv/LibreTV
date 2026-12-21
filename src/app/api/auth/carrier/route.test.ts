@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import DypnsClient from '@alicloud/dypnsapi20170525';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeAccountDb } from '@/lib/account-db';
 import { SESSION_COOKIE, signSessionFor } from '@/lib/auth';
@@ -22,7 +23,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeAccountDb();
-  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -38,27 +39,30 @@ function request(ip: string, body: object, cookie = '', requestOrigin = origin) 
 }
 
 async function carrierSession(ip: string, phone: string, session = '') {
-  const provider = vi.fn(async (_url: string, options: RequestInit) => {
-    const params = new URLSearchParams(String(options.body));
-    if (params.get('Action') === 'GetAuthToken') {
-      expect(params.get('SceneCode')).toBe('test-scene');
-      expect(params.get('BizType')).toBe('1');
-      return Response.json({ Code: 'OK', TokenInfo: { AccessToken: 'access', JwtToken: 'jwt' } });
+  vi.spyOn(DypnsClient.prototype, 'callApi').mockImplementation(async (params, input) => {
+    expect(params.protocol).toBe('HTTPS');
+    expect(params.method).toBe('POST');
+    if (params.action === 'GetAuthToken') {
+      expect(input.query).toEqual({
+        SceneCode: 'test-scene', BizType: '1', Origin: origin, Url: `${origin}/`,
+      });
+      return { statusCode: 200, body: { Code: 'OK', TokenInfo: { AccessToken: 'access', JwtToken: 'jwt' } } };
     }
-    expect(params.get('Action')).toBe('GetPhoneWithToken');
-    expect(params.get('SpToken')).toBe('carrier-proof');
-    expect(params.has('PhoneNumber')).toBe(false);
-    return Response.json({ Code: 'OK', Data: { Mobile: phone } });
+    expect(params.action).toBe('GetPhoneWithToken');
+    expect(input.query).toEqual({ SpToken: 'carrier-proof' });
+    return { statusCode: 200, body: { Code: 'OK', Data: { Mobile: phone } } };
   });
-  vi.stubGlobal('fetch', provider);
   const start = await request(ip, { stage: 'prepare' });
-  const challenge = (await start.json()).challenge as string;
+  expect(start.status).toBe(200);
+  const body = await start.json();
+  expect(body).toMatchObject({ success: true, accessToken: 'access', jwtToken: 'jwt' });
+  const challenge = body.challenge as string;
   expect(start.cookies.get(CARRIER_COOKIE)?.value).toBe(challenge);
   const complete = (extra = {}) => request(
     ip, { stage: 'complete', challenge, spToken: 'carrier-proof', ...extra },
     [`${CARRIER_COOKIE}=${challenge}`, session].filter(Boolean).join('; '),
   );
-  return { provider, challenge, complete };
+  return { complete };
 }
 
 describe('本机号码授权登录', () => {
@@ -75,8 +79,7 @@ describe('本机号码授权登录', () => {
   });
 
   it('拒绝跨站发起和缺少本机挑战的凭证', async () => {
-    const provider = vi.fn();
-    vi.stubGlobal('fetch', provider);
+    const provider = vi.spyOn(DypnsClient.prototype, 'callApi').mockRejectedValue(new Error('Unexpected provider request'));
     const ip = `192.0.2.${++client}`;
     expect((await request(ip, { stage: 'prepare' }, '', 'https://other.example')).status).toBe(403);
     expect((await request(ip, { stage: 'complete', challenge: 'forged', spToken: 'carrier-proof' })).status).toBe(400);

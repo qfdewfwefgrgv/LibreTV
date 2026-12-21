@@ -1,10 +1,9 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import DypnsClient, { GetAuthTokenRequest, GetPhoneWithTokenRequest } from '@alicloud/dypnsapi20170525';
+import { $OpenApiUtil } from '@alicloud/openapi-core';
 import { getSessionSecret } from './auth';
-import { percentEncode } from './aliyun-sms';
 
-const ENDPOINT = 'https://dypnsapi.aliyuncs.com/';
+const ENDPOINT = 'dypnsapi.aliyuncs.com';
 export const CARRIER_COOKIE = 'libretv_carrier_auth';
 export const CARRIER_CHALLENGE_SECONDS = 300;
 const CHALLENGE_PATTERN = /^[a-f0-9-]{36}\.\d+\.[A-Za-z0-9_=-]+$/;
@@ -22,11 +21,6 @@ export function carrierAuthConfig() {
   } catch {
     return null;
   }
-}
-
-export function carrierAuthAvailable(): boolean {
-  return Boolean(carrierAuthConfig() &&
-    existsSync(join(process.cwd(), 'public', 'vendor', 'numberAuth-web-sdk.js')));
 }
 
 type CarrierConfig = NonNullable<ReturnType<typeof carrierAuthConfig>>;
@@ -50,53 +44,26 @@ export function verifyCarrierChallenge(value: unknown, saved: string | null): bo
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-async function requestAliyun(
-  config: CarrierConfig,
-  action: 'GetAuthToken' | 'GetPhoneWithToken',
-  input: Record<string, string>,
-) {
-  const params: Record<string, string> = {
-    AccessKeyId: config.accessKeyId,
-    Action: action,
-    Format: 'JSON',
-    SignatureMethod: 'HMAC-SHA1',
-    SignatureNonce: randomUUID(),
-    SignatureVersion: '1.0',
-    Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-    Version: '2017-05-25',
-    ...input,
-  };
-  const canonical = Object.keys(params).sort()
-    .map((key) => `${percentEncode(key)}=${percentEncode(params[key])}`).join('&');
-  const inputToSign = `POST&${percentEncode('/')}&${percentEncode(canonical)}`;
-  const signature = createHmac('sha1', `${config.accessKeySecret}&`).update(inputToSign).digest('base64');
-  const response = await fetch(ENDPOINT, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: `${canonical}&Signature=${percentEncode(signature)}`,
-    signal: AbortSignal.timeout(10_000),
-    redirect: 'error',
-    cache: 'no-store',
-  });
-  if (!response.ok) throw new Error('号码认证服务暂时不可用');
-  const result = await response.json() as {
-    Code?: string;
-    TokenInfo?: { AccessToken?: string; JwtToken?: string };
-    Data?: { Mobile?: string | number };
-  } | null;
-  if (result?.Code !== 'OK') throw new Error('号码认证未完成，请重新授权');
-  return result;
+function createCarrierClient(config: CarrierConfig): DypnsClient {
+  return new DypnsClient(new $OpenApiUtil.Config({
+    endpoint: ENDPOINT,
+    accessKeyId: config.accessKeyId,
+    accessKeySecret: config.accessKeySecret,
+    connectTimeout: 5_000,
+    readTimeout: 10_000,
+  }));
 }
 
 export async function prepareCarrierLogin(config: CarrierConfig) {
-  const result = await requestAliyun(config, 'GetAuthToken', {
-    Url: `${config.origin}/`,
-    Origin: config.origin,
-    SceneCode: config.sceneCode,
-    BizType: '1',
-  });
-  const accessToken = result.TokenInfo?.AccessToken;
-  const jwtToken = result.TokenInfo?.JwtToken;
+  const client = createCarrierClient(config);
+  const { body } = await client.getAuthToken(new GetAuthTokenRequest({
+    url: `${config.origin}/`,
+    origin: config.origin,
+    sceneCode: config.sceneCode,
+    bizType: 1,
+  }));
+  if (body?.code !== 'OK') throw new Error('号码认证未完成，请重新授权');
+  const { accessToken, jwtToken } = body.tokenInfo ?? {};
   if (typeof accessToken !== 'string' || !accessToken || typeof jwtToken !== 'string' || !jwtToken) {
     throw new Error('号码认证服务未返回授权凭证');
   }
@@ -104,8 +71,10 @@ export async function prepareCarrierLogin(config: CarrierConfig) {
 }
 
 export async function verifyCarrierPhone(config: CarrierConfig, spToken: string): Promise<string> {
-  const { Data } = await requestAliyun(config, 'GetPhoneWithToken', { SpToken: spToken });
-  const phone = String(Data?.Mobile ?? '');
+  const client = createCarrierClient(config);
+  const { body } = await client.getPhoneWithToken(new GetPhoneWithTokenRequest({ spToken }));
+  if (body?.code !== 'OK') throw new Error('号码认证未完成，请重新授权');
+  const phone = String(body.data?.mobile ?? '');
   if (!/^1[3-9]\d{9}$/.test(phone)) throw new Error('号码认证服务没有返回有效手机号');
   return phone;
 }
