@@ -1007,6 +1007,7 @@
       { label: '分类导航', hint: '全部频道', act: function () { closeTools(); openSideNav(); } },
       { label: '刷新页面', hint: '重新加载', act: function () { closeTools(); if (!clickNative('刷新页面')) location.reload(); } },
       { label: '返回顶部', hint: '回到页首', act: function () { closeTools(); window.scrollTo({ top: 0, behavior: 'smooth' }); } },
+      { label: '地理工具', hint: 'Google 地图', act: function () { closeTools(); window.open('https://www.google.com/maps', '_blank', 'noopener,noreferrer'); } },
       { label: 'QQ 授权登录', hint: '官方', act: function () { closeTools(); location.href = '/api/auth/oauth/qq'; } },
       { label: '登录 / 注册', hint: '', id: 'ltrv-tool-account', full: true, act: accountAction }
     ];
