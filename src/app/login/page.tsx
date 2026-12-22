@@ -10,11 +10,11 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!checked) return;
-    if (!verified) openLogin();
-    const timer = window.setTimeout(() => {
+    if (verified) {
       router.replace('/');
-    }, 320);
-    return () => window.clearTimeout(timer);
+      return;
+    }
+    openLogin();
   }, [checked, verified, openLogin, router]);
 
   return (
