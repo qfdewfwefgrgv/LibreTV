@@ -474,7 +474,10 @@ function LoginModal({
       const identity = await startCarrierLogin();
       if (identity) onSuccess(identity);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '本机号码授权失败');
+      const msg = err instanceof Error ? err.message : '本机号码授权失败';
+      setTab('code');
+      setChannel('sms');
+      setError(`${msg}（若当前连接 Wi-Fi，可关闭 Wi-Fi 改用流量重试，或直接用短信验证码登录）`);
     } finally {
       setLoading(false);
     }
@@ -880,28 +883,11 @@ function LoginModal({
             </div>
 
             <div className="space-y-2">
-              <button
-                type="button"
-                onClick={deviceLogin}
-                disabled={loading}
-                className="btn-ghost w-full !border-accent/40 !text-accent"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={1.8}
-                    d="M9 3h6a2 2 0 012 2v14a2 2 0 01-2 2H9a2 2 0 01-2-2V5a2 2 0 012-2z"
-                  />
-                  <path strokeLinecap="round" strokeWidth={1.8} d="M11 18h2" />
-                </svg>
-                已绑定设备免密
-              </button>
               {showCarrierLogin && (carrierLoginUrl ? (
-                <a href={carrierLoginUrl} className="btn-ghost w-full">前往本机号码授权</a>
+                <a href={carrierLoginUrl} className="btn-ghost w-full !border-accent/40 !text-accent">前往本机号码一键登录</a>
               ) : (
-                <button type="button" onClick={() => void carrierLogin()} disabled={loading} className="btn-ghost w-full">
-                  本机授权登录
+                <button type="button" onClick={() => void carrierLogin()} disabled={loading} className="btn-ghost w-full !border-accent/40 !text-accent">
+                  本机号码一键登录
                 </button>
               ))}
 
