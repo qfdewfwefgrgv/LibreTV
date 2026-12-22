@@ -141,10 +141,13 @@ export async function POST(req: Request) {
     let user = getOAuthUser(PROVIDER, phone);
     if (!user) {
       const existing = findByContact('sms', phone);
-      if (existing && existing.id !== active?.id) {
-        return fail('请先登录已绑定该手机号的账号，再从「我的」开通本机号登录', 409);
-      }
-      if (active) {
+      if (existing && !active && existing.role === 'user') {
+        // 运营商核验通过的手机号已绑定普通账号时，直接关联并登录
+        bindVerifiedPhone(existing, phone, PROVIDER);
+        user = findById(existing.id);
+      } else if (existing && existing.id !== active?.id) {
+        return fail('请先退出当前账号，或使用原账号登录后再绑定此手机号', 409);
+      } else if (active) {
         if (active.role !== 'user' || (active.phone && active.phone !== phone)) {
           return fail('当前账号无法绑定此次授权的手机号', 409);
         }
