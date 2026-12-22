@@ -139,18 +139,16 @@ describe('本机号码授权登录', () => {
     expect(flow.provider.mock.calls.map(([params]) => params.action)).toEqual(['GetAuthToken', 'GetPhoneWithToken']);
   });
 
-  it('已填写手机号的旧账号必须先以该账号登录并完成绑定', async () => {
+  it('已填写手机号的旧普通账号经运营商核验后自动关联并登录', async () => {
     const phone = '13900005678';
     const { user: old } = registerUser('legacy-carrier', 'test-password', { channel: 'sms', target: phone });
     if (!old) throw new Error('未能创建测试账号');
     const guest = await carrierSession(`192.0.2.${++client}`, phone);
     expect((await guest.complete()).status).toBe(200);
-    expect((await guest.confirm()).status).toBe(409);
+    const res = await guest.confirm();
+    expect(res.status).toBe(200);
+    expect((await res.json()).user.sub).toBe(old.id);
 
-    const session = signSessionFor(toIdentity(old));
-    const binding = await carrierSession(`192.0.2.${++client}`, phone, `${SESSION_COOKIE}=${session.token}`);
-    expect(await (await binding.complete()).json()).toEqual({ success: true, maskedPhone: '139****5678', action: 'bind' });
-    expect((await binding.confirm()).status).toBe(200);
     const signedOut = await carrierSession(`192.0.2.${++client}`, phone);
     expect((await signedOut.complete()).status).toBe(200);
     expect((await (await signedOut.confirm()).json()).user.sub).toBe(old.id);
