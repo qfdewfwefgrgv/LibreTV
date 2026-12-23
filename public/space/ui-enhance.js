@@ -334,6 +334,11 @@
       'header.glass button,header.glass a{color:rgba(230,238,251,.84)!important}',
       'header.glass button:hover,header.glass a:hover{color:#fff!important}',
       'header.glass button:hover{background:rgba(255,255,255,.10)!important}',
+      /* 顶栏内弹出的主题下拉菜单（更多导航、分类、用户菜单、搜索历史）恢复高对比度文字与悬停态 */
+      'header.glass .bg-surface,header.glass .bg-surface-raised{color:rgb(var(--c-content))!important}',
+      'header.glass .bg-surface a,header.glass .bg-surface button,header.glass .bg-surface-raised a,header.glass .bg-surface-raised button{color:rgb(var(--c-content))!important}',
+      'header.glass .bg-surface a:hover,header.glass .bg-surface button:hover,header.glass .bg-surface-raised a:hover,header.glass .bg-surface-raised button:hover{color:rgb(var(--c-accent))!important;background:rgb(var(--c-hover))!important}',
+      'header.glass .bg-surface button[class*="hover:text-danger"]:hover,header.glass .bg-surface-raised button[class*="hover:text-danger"]:hover{color:rgb(var(--c-danger))!important}',
       'header.glass nav{gap:2px!important;margin-left:auto!important;min-width:0}',
       'header.glass nav > a{color:rgba(230,238,251,.76)!important;border-radius:9px;padding:6px 9px!important;font-size:13px!important;line-height:1.2}',
       'header.glass nav > a:hover{color:#fff!important;background:rgba(255,255,255,.12)!important}',
