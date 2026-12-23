@@ -3,7 +3,6 @@ import { recordVisit } from './account-db';
 import {
   DEVICE_COOKIE,
   SESSION_COOKIE,
-  signDeviceToken,
   signSessionFor,
   type SessionIdentity,
 } from './auth';
@@ -82,8 +81,7 @@ export function createSession(identity: SessionIdentity, req: Request, method: s
     // 访客记录写失败不影响登录
   }
   const session = signSessionFor(identity);
-  const device = signDeviceToken(identity);
-  return { session, device, secure: cookieSecure(req) };
+  return { session, secure: cookieSecure(req) };
 }
 
 export function writeSessionCookies(
@@ -97,11 +95,13 @@ export function writeSessionCookies(
     maxAge: Math.floor((packed.session.expiresAt - Date.now()) / 1000),
     path: '/',
   });
-  res.cookies.set(DEVICE_COOKIE, packed.device.token, {
+  // 不再签发 180 天本机免密设备凭证，并主动清理旧版浏览器残留，
+  // 防止同一设备上曾经登录过的管理员或他人账号被一键免密接管。
+  res.cookies.set(DEVICE_COOKIE, '', {
     httpOnly: true,
     sameSite: 'lax',
     secure: packed.secure,
-    maxAge: Math.floor((packed.device.expiresAt - Date.now()) / 1000),
+    maxAge: 0,
     path: '/',
   });
 }

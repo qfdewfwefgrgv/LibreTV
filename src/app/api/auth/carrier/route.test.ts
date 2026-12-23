@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { closeAccountDb } from '@/lib/account-db';
 import { DEVICE_COOKIE, SESSION_COOKIE, signSessionFor } from '@/lib/auth';
 import { CARRIER_COOKIE } from '@/lib/carrier-auth';
-import { findByContact, registerUser, toIdentity } from '@/lib/users';
+import { findByContact, ensureAdmin, registerUser, toIdentity } from '@/lib/users';
 import { GET as getStatus } from '../../status/route';
 import { POST } from './route';
 
@@ -152,5 +152,18 @@ describe('本机号码授权登录', () => {
     const signedOut = await carrierSession(`192.0.2.${++client}`, phone);
     expect((await signedOut.complete()).status).toBe(200);
     expect((await (await signedOut.confirm()).json()).user.sub).toBe(old.id);
+  });
+
+  it('管理员或开发者已登录时在发起阶段即被拒绝，且不会调用运营商接口', async () => {
+    const provider = vi.spyOn(DypnsClient.prototype, 'callApi').mockRejectedValue(new Error('Unexpected provider request'));
+    const admin = ensureAdmin();
+    const adminSession = signSessionFor(toIdentity(admin)).token;
+    const response = await request(
+      `192.0.2.${++client}`,
+      { stage: 'prepare' },
+      `${SESSION_COOKIE}=${adminSession}`
+    );
+    expect(response.status).toBe(403);
+    expect(provider).not.toHaveBeenCalled();
   });
 });

@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
 import {
+  DEVICE_COOKIE,
   SESSION_COOKIE,
   checkGuestCode,
   checkRateLimit,
   clearRateLimit,
-  readDeviceIdentity,
   sessionIdentityFromRequest,
   type SessionIdentity,
 } from '@/lib/auth';
@@ -102,21 +102,14 @@ export async function POST(req: Request) {
   ensureDeveloper();
   ensureAdmin();
 
-  // —— 本机一键登录：设备凭证本身即凭据，不再要求图形验证码 ——
+  // —— 停用旧版「本机设备 Cookie 免密登录」：防止共享设备/遗留 Cookie 直接以管理员或他人身份登录 ——
   if (mode === 'device') {
-    const device = readDeviceIdentity(req.headers.get('cookie'));
-    if (!device) {
-      return NextResponse.json(
-        { success: false, error: '本机尚未绑定账号，请先用密码或验证码登录一次' },
-        { status: 401 }
-      );
-    }
-    const stored = device.role === 'guest' ? null : findById(device.sub);
-    const identity: SessionIdentity = stored
-      ? toIdentity(stored)
-      : { sub: device.sub, username: device.username, role: device.role };
-    clearRateLimit(ip);
-    return withSession(identity, req, 'device');
+    const res = NextResponse.json(
+      { success: false, error: '本机免密登录已停用，请使用本机号码一键登录或账号密码登录' },
+      { status: 403 }
+    );
+    res.cookies.set(DEVICE_COOKIE, '', { httpOnly: true, sameSite: 'lax', maxAge: 0, path: '/' });
+    return res;
   }
 
   const password = String(body.password ?? '');
@@ -210,10 +203,16 @@ export async function POST(req: Request) {
     return withSession(toIdentity(user), req, 'admin');
   }
 
-  // login
+  // login：仅允许普通用户通过此入口登录，管理员/开发者必须走「管理员登录」
   const user = verifyCredentials(username, password);
   if (!user) {
     return NextResponse.json({ success: false, error: '用户名或密码错误' }, { status: 401 });
+  }
+  if (user.role === 'admin' || user.role === 'developer') {
+    return NextResponse.json(
+      { success: false, error: '管理员账号请使用「管理员登录」入口登录' },
+      { status: 403 }
+    );
   }
   clearRateLimit(ip);
   return withSession(toIdentity(user), req, 'password');
@@ -233,9 +232,10 @@ export async function GET(req: Request) {
   return NextResponse.json({ success: true, verified: true, user: identity });
 }
 
-/** DELETE：登出（保留设备凭证，方便下次一键登录） */
+/** DELETE：登出（同时清除会话 Cookie 与遗留设备 Cookie） */
 export async function DELETE() {
   const res = NextResponse.json({ success: true });
-  res.cookies.set(SESSION_COOKIE, '', { httpOnly: true, maxAge: 0, path: '/' });
+  res.cookies.set(SESSION_COOKIE, '', { httpOnly: true, sameSite: 'lax', maxAge: 0, path: '/' });
+  res.cookies.set(DEVICE_COOKIE, '', { httpOnly: true, sameSite: 'lax', maxAge: 0, path: '/' });
   return res;
 }

@@ -12,6 +12,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { api, onUnauthorized, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
+import { buildCarrierOriginUrl } from '@/lib/carrier-redirect';
 import { detectSaveEnvironment } from '@/lib/download-saver';
 import type { AuthStatusResponse, SessionUser } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -88,6 +89,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             })
             .catch(() => {});
         }
+        // 从非主域通过 ?auth=carrier 切回主域首页时，清理地址栏并直接在首页弹出登录框（不再跳 /login）
+        if (typeof window !== 'undefined') {
+          const url = new URL(window.location.href);
+          if (url.searchParams.get('auth') === 'carrier') {
+            url.searchParams.delete('auth');
+            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+            if (!s.verified) {
+              setModalOpen(true);
+            } else {
+              api
+                .me()
+                .then((r) => {
+                  if (cancelled) return;
+                  if (r.user?.role === 'admin' || r.user?.role === 'developer') {
+                    toast('当前已登录管理员账号，如需普通用户本机号码登录请先退出', 'info');
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+        }
       })
       .catch(() => {
         if (!cancelled) setChecked(true);
@@ -95,7 +117,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [queryClient]);
+  }, [queryClient, toast]);
 
   useEffect(
     () =>
@@ -149,10 +171,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const carrierOrigin = capabilities?.carrierOrigin;
-  const carrierLoginUrl = carrierOrigin && typeof window !== 'undefined' && window.location.origin !== carrierOrigin
-    ? `${carrierOrigin}/login`
-    : null;
-  const carrierAvailable = capabilities?.carrier === true && !carrierLoginUrl;
+  const carrierLoginUrl =
+    typeof window !== 'undefined' ? buildCarrierOriginUrl(carrierOrigin, window.location.origin) : null;
+  const isPrivilegedUser = user?.role === 'admin' || user?.role === 'developer';
+  const carrierAvailable = capabilities?.carrier === true && !carrierLoginUrl && !isPrivilegedUser;
 
   return (
     <AuthContext.Provider value={{ checked, verified, setupRequired, user, version, carrierAvailable, openLogin, logout }}>
@@ -447,21 +469,6 @@ function LoginModal({
     }
   };
 
-  const deviceLogin = async () => {
-    if (loading) return;
-    setError('');
-    setLoading(true);
-    try {
-      const r = await api.loginByDevice();
-      toast('本机免密登录成功', 'success');
-      onSuccess(r.user ?? null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '本机登录失败');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const showCarrierLogin = capabilities?.carrier === true &&
     typeof navigator !== 'undefined' &&
     (detectSaveEnvironment() === 'app' || /Android|iPhone|iPad/i.test(navigator.userAgent));
@@ -537,7 +544,7 @@ function LoginModal({
             <div className="flex items-start justify-between gap-3 mb-4">
               <div>
                 <h2 className="text-lg font-semibold text-content">登录 / 注册</h2>
-                <p className="text-xs text-muted mt-1">访客输入 libretv 即可进入，也可使用账号或本机免密</p>
+                <p className="text-xs text-muted mt-1">访客输入 libretv 即可进入，也可使用账号或本机号码登录</p>
               </div>
               <button
                 className="p-1.5 rounded-full text-muted hover:text-content hover:bg-hover"
@@ -876,6 +883,8 @@ function LoginModal({
               </button>
             </form>
 
+            {!adminMode && (
+            <>
             <div className="flex items-center gap-2 my-4">
               <span className="h-px flex-1 bg-line" />
               <span className="text-[11px] text-faint">其他方式</span>
@@ -884,7 +893,7 @@ function LoginModal({
 
             <div className="space-y-2">
               {showCarrierLogin && (carrierLoginUrl ? (
-                <a href={carrierLoginUrl} className="btn-ghost w-full !border-accent/40 !text-accent">前往本机号码一键登录</a>
+                <a href={carrierLoginUrl} className="btn-ghost w-full !border-accent/40 !text-accent">前往主域名完成本机号码一键登录</a>
               ) : (
                 <button type="button" onClick={() => void carrierLogin()} disabled={loading} className="btn-ghost w-full !border-accent/40 !text-accent">
                   本机号码一键登录
@@ -908,22 +917,22 @@ function LoginModal({
               <p className="text-[11px] leading-relaxed text-faint">
                 授权登录会跳到微信或 QQ，用手机上已经登录的账号确认。没有完成授权不会登录成功。
               </p>
-              {!adminMode && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAdminMode(true);
-                    setPendingSetup(null);
-                    setError('');
-                    setPassword('');
-                    setUsername('');
-                  }}
-                  className="btn-ghost w-full"
-                >
-                  管理员登录
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminMode(true);
+                  setPendingSetup(null);
+                  setError('');
+                  setPassword('');
+                  setUsername('');
+                }}
+                className="btn-ghost w-full"
+              >
+                管理员登录
+              </button>
             </div>
+            </>
+            )}
 
             <div className="mt-4 flex items-center justify-end">
               <span className="text-[11px] text-faint">登录即表示同意仅用于本站访问</span>

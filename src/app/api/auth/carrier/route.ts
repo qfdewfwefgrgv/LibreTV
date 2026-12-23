@@ -59,6 +59,12 @@ export async function POST(req: Request) {
   const cookies = req.headers.get('cookie');
   const saved = readCookie(cookies, CARRIER_COOKIE);
   const session = sessionIdentityFromRequest(req);
+  const sessionAccount = session && session.role !== 'guest' ? findById(session.sub) : null;
+  const isPrivilegedSession =
+    session?.role === 'admin' ||
+    session?.role === 'developer' ||
+    sessionAccount?.role === 'admin' ||
+    sessionAccount?.role === 'developer';
   const owner = sessionKey(req, cookies, session);
   const limitKey = `carrier:${clientIp(req)}`;
 
@@ -72,6 +78,9 @@ export async function POST(req: Request) {
     sdkRequestId?: unknown;
   } | null;
   if (body?.stage === 'prepare') {
+    if (isPrivilegedSession) {
+      return fail('管理员账号不可使用本机号码一键登录或绑定，请先退出管理员账号', 403);
+    }
     if (!checkRateLimit(limitKey)) return fail('授权尝试次数过多，请稍后重试', 429);
     if (saved && attempts.get(saved)?.session === owner) attempts.delete(saved);
     if (attempts.size >= MAX_ATTEMPTS) return fail('号码授权繁忙，请稍后重试', 503);
@@ -109,6 +118,10 @@ export async function POST(req: Request) {
     return json({ success: true });
   }
   if (body.stage === 'complete') {
+    if (isPrivilegedSession) {
+      attempts.delete(challenge);
+      return fail('管理员账号不可使用本机号码一键登录或绑定，请先退出管理员账号', 403);
+    }
     if (attempt.stage !== 'prepared') return fail('号码授权已提交，请重新授权', 409);
     if (typeof body.spToken !== 'string' || !body.spToken.trim() || body.spToken.length > 8192) {
       return fail('没有收到运营商授权凭证，请重新授权');
@@ -134,6 +147,9 @@ export async function POST(req: Request) {
 
   if (attempt.stage !== 'verified') return fail('请先完成运营商号码授权', 409);
   attempts.delete(challenge);
+  if (isPrivilegedSession) {
+    return fail('管理员账号不可使用本机号码一键登录或绑定，请先退出管理员账号', 403);
+  }
   const { phone } = attempt;
   try {
     const active = session && session.role !== 'guest' ? findById(session.sub) : null;
@@ -141,6 +157,9 @@ export async function POST(req: Request) {
     let user = getOAuthUser(PROVIDER, phone);
     if (!user) {
       const existing = findByContact('sms', phone);
+      if (existing && (existing.role === 'admin' || existing.role === 'developer')) {
+        return fail('管理员账号不可通过本机号码一键登录，请使用管理员登录入口', 403);
+      }
       if (existing && !active && existing.role === 'user') {
         // 运营商核验通过的手机号已绑定普通账号时，直接关联并登录
         bindVerifiedPhone(existing, phone, PROVIDER);
@@ -157,6 +176,9 @@ export async function POST(req: Request) {
         const registered = registerVerifiedContact('sms', phone, randomBytes(24).toString('base64url'), PROVIDER);
         user = registered.user ?? null;
       }
+    }
+    if (user && (user.role === 'admin' || user.role === 'developer')) {
+      return fail('管理员账号不可通过本机号码一键登录，请使用管理员登录入口', 403);
     }
     if (!user || user.role !== 'user' || (active && user.id !== active.id)) {
       return fail('请先退出当前账号，再用此号码登录', 409);

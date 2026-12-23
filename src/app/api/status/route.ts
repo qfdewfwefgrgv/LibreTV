@@ -18,7 +18,7 @@ function authCapabilities() {
     sms: isSmsConfigured(),
     wechat: Boolean(process.env.WECHAT_APP_ID && process.env.WECHAT_APP_SECRET),
     qq: Boolean(process.env.QQ_APP_ID && process.env.QQ_APP_KEY),
-    device: true,
+    device: false,
     carrier: Boolean(carrier),
     carrierOrigin: carrier?.origin,
   };
