@@ -6,20 +6,6 @@ interface CarrierResult {
   spToken?: string;
 }
 
-export interface CarrierPreview {
-  maskedPhone: string;
-  prefix: string;
-  suffix: string;
-  action: 'login' | 'bind';
-}
-
-interface RawCarrierPreview {
-  maskedPhone: string;
-  prefix?: string;
-  suffix?: string;
-  action: 'login' | 'bind';
-}
-
 async function requestCarrier<T>(body: object, options?: Pick<RequestInit, 'signal' | 'keepalive'>): Promise<T> {
   const response = await fetch('/api/auth/carrier', {
     method: 'POST',
@@ -49,11 +35,8 @@ function waitForSdk<T>(
 }
 
 export async function loginByCarrier(
-  confirmPhone: (
-    preview: CarrierPreview,
-    verifyMiddle4: (middle4: string) => Promise<SessionUser>,
-  ) => Promise<SessionUser | null>,
   signal: AbortSignal,
+  onSdkDialogChange?: (open: boolean) => void,
 ): Promise<SessionUser | null> {
   // SDK 依赖 window，只在浏览器发起授权时加载。
   const { PhoneNumberServer } = await import('aliyun_numberauthsdk_web').catch(() => {
@@ -63,7 +46,7 @@ export async function loginByCarrier(
   const { accessToken, jwtToken, challenge } = await requestCarrier<{
     accessToken: string; jwtToken: string; challenge: string;
   }>({ stage: 'prepare' }, { signal });
-  let confirmed = false;
+  let completed = false;
   let sdkStage: 'availability' | 'authorization' = 'availability';
   let sdkReport: ({
     sdkStage: 'availability' | 'authorization' | 'closed';
@@ -95,6 +78,7 @@ export async function loginByCarrier(
         });
       });
       sdkStage = 'authorization';
+      onSdkDialogChange?.(true);
       spToken = await waitForSdk<string | null>(signal, (resolve, reject) => {
         server.getLoginToken({
           timeout: 10,
@@ -106,40 +90,27 @@ export async function loginByCarrier(
           watch: (status) => {
             if (Number(status) === 2) resolve(null);
           },
-          authPageOption: { navText: '本机号码授权', btnText: '同意授权并继续登录', isDialog: true, manualClose: true },
+          authPageOption: { navText: '本机授权登录', btnText: '同意授权并登录', isDialog: true, manualClose: true },
         });
       });
     } catch (error) {
       if (signal.aborted || sdkReport) throw error;
       throw sdkFailure();
     } finally {
+      onSdkDialogChange?.(false);
       try { server.closeLoginPage(); } catch { /* 授权页可能已主动关闭 */ }
     }
     if (!spToken) {
       sdkReport = { sdkStage: 'closed' };
       return null;
     }
-    const rawPreview = await requestCarrier<RawCarrierPreview>({ stage: 'complete', challenge, spToken }, { signal });
-    if (!/^1[3-9]\d\*{4}\d{4}$/.test(rawPreview.maskedPhone) || !['login', 'bind'].includes(rawPreview.action)) {
-      throw new Error('未取得用于确认的号码，请重新授权');
-    }
-    const preview: CarrierPreview = {
-      maskedPhone: rawPreview.maskedPhone,
-      prefix: rawPreview.prefix ?? rawPreview.maskedPhone.slice(0, 3),
-      suffix: rawPreview.suffix ?? rawPreview.maskedPhone.slice(-4),
-      action: rawPreview.action,
-    };
-    const verifyMiddle4 = async (middle4: string): Promise<SessionUser> => {
-      signal.throwIfAborted();
-      const { user } = await requestCarrier<{ user: SessionUser }>(
-        { stage: 'confirm', challenge, middle4 },
-        { signal },
-      );
-      confirmed = true;
-      return user;
-    };
-    return await confirmPhone(preview, verifyMiddle4);
+    const { user } = await requestCarrier<{ user: SessionUser }>(
+      { stage: 'complete', challenge, spToken },
+      { signal },
+    );
+    completed = true;
+    return user;
   } finally {
-    if (!confirmed) void requestCarrier({ stage: 'cancel', challenge, ...sdkReport }, { keepalive: true }).catch(() => {});
+    if (!completed) void requestCarrier({ stage: 'cancel', challenge, ...sdkReport }, { keepalive: true }).catch(() => {});
   }
 }

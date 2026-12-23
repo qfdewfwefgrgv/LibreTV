@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import DypnsClient from '@alicloud/dypnsapi20170525';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { closeAccountDb } from '@/lib/account-db';
+import { closeAccountDb, updateUserRole } from '@/lib/account-db';
 import { DEVICE_COOKIE, SESSION_COOKIE, signSessionFor } from '@/lib/auth';
 import { CARRIER_COOKIE } from '@/lib/carrier-auth';
 import { findByContact, ensureAdmin, registerUser, toIdentity } from '@/lib/users';
@@ -61,11 +61,10 @@ async function carrierSession(ip: string, phone: string, session = '', beforePho
   const challenge = body.challenge as string;
   expect(start.cookies.get(CARRIER_COOKIE)?.value).toBe(challenge);
   const cookies = [`${CARRIER_COOKIE}=${challenge}`, session].filter(Boolean).join('; ');
-  const complete = () => request(ip, { stage: 'complete', challenge, spToken: 'carrier-proof' }, cookies);
-  const confirm = (extra: Record<string, unknown> = {}, confirmCookies = cookies) =>
-    request(ip, { stage: 'confirm', challenge, ...extra }, confirmCookies);
+  const complete = (overrideCookies = cookies) =>
+    request(ip, { stage: 'complete', challenge, spToken: 'carrier-proof' }, overrideCookies);
   const cancel = () => request(ip, { stage: 'cancel', challenge }, cookies);
-  return { complete, confirm, cancel, provider, challenge };
+  return { complete, cancel, provider, challenge };
 }
 
 describe('本机号码授权登录', () => {
@@ -77,70 +76,51 @@ describe('本机号码授权登录', () => {
     expect(response.status).toBe(403);
   });
 
-  it('取号阶段只返回前3位和后4位，用户输入中间4位核验通过后直接以访客身份登录且不暴露库内账号', async () => {
-    const flow = await carrierSession(`192.0.2.${++client}`, '13945671234');
-    expect((await flow.confirm({ middle4: '4567' })).status).toBe(409);
+  it('首次本机授权一步自动建号并以普通用户身份登录，且不允许重放同一挑战', async () => {
+    const phone = '13945671234';
+    const flow = await carrierSession(`192.0.2.${++client}`, phone);
 
-    const preview = await flow.complete();
-    expect(preview.status).toBe(200);
-    expect(preview.cookies.get(SESSION_COOKIE)).toBeUndefined();
-    expect(preview.cookies.get(DEVICE_COOKIE)).toBeUndefined();
-    expect(await preview.json()).toEqual({
-      success: true,
-      maskedPhone: '139****1234',
-      prefix: '139',
-      suffix: '1234',
-      action: 'login',
-    });
-    expect(findByContact('sms', '13945671234')).toBeNull();
-    expect((await flow.complete()).status).toBe(409);
-
-    // 未填或填错中间 4 位时拒绝登录，但允许用户继续重试
-    const missing = await flow.confirm({});
-    expect(missing.status).toBe(400);
-    expect(missing.cookies.get(SESSION_COOKIE)).toBeUndefined();
-
-    const wrong = await flow.confirm({ middle4: '0000' });
-    expect(wrong.status).toBe(400);
-    expect(wrong.cookies.get(SESSION_COOKIE)).toBeUndefined();
-
-    // 填对中间 4 位后直接以访客身份登录，不写入或接管普通用户账号，且清理设备 Cookie
-    const response = await flow.confirm({ middle4: '4567', phone: '13900009876' });
+    const response = await flow.complete();
     expect(response.status).toBe(200);
     expect(response.cookies.get(SESSION_COOKIE)?.value).toBeTruthy();
     expect(response.cookies.get(DEVICE_COOKIE)?.maxAge).toBe(0);
-    expect(await response.json()).toEqual({
-      success: true,
-      user: { sub: 'guest', username: '访客', role: 'guest' },
-    });
-    expect(findByContact('sms', '13945671234')).toBeNull();
-    expect(findByContact('sms', '13900009876')).toBeNull();
-    expect((await flow.confirm({ middle4: '4567' })).status).toBe(400);
+    expect(response.cookies.get(CARRIER_COOKIE)?.maxAge).toBe(0);
+
+    const data = await response.json();
+    expect(data.success).toBe(true);
+    expect(data.user.role).toBe('user');
+    expect(data.user.sub).toBeTruthy();
+    expect(findByContact('sms', phone)?.id).toBe(data.user.sub);
+
+    // 同一挑战不能重复提交
+    expect((await flow.complete()).status).toBe(400);
   });
 
-  it('中间 4 位连续输错超过上限后立即作废本次授权挑战', async () => {
-    const flow = await carrierSession(`192.0.2.${++client}`, '13988771234');
-    expect((await flow.complete()).status).toBe(200);
-    for (let i = 0; i < 5; i++) {
-      expect((await flow.confirm({ middle4: '1111' })).status).toBe(400);
-    }
-    // 挑战已失效，再填正确数字也不能通过
-    expect((await flow.confirm({ middle4: '8877' })).status).toBe(400);
-  });
-
-  it('即使手机号已绑定已有账号，未登录态下本机核验也只以访客身份进入，避免越权访问他人账号', async () => {
+  it('手机号已绑定普通用户账号时，本机授权一步自动关联并登录该普通账号', async () => {
     const phone = '13955665678';
     const { user: old } = registerUser('legacy-carrier', 'test-password', { channel: 'sms', target: phone });
     if (!old) throw new Error('未能创建测试账号');
 
     const flow = await carrierSession(`192.0.2.${++client}`, phone);
-    expect((await flow.complete()).status).toBe(200);
-    const res = await flow.confirm({ middle4: '5566' });
+    const res = await flow.complete();
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
-      success: true,
-      user: { sub: 'guest', username: '访客', role: 'guest' },
-    });
+    expect(res.cookies.get(SESSION_COOKIE)?.value).toBeTruthy();
+    const data = await res.json();
+    expect(data.user.sub).toBe(old.id);
+    expect(data.user.username).toBe('legacy-carrier');
+    expect(data.user.role).toBe('user');
+  });
+
+  it('手机号属于管理员账号时严格拒绝本机一键登录，防止绕过管理员密码入口', async () => {
+    const phone = '13966778899';
+    const { user: promoted } = registerUser('carrier-admin', 'test-password', { channel: 'sms', target: phone });
+    if (!promoted) throw new Error('未能创建测试账号');
+    updateUserRole(promoted.id, 'admin');
+
+    const flow = await carrierSession(`192.0.2.${++client}`, phone);
+    const res = await flow.complete();
+    expect(res.status).toBe(403);
+    expect(res.cookies.get(SESSION_COOKIE)).toBeUndefined();
   });
 
   it('拒绝跨站发起和缺少本机挑战的凭证', async () => {
@@ -151,15 +131,14 @@ describe('本机号码授权登录', () => {
     expect(provider).not.toHaveBeenCalled();
   });
 
-  it('拒绝其他会话或浏览器确认，取消后不能再确认', async () => {
+  it('拒绝其他会话或浏览器提交，取消后不能再完成登录', async () => {
     const phone = '13900001122';
     const flow = await carrierSession(`192.0.2.${++client}`, phone);
-    expect((await flow.complete()).status).toBe(200);
-    expect((await flow.confirm({ middle4: '0000' }, '')).status).toBe(400);
+    expect((await flow.complete('')).status).toBe(400);
     const switched = signSessionFor({ sub: 'other', username: 'other', role: 'user' });
-    expect((await flow.confirm({ middle4: '0000' }, `${CARRIER_COOKIE}=${flow.challenge}; ${SESSION_COOKIE}=${switched.token}`)).status).toBe(400);
+    expect((await flow.complete(`${CARRIER_COOKIE}=${flow.challenge}; ${SESSION_COOKIE}=${switched.token}`)).status).toBe(400);
     expect((await flow.cancel()).status).toBe(200);
-    expect((await flow.confirm({ middle4: '0000' })).status).toBe(400);
+    expect((await flow.complete()).status).toBe(400);
     expect(findByContact('sms', phone)).toBeNull();
   });
 
@@ -178,28 +157,18 @@ describe('本机号码授权登录', () => {
     expect((await flow.cancel()).status).toBe(200);
     release();
     expect((await pending).status).toBe(400);
-    expect((await flow.confirm({ middle4: '0000' })).status).toBe(400);
+    expect(findByContact('sms', '13900003344')).toBeNull();
     expect(flow.provider.mock.calls.map(([params]) => params.action)).toEqual(['GetAuthToken', 'GetPhoneWithToken']);
   });
 
-  it('已登录普通用户核验中间 4 位后可将手机号绑定到自己当前账号', async () => {
+  it('已登录普通用户一步授权后可将手机号绑定到自己当前账号', async () => {
     const phone = '13922334455';
     const { user: activeUser } = registerUser('bind-user', 'test-password');
     if (!activeUser) throw new Error('未能创建测试账号');
     const token = signSessionFor(toIdentity(activeUser)).token;
 
     const flow = await carrierSession(`192.0.2.${++client}`, phone, `${SESSION_COOKIE}=${token}`);
-    const preview = await flow.complete();
-    expect(preview.status).toBe(200);
-    expect(await preview.json()).toEqual({
-      success: true,
-      maskedPhone: '139****4455',
-      prefix: '139',
-      suffix: '4455',
-      action: 'bind',
-    });
-
-    const res = await flow.confirm({ middle4: '2233' });
+    const res = await flow.complete();
     expect(res.status).toBe(200);
     expect((await res.json()).user.sub).toBe(activeUser.id);
     expect(findByContact('sms', phone)?.id).toBe(activeUser.id);

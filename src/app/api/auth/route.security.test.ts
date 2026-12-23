@@ -12,6 +12,7 @@ import { createCaptcha } from '@/lib/captcha';
 import { issueOtp } from '@/lib/otp';
 import { issueScanTicket } from '@/lib/scan-ticket';
 import { ensureAdmin, registerUser, toIdentity } from '@/lib/users';
+import { sessionCookieDomain } from '@/lib/session-attach';
 import { DELETE, GET, POST } from './route';
 import { POST as confirmScan } from './scan/confirm/route';
 
@@ -135,7 +136,27 @@ describe('登录权限隔离与本机免密安全防护', () => {
     }).token}`;
     const res = await GET(new Request('http://localhost/api/auth', { headers: { cookie: ghostCookie } }));
     expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toContain('no-store');
     expect(await res.json()).toEqual({ success: true, verified: false, user: null });
+  });
+
+  it('配置主域后在裸域与 www 子域共享会话 Cookie，且登出时双域清理', async () => {
+    vi.stubEnv('ALIYUN_ONE_TAP_ORIGIN', 'https://dianying.online');
+    expect(sessionCookieDomain(new Request('https://dianying.online/api/auth'))).toBe('.dianying.online');
+    expect(sessionCookieDomain(new Request('https://www.dianying.online/api/auth'))).toBe('.dianying.online');
+    expect(sessionCookieDomain(new Request('http://localhost:8080/api/auth'))).toBeUndefined();
+    expect(sessionCookieDomain(new Request('https://other.example/api/auth'))).toBeUndefined();
+
+    const logoutRes = await DELETE(
+      new Request('https://dianying.online/api/auth', {
+        method: 'DELETE',
+        headers: { host: 'dianying.online', 'x-forwarded-proto': 'https' },
+      })
+    );
+    expect(logoutRes.status).toBe(200);
+    expect(logoutRes.cookies.get(SESSION_COOKIE)?.maxAge).toBe(0);
+    const setCookies = logoutRes.headers.getSetCookie();
+    expect(setCookies.some((c) => c.startsWith(`${SESSION_COOKIE}=`) && c.includes('Domain=.dianying.online'))).toBe(true);
   });
 
   it('扫码确认禁止管理员把高权限会话交给另一台设备', async () => {

@@ -107,7 +107,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  status: () => request<AuthStatusResponse>('/api/status'),
+  status: () => request<AuthStatusResponse>('/api/status', { cache: 'no-store' }),
 
   /** 首页「我的影库」：本地点播源（LOCAL_LIBRARY_URL）的全部条目 */
   localList: () => request<{ list: SearchResultItem[]; unrecognized?: string[] }>('/api/local-list'),
@@ -242,7 +242,7 @@ export const api = {
   adminOverview: () => request<AdminOverview & { success: boolean }>('/api/admin/overview'),
 
   /** 当前会话身份 */
-  me: () => request<{ success: boolean; verified: boolean; user: SessionUser | null }>('/api/auth'),
+  me: () => request<{ success: boolean; verified: boolean; user: SessionUser | null }>('/api/auth', { cache: 'no-store' }),
 
   /** 账号云同步：拉取全部同步行（含删除墓碑） */
   syncPull: () => request<{ success: boolean; rows: SyncRow[] }>('/api/sync'),

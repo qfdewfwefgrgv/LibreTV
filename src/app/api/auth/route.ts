@@ -9,7 +9,7 @@ import {
   type SessionIdentity,
 } from '@/lib/auth';
 import { verifyCaptcha } from '@/lib/captcha';
-import { createSession, isCrossSiteWrite, writeSessionCookies } from '@/lib/session-attach';
+import { clearSessionCookies, createSession, isCrossSiteWrite, writeSessionCookies } from '@/lib/session-attach';
 import { normalizeTarget, verifyOtp } from '@/lib/otp';
 import { consumeSignupTicket, issueSignupTicket, peekSignupTicket } from '@/lib/signup-ticket';
 import {
@@ -227,19 +227,24 @@ export async function POST(req: Request) {
   return withSession(toIdentity(user), req, 'password');
 }
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
+
 /** GET：当前会话身份（未登录或库中已删除的非访客账号返回 user: null）。兼容 Cookie 与 Authorization: Bearer */
 export async function GET(req: Request) {
   const identity = sessionIdentityFromRequest(req);
-  if (!identity) return NextResponse.json({ success: true, verified: false, user: null });
+  if (!identity) return NextResponse.json({ success: true, verified: false, user: null }, { headers: NO_STORE_HEADERS });
   // 角色可能在会话签发后被开发者改过（提升/取消管理员），或账号已被删除，必须以数据库最新状态为准
   if (identity.role !== 'guest') {
     const stored = findById(identity.sub);
     if (!stored) {
-      return NextResponse.json({ success: true, verified: false, user: null });
+      return NextResponse.json({ success: true, verified: false, user: null }, { headers: NO_STORE_HEADERS });
     }
-    return NextResponse.json({ success: true, verified: true, user: toIdentity(stored), trusted: true });
+    return NextResponse.json(
+      { success: true, verified: true, user: toIdentity(stored), trusted: true },
+      { headers: NO_STORE_HEADERS }
+    );
   }
-  return NextResponse.json({ success: true, verified: true, user: identity });
+  return NextResponse.json({ success: true, verified: true, user: identity }, { headers: NO_STORE_HEADERS });
 }
 
 /** DELETE：登出（同时清除会话 Cookie 与遗留设备 Cookie） */
@@ -247,8 +252,7 @@ export async function DELETE(req: Request) {
   if (isCrossSiteWrite(req)) {
     return NextResponse.json({ success: false, error: '拒绝跨站请求' }, { status: 403 });
   }
-  const res = NextResponse.json({ success: true });
-  res.cookies.set(SESSION_COOKIE, '', { httpOnly: true, sameSite: 'lax', maxAge: 0, path: '/' });
-  res.cookies.set(DEVICE_COOKIE, '', { httpOnly: true, sameSite: 'lax', maxAge: 0, path: '/' });
+  const res = NextResponse.json({ success: true }, { headers: NO_STORE_HEADERS });
+  clearSessionCookies(res, req);
   return res;
 }

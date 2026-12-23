@@ -77,17 +77,28 @@ export function checkPassword(input: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-/** 从请求 Cookie 中解析会话 */
-export function sessionFromCookieHeader(cookieHeader: string | null): boolean {
-  if (!cookieHeader) return false;
-  const cookies = cookieHeader.split(';');
-  for (const c of cookies) {
+/** 读取指定名称的全部 cookie 值（兼容同名 host-only 与 domain cookie 共存） */
+function readAllCookies(cookieHeader: string | null, name: string): string[] {
+  if (!cookieHeader) return [];
+  const values: string[] = [];
+  for (const c of cookieHeader.split(';')) {
     const eq = c.indexOf('=');
     if (eq === -1) continue;
-    const name = c.slice(0, eq).trim();
-    if (name === SESSION_COOKIE) {
-      return verifySession(decodeURIComponent(c.slice(eq + 1).trim()));
+    if (c.slice(0, eq).trim() !== name) continue;
+    const raw = c.slice(eq + 1).trim();
+    try {
+      values.push(decodeURIComponent(raw));
+    } catch {
+      values.push(raw);
     }
+  }
+  return values;
+}
+
+/** 从请求 Cookie 中解析会话 */
+export function sessionFromCookieHeader(cookieHeader: string | null): boolean {
+  for (const token of readAllCookies(cookieHeader, SESSION_COOKIE)) {
+    if (verifySession(token)) return true;
   }
   return false;
 }
@@ -148,7 +159,11 @@ function decodeSignedToken(token: string | undefined | null): Record<string, unk
 }
 
 export function sessionIdentityFromCookieHeader(cookieHeader: string | null): SessionIdentity | null {
-  return readSessionIdentity(readCookie(cookieHeader, SESSION_COOKIE));
+  for (const token of readAllCookies(cookieHeader, SESSION_COOKIE)) {
+    const identity = readSessionIdentity(token);
+    if (identity) return identity;
+  }
+  return null;
 }
 
 /** 从 Authorization 头提取 Bearer token */

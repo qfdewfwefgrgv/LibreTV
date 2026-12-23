@@ -37,10 +37,12 @@ describe('loginByCarrier', () => {
         : { success: true });
     });
     vi.stubGlobal('fetch', fetchMock);
-    const preview = vi.fn();
+    const dialogStates: boolean[] = [];
 
-    await expect(loginByCarrier(preview, new AbortController().signal)).rejects.toThrow(/运营商.*600011/);
-    expect(preview).not.toHaveBeenCalled();
+    await expect(
+      loginByCarrier(new AbortController().signal, (open) => dialogStates.push(open))
+    ).rejects.toThrow(/运营商.*600011/);
+    expect(dialogStates).toEqual([true, false]);
     expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
       { stage: 'prepare' },
       {
@@ -54,7 +56,7 @@ describe('loginByCarrier', () => {
     ]);
   });
 
-  it('submits middle 4 digits in-place and resolves with guest user without cancel', async () => {
+  it('completes login directly in one step after SDK authorization without cancel', async () => {
     mockGetLoginToken = ({ success }) => {
       success({ code: 600000, spToken: 'sp-token-ok' });
     };
@@ -66,33 +68,21 @@ describe('loginByCarrier', () => {
       if (body.stage === 'complete') {
         return Response.json({
           success: true,
-          maskedPhone: '139****1234',
-          prefix: '139',
-          suffix: '1234',
-          action: 'login',
-        });
-      }
-      if (body.stage === 'confirm') {
-        expect(body.middle4).toBe('4567');
-        return Response.json({
-          success: true,
-          user: { sub: 'guest', username: '访客', role: 'guest' },
+          user: { sub: 'u-1', username: 'user_1234', role: 'user', phone: '13945671234' },
         });
       }
       return Response.json({ success: true });
     });
     vi.stubGlobal('fetch', fetchMock);
+    const dialogStates: boolean[] = [];
 
-    const user = await loginByCarrier(async (preview, verifyMiddle4) => {
-      expect(preview).toEqual({ maskedPhone: '139****1234', prefix: '139', suffix: '1234', action: 'login' });
-      return verifyMiddle4('4567');
-    }, new AbortController().signal);
+    const user = await loginByCarrier(new AbortController().signal, (open) => dialogStates.push(open));
 
-    expect(user).toEqual({ sub: 'guest', username: '访客', role: 'guest' });
+    expect(dialogStates).toEqual([true, false]);
+    expect(user).toEqual({ sub: 'u-1', username: 'user_1234', role: 'user', phone: '13945671234' });
     expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
       { stage: 'prepare' },
       { stage: 'complete', challenge: 'ch-1', spToken: 'sp-token-ok' },
-      { stage: 'confirm', challenge: 'ch-1', middle4: '4567' },
     ]);
   });
 });

@@ -138,11 +138,47 @@
      取 /api/auth 的 verified+user）。null=尚未知，异步查一次后缓存。 */
   var AUTH_OK = null;
   function checkAuth(cb) {
-    fetch('/api/auth', { credentials: 'same-origin' })
+    fetch('/api/auth', { credentials: 'same-origin', cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (j) { AUTH_OK = !!(j && j.verified && j.user); if (cb) cb(AUTH_OK); })
       .catch(function () { AUTH_OK = false; if (cb) cb(false); });
   }
+  function openInPageLogin() {
+    if (typeof window.__ltrvOpenLogin === 'function') {
+      window.__ltrvOpenLogin();
+      return;
+    }
+    var loginBtn = findNativeButton('登录', true);
+    if (loginBtn) {
+      reactClick(loginBtn);
+      return;
+    }
+    try {
+      window.dispatchEvent(new CustomEvent('libretv:open-login'));
+    } catch (e) {}
+    if (!document.querySelector('[role="dialog"][aria-label*="登录"]')) {
+      location.href = '/?auth=login';
+    }
+  }
+  window.addEventListener('libretv:auth-changed', function (e) {
+    var d = e && e.detail ? e.detail : null;
+    AUTH_OK = !!(d && d.verified);
+    if (AUTH_OK) ensureWatchFav();
+    else dropWatchFav();
+    refreshAccountButton();
+    var am = document.getElementById('ltrv-account-modal');
+    if (am && am.classList.contains('on')) refreshAccountModal();
+  });
+  window.addEventListener('pageshow', function (e) {
+    if (e && e.persisted) {
+      AUTH_OK = null;
+      checkAuth(function (ok) {
+        if (ok) ensureWatchFav();
+        else dropWatchFav();
+      });
+      refreshAccountButton();
+    }
+  });
   function dropWatchFav() {
     var els = document.querySelectorAll('.ltrv-watch-fav');
     for (var i = 0; i < els.length; i++) els[i].parentNode.removeChild(els[i]);
@@ -1033,7 +1069,7 @@
   function refreshAccountButton() {
     var btn = document.getElementById('ltrv-tool-account');
     if (!btn) return;
-    fetch('/api/auth', { credentials: 'same-origin' })
+    fetch('/api/auth', { credentials: 'same-origin', cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (j && j.verified && j.user) {
@@ -1062,12 +1098,7 @@
       return;
     }
     closeTools();
-    var loginBtn = findNativeButton('登录', true);
-    if (loginBtn) {
-      reactClick(loginBtn);
-    } else {
-      location.href = '/login';
-    }
+    openInPageLogin();
   }
 
   /* ---------------- 我的账号（底部栏入口） ---------------- */
@@ -1107,9 +1138,7 @@
         return;
       }
       m.classList.remove('on');
-      var loginBtn = findNativeButton('登录', true);
-      if (loginBtn) reactClick(loginBtn);
-      else location.href = '/login';
+      openInPageLogin();
     });
     return m;
   }
@@ -1122,7 +1151,7 @@
     nameEl.textContent = '检查登录状态...';
     subEl.textContent = '请稍候';
     btn.dataset.action = 'login';
-    fetch('/api/auth', { credentials: 'same-origin' })
+    fetch('/api/auth', { credentials: 'same-origin', cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (j && j.verified && j.user) {

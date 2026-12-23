@@ -73,8 +73,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <div className="aurora-layer" aria-hidden />
         <WallpaperLayer />
         <Providers>{children}</Providers>
-        <script src="/space/game-fullnav.js?v=20261218w" defer></script>
-        <script src="/space/ui-enhance.js?v=20261219a" defer></script>
+        <script src="/space/game-fullnav.js?v=20261223a" defer></script>
+        <script src="/space/ui-enhance.js?v=20261223a" defer></script>
       </body>
     </html>
   );
