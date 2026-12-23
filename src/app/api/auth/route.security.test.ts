@@ -159,6 +159,47 @@ describe('登录权限隔离与本机免密安全防护', () => {
     expect(setCookies.some((c) => c.startsWith(`${SESSION_COOKIE}=`) && c.includes('Domain=.dianying.online'))).toBe(true);
   });
 
+  it('共享域登录写新会话 Cookie 时，同步清除旧版遗留的 host-only 同名 Cookie', async () => {
+    vi.stubEnv('ALIYUN_ONE_TAP_ORIGIN', 'https://dianying.online');
+    const loginRes = await POST(
+      new Request('https://dianying.online/api/auth', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          host: 'dianying.online',
+          'x-forwarded-proto': 'https',
+        },
+        body: JSON.stringify({ password: 'libretv' }),
+      })
+    );
+    expect(loginRes.status).toBe(200);
+    const setCookies = loginRes.headers.getSetCookie();
+    expect(
+      setCookies.some(
+        (c) =>
+          c.startsWith(`${SESSION_COOKIE}=`) &&
+          !c.startsWith(`${SESSION_COOKIE}=;`) &&
+          c.includes('Domain=.dianying.online')
+      )
+    ).toBe(true);
+    expect(
+      setCookies.some(
+        (c) =>
+          c.startsWith(`${SESSION_COOKIE}=;`) &&
+          c.includes('Max-Age=0') &&
+          !c.includes('Domain=')
+      )
+    ).toBe(true);
+    expect(
+      setCookies.some(
+        (c) =>
+          c.startsWith(`${DEVICE_COOKIE}=;`) &&
+          c.includes('Max-Age=0') &&
+          !c.includes('Domain=')
+      )
+    ).toBe(true);
+  });
+
   it('扫码确认禁止管理员把高权限会话交给另一台设备', async () => {
     const admin = ensureAdmin()!;
     const adminCookie = `${SESSION_COOKIE}=${signSessionFor(toIdentity(admin)).token}`;

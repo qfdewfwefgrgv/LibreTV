@@ -567,9 +567,14 @@ function LoginModal({
       if (identity) onSuccess(identity);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '本机号码授权失败';
-      setTab('code');
-      setChannel('sms');
-      setError(`${msg}（若当前连接 Wi-Fi，可关闭 Wi-Fi 改用流量重试，或直接用短信验证码登录）`);
+      const isAccountPolicyError = /管理员|已绑定其他账号|请先退出当前账号|无法绑定此次授权/.test(msg);
+      if (isAccountPolicyError) {
+        setError(msg);
+      } else {
+        setTab('code');
+        setChannel('sms');
+        setError(`${msg}（若当前连接 Wi-Fi，可关闭 Wi-Fi 改用流量重试，或直接用短信验证码登录）`);
+      }
     } finally {
       setLoading(false);
     }

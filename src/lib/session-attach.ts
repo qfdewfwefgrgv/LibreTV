@@ -169,6 +169,12 @@ export function writeSessionCookies(
     path: '/',
     ...domainOpt,
   });
+  if (packed.domain) {
+    // 同时清理升级前可能残留的 host-only 同名 Cookie，避免重新登录或切号时旧 host-only 会话遮盖新共享域会话
+    const hostOnlyClear = `Path=/; Max-Age=0; HttpOnly; SameSite=Lax${packed.secure ? '; Secure' : ''}`;
+    res.headers.append('Set-Cookie', `${SESSION_COOKIE}=; ${hostOnlyClear}`);
+    res.headers.append('Set-Cookie', `${DEVICE_COOKIE}=; ${hostOnlyClear}`);
+  }
 }
 
 /** 登出时同时清理 host-only 与共享域 Cookie，避免残留旧会话导致无法退出 */
