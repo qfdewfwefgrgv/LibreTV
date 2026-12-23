@@ -63,6 +63,29 @@ describe('exchangeOAuthCode · QQ 错误原因', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it('未单独配置 OAUTH_REDIRECT_BASE 时，从主域 www 别名发起的 OAuth 回调自动归一到主域 HTTPS 源', () => {
+    vi.stubEnv('OAUTH_REDIRECT_BASE', '');
+    vi.stubEnv('ALIYUN_ONE_TAP_ORIGIN', 'https://dianying.online');
+    try {
+      const wwwReq = new Request('http://127.0.0.1:8080/api/auth/oauth/qq', {
+        headers: { host: 'www.dianying.online', 'x-forwarded-proto': 'https' },
+      });
+      expect(publicOrigin(wwwReq)).toBe('https://dianying.online');
+
+      const httpApexReq = new Request('http://127.0.0.1:8080/api/auth/oauth/qq', {
+        headers: { host: 'dianying.online' },
+      });
+      expect(publicOrigin(httpApexReq)).toBe('https://dianying.online');
+
+      const localReq = new Request('http://127.0.0.1:8080/api/auth/oauth/qq', {
+        headers: { host: 'localhost:8080' },
+      });
+      expect(publicOrigin(localReq)).toBe('http://localhost:8080');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe('oauthStartUrl', () => {

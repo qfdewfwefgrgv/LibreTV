@@ -27,6 +27,25 @@ export function publicOrigin(req: Request): string {
   }
   const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() || 'http';
   const host = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host') || 'localhost';
+  // 通过已配置主域的裸域 / www 别名访问时（例如 www.dianying.online ↔ dianying.online），
+  // 统一回落到主域 HTTPS 源，避免 QQ / 微信回调地址因带 www. 或 http 触发 100010 校验失败。
+  const canonical = process.env.ALIYUN_ONE_TAP_ORIGIN?.trim();
+  if (canonical) {
+    try {
+      const target = new URL(canonical);
+      const reqHost = host.replace(/:\d+$/, '').toLowerCase();
+      const bare = target.hostname.toLowerCase().replace(/^www\./, '');
+      if (
+        (target.protocol === 'https:' || target.protocol === 'http:') &&
+        isValidSharedHost(bare) &&
+        (reqHost === bare || reqHost === `www.${bare}`)
+      ) {
+        return target.origin;
+      }
+    } catch {
+      /* 忽略非法配置 */
+    }
+  }
   return `${proto}://${host}`;
 }
 
