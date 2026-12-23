@@ -243,8 +243,8 @@ export async function GET(req: Request) {
 }
 
 /** DELETE：登出（同时清除会话 Cookie 与遗留设备 Cookie） */
-export async function DELETE(req?: Request) {
-  if (req && isCrossSiteWrite(req)) {
+export async function DELETE(req: Request) {
+  if (isCrossSiteWrite(req)) {
     return NextResponse.json({ success: false, error: '拒绝跨站请求' }, { status: 403 });
   }
   const res = NextResponse.json({ success: true });
