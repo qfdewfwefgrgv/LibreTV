@@ -9,7 +9,7 @@ import {
   type SessionIdentity,
 } from '@/lib/auth';
 import { verifyCaptcha } from '@/lib/captcha';
-import { createSession, writeSessionCookies } from '@/lib/session-attach';
+import { createSession, isCrossSiteWrite, writeSessionCookies } from '@/lib/session-attach';
 import { normalizeTarget, verifyOtp } from '@/lib/otp';
 import { consumeSignupTicket, issueSignupTicket, peekSignupTicket } from '@/lib/signup-ticket';
 import {
@@ -83,6 +83,9 @@ function clientIp(req: Request): string {
  * 除 guest / device 外，其余模式都要先通过图形验证码（一次性），防止脚本爆破。
  */
 export async function POST(req: Request) {
+  if (isCrossSiteWrite(req)) {
+    return NextResponse.json({ success: false, error: '拒绝跨站请求' }, { status: 403 });
+  }
   const ip = clientIp(req);
   if (!checkRateLimit(ip)) {
     return NextResponse.json({ success: false, error: '尝试次数过多，请 10 分钟后再试' }, { status: 429 });
@@ -164,6 +167,12 @@ export async function POST(req: Request) {
     }
     const existing = findByContact(channel, normalized.target);
     if (existing) {
+      if (existing.role === 'admin' || existing.role === 'developer') {
+        return NextResponse.json(
+          { success: false, error: '管理员账号请使用「管理员登录」入口登录' },
+          { status: 403 }
+        );
+      }
       clearRateLimit(ip);
       return withSession(toIdentity(existing), req, 'code');
     }
@@ -218,22 +227,26 @@ export async function POST(req: Request) {
   return withSession(toIdentity(user), req, 'password');
 }
 
-/** GET：当前会话身份（未登录返回 user: null）。兼容 Cookie 与 Authorization: Bearer */
+/** GET：当前会话身份（未登录或库中已删除的非访客账号返回 user: null）。兼容 Cookie 与 Authorization: Bearer */
 export async function GET(req: Request) {
   const identity = sessionIdentityFromRequest(req);
   if (!identity) return NextResponse.json({ success: true, verified: false, user: null });
-  // 角色可能在会话签发后被开发者改过（提升/取消管理员），以存储里的最新值为准
+  // 角色可能在会话签发后被开发者改过（提升/取消管理员），或账号已被删除，必须以数据库最新状态为准
   if (identity.role !== 'guest') {
     const stored = findById(identity.sub);
-    if (stored) {
-      return NextResponse.json({ success: true, verified: true, user: toIdentity(stored), trusted: true });
+    if (!stored) {
+      return NextResponse.json({ success: true, verified: false, user: null });
     }
+    return NextResponse.json({ success: true, verified: true, user: toIdentity(stored), trusted: true });
   }
   return NextResponse.json({ success: true, verified: true, user: identity });
 }
 
 /** DELETE：登出（同时清除会话 Cookie 与遗留设备 Cookie） */
-export async function DELETE() {
+export async function DELETE(req?: Request) {
+  if (req && isCrossSiteWrite(req)) {
+    return NextResponse.json({ success: false, error: '拒绝跨站请求' }, { status: 403 });
+  }
   const res = NextResponse.json({ success: true });
   res.cookies.set(SESSION_COOKIE, '', { httpOnly: true, sameSite: 'lax', maxAge: 0, path: '/' });
   res.cookies.set(DEVICE_COOKIE, '', { httpOnly: true, sameSite: 'lax', maxAge: 0, path: '/' });

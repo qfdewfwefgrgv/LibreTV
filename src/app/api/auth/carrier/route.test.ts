@@ -208,6 +208,7 @@ describe('本机号码授权登录', () => {
   it('管理员或开发者已登录时在发起阶段即被拒绝，且不会调用运营商接口', async () => {
     const provider = vi.spyOn(DypnsClient.prototype, 'callApi').mockRejectedValue(new Error('Unexpected provider request'));
     const admin = ensureAdmin();
+    if (!admin) throw new Error('未能创建测试管理员');
     const adminSession = signSessionFor(toIdentity(admin)).token;
     const response = await request(
       `192.0.2.${++client}`,

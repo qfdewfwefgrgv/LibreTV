@@ -147,11 +147,26 @@ export async function exchangeOAuthCode(
   tokenUrl.searchParams.set('client_secret', process.env.QQ_APP_KEY || '');
   tokenUrl.searchParams.set('code', code);
   tokenUrl.searchParams.set('redirect_uri', redirectUri);
+  tokenUrl.searchParams.set('fmt', 'json');
   const tokenText = await (await fetch(tokenUrl, { signal: AbortSignal.timeout(8000) })).text();
-  const accessToken = new URLSearchParams(tokenText).get('access_token');
+  let accessToken = new URLSearchParams(tokenText).get('access_token');
+  if (!accessToken) {
+    const tokenJson = tokenText.match(/\{[\s\S]*\}/);
+    if (tokenJson) {
+      try {
+        const parsed = JSON.parse(tokenJson[0]) as { access_token?: unknown };
+        if (typeof parsed.access_token === 'string' && parsed.access_token) accessToken = parsed.access_token;
+      } catch {
+        /* 非 JSON */
+      }
+    }
+  }
   if (!accessToken) throw new Error(`QQ 没有返回登录身份${qqErrorDetail(tokenText)}`);
+  const meUrl = new URL('https://graph.qq.com/oauth2.0/me');
+  meUrl.searchParams.set('access_token', accessToken);
+  meUrl.searchParams.set('fmt', 'json');
   const meText = await (
-    await fetch(`https://graph.qq.com/oauth2.0/me?access_token=${encodeURIComponent(accessToken)}`, {
+    await fetch(meUrl, {
       signal: AbortSignal.timeout(8000),
     })
   ).text();

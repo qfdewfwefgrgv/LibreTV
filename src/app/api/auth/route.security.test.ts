@@ -1,16 +1,23 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'libretv-auth-security-'));
 process.env.DATA_DIR = dir;
 
-import { closeAccountDb } from '@/lib/account-db';
-import { DEVICE_COOKIE, SESSION_COOKIE, signDeviceToken } from '@/lib/auth';
+import { closeAccountDb, updateUserPassword, updateUserRole } from '@/lib/account-db';
+import { DEVICE_COOKIE, SESSION_COOKIE, signDeviceToken, signSessionFor } from '@/lib/auth';
 import { createCaptcha } from '@/lib/captcha';
+import { issueOtp } from '@/lib/otp';
+import { issueScanTicket } from '@/lib/scan-ticket';
 import { ensureAdmin, registerUser, toIdentity } from '@/lib/users';
-import { DELETE, POST } from './route';
+import { DELETE, GET, POST } from './route';
+import { POST as confirmScan } from './scan/confirm/route';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 afterAll(() => {
   closeAccountDb();
@@ -55,7 +62,7 @@ describe('登录权限隔离与本机免密安全防护', () => {
   });
 
   it('mode=device 禁止通过设备凭证直接以管理员或普通用户免密登录，并清理遗留凭证', async () => {
-    const admin = ensureAdmin();
+    const admin = ensureAdmin()!;
     const adminDevice = signDeviceToken(toIdentity(admin)).token;
     const adminAttempt = await post({ mode: 'device' }, `${DEVICE_COOKIE}=${adminDevice}`);
     expect(adminAttempt.status).toBe(403);
@@ -97,9 +104,67 @@ describe('登录权限隔离与本机免密安全防护', () => {
   });
 
   it('退出登录同时清除会话 Cookie 和设备 Cookie', async () => {
-    const res = await DELETE();
+    const res = await DELETE(new Request('http://localhost/api/auth', { method: 'DELETE' }));
     expect(res.status).toBe(200);
     expect(res.cookies.get(SESSION_COOKIE)?.maxAge).toBe(0);
     expect(res.cookies.get(DEVICE_COOKIE)?.maxAge).toBe(0);
+  });
+
+  it('验证码登录入口拒绝管理员账号，防止绕过管理员登录入口', async () => {
+    const { user: promoted } = registerUser('otp-admin', 'pass-1234', { channel: 'sms', target: '13600001234' });
+    if (!promoted) throw new Error('未能创建测试账号');
+    updateUserRole(promoted.id, 'admin');
+
+    const issued = issueOtp('sms', '13600001234');
+    const res = await post({
+      mode: 'code',
+      channel: 'sms',
+      target: '13600001234',
+      code: issued.code,
+      ...captchaFields(),
+    });
+    expect(res.status).toBe(403);
+    expect(res.cookies.get(SESSION_COOKIE)).toBeUndefined();
+  });
+
+  it('GET /api/auth 对库中已不存在的非访客账号返回 verified=false', async () => {
+    const ghostCookie = `${SESSION_COOKIE}=${signSessionFor({
+      sub: 'removed-user-id',
+      username: 'removed',
+      role: 'user',
+    }).token}`;
+    const res = await GET(new Request('http://localhost/api/auth', { headers: { cookie: ghostCookie } }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ success: true, verified: false, user: null });
+  });
+
+  it('扫码确认禁止管理员把高权限会话交给另一台设备', async () => {
+    const admin = ensureAdmin()!;
+    const adminCookie = `${SESSION_COOKIE}=${signSessionFor(toIdentity(admin)).token}`;
+    const ticket = issueScanTicket('wechat');
+    const res = await confirmScan(
+      new Request('http://localhost/api/auth/scan/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({ ticket }),
+      })
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it('生产环境未配置 ADMIN_PASSWORD 时绝不把 admin 密码重置为弱口令 admin', async () => {
+    const admin = ensureAdmin()!;
+    // 把 admin 密码哈希改成非 admin 的值，再模拟生产环境未配 ADMIN_PASSWORD
+    updateUserPassword(admin.id, 'custom-strong-hash-not-admin');
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('ADMIN_PASSWORD', '');
+    ensureAdmin();
+    const res = await post({
+      mode: 'admin',
+      username: 'admin',
+      password: 'admin',
+      ...captchaFields(),
+    });
+    expect(res.status).toBe(401);
   });
 });

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { exchangeOAuthCode, oauthStartUrl, readOAuthClient } from './oauth';
+import { publicOrigin } from './session-attach';
 
 const prev = {
   id: process.env.WECHAT_APP_ID,
@@ -30,21 +31,37 @@ describe('exchangeOAuthCode · QQ 错误原因', () => {
     );
   });
 
-  it('me 接口返回 openid 时正常返回身份', async () => {
+  it('me 接口返回 openid 时正常返回身份（同时兼容 JSON 与查询串）', async () => {
     process.env.QQ_APP_ID = 'qq-app';
     process.env.QQ_APP_KEY = 'qq-key';
+    const seen: string[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url.includes('/oauth2.0/token')) return new Response('access_token=at-1&expires_in=7776000', { status: 200 });
-        if (url.includes('/oauth2.0/me')) return new Response('callback( {"client_id":"qq-app","openid":"oid-1"} );', { status: 200 });
+        seen.push(url);
+        if (url.includes('/oauth2.0/token')) return new Response(JSON.stringify({ access_token: 'at-json-1', expires_in: 7776000 }), { status: 200 });
+        if (url.includes('/oauth2.0/me')) return new Response(JSON.stringify({ client_id: 'qq-app', openid: 'oid-json-1' }), { status: 200 });
         return new Response(JSON.stringify({ nickname: '小Q' }), { status: 200 });
       })
     );
     await expect(
       exchangeOAuthCode('qq', 'good-code', 'https://dianying.online/api/auth/oauth/qq/callback')
-    ).resolves.toEqual({ openid: 'oid-1', name: '小Q' });
+    ).resolves.toEqual({ openid: 'oid-json-1', name: '小Q' });
+    expect(seen[0]).toContain('fmt=json');
+    expect(seen[1]).toContain('fmt=json');
+  });
+
+  it('publicOrigin 优先采用 OAUTH_REDIRECT_BASE，避免被伪造 Host 头劫持回调地址', () => {
+    vi.stubEnv('OAUTH_REDIRECT_BASE', 'https://dianying.online');
+    try {
+      const req = new Request('http://127.0.0.1:3000/api/auth/oauth/qq', {
+        headers: { 'x-forwarded-host': 'evil.example.com', 'x-forwarded-proto': 'https' },
+      });
+      expect(publicOrigin(req)).toBe('https://dianying.online');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

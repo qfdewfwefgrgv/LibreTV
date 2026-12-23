@@ -161,8 +161,13 @@ export async function POST(req: Request) {
     cancelOtp(channel, target);
     const hint = providerCode ? PROVIDER_HINTS[providerCode] : undefined;
     const rawMessage = err instanceof Error ? err.message : '验证码发送失败';
-    const message = providerCode === 'LOCAL_QUOTA' ? rawMessage : hint ? hint.text : rawMessage;
-    const status = providerCode === 'LOCAL_QUOTA' ? 429 : (hint?.status ?? 502);
+    const message =
+      providerCode === 'LOCAL_QUOTA'
+        ? rawMessage
+        : hint
+          ? `${hint.text}（${rawMessage}）`
+          : rawMessage;
+    const status = providerCode === 'LOCAL_QUOTA' ? 429 : 502;
     return NextResponse.json(
       { success: false, error: message, providerCode, canFallbackEmail: channel === 'sms' },
       { status }

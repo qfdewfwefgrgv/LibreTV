@@ -16,6 +16,15 @@ export function clientIp(req: Request): string {
 }
 
 export function publicOrigin(req: Request): string {
+  const configured = process.env.OAUTH_REDIRECT_BASE?.trim();
+  if (configured) {
+    try {
+      const url = new URL(configured);
+      if (url.protocol === 'https:' || url.protocol === 'http:') return url.origin;
+    } catch {
+      /* 忽略非法配置，回退到请求头 */
+    }
+  }
   const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() || 'http';
   const host = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host') || 'localhost';
   return `${proto}://${host}`;
