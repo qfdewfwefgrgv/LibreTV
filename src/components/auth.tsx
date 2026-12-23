@@ -657,21 +657,21 @@ function LoginModal({
                 >
                   返回
                 </button>
-                <h3 className="text-sm font-medium text-content mt-1.5">
+                <h3 className="text-sm font-medium text-content mt-2">
                   {scan.provider === 'wechat' ? '微信扫码登录' : 'QQ 扫码登录'}
                 </h3>
                 <p className="text-xs text-faint mt-1">
-                  用手机扫码并确认，本页将自动同步登录。
+                  用手机扫码，在打开的页面登录并点确认。这台电脑会登录成同一个账号。
                 </p>
-                <div className="mx-auto mt-3 w-fit rounded-lg bg-white p-2.5">
+                <div className="mx-auto mt-4 w-fit rounded-lg bg-white p-3">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={scan.image} alt="登录二维码" width={196} height={196} className="block h-[196px] w-[196px]" />
+                  <img src={scan.image} alt="登录二维码" width={220} height={220} className="block h-[220px] w-[220px]" />
                 </div>
-                <p className="text-xs text-muted mt-2.5">等待手机确认…</p>
-                <a href={scan.url} target="_blank" rel="noreferrer" className="mt-1.5 inline-block text-xs text-accent hover:underline">
+                <p className="text-xs text-muted mt-3">等待手机确认…</p>
+                <a href={scan.url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-accent hover:underline">
                   在本机打开确认页
                 </a>
-                {error && <p role="alert" className="text-xs text-danger mt-2.5">{error}</p>}
+                {error && <p role="alert" className="text-sm text-danger mt-3">{error}</p>}
               </div>
             ) : (
             <>
@@ -1004,23 +1004,28 @@ function LoginModal({
             <>
             <div className="flex items-center gap-2 my-3">
               <span className="h-px flex-1 bg-line" />
-              <span className="text-[11px] text-faint">第三方授权</span>
+              <span className="text-[11px] text-faint">其他方式</span>
               <span className="h-px flex-1 bg-line" />
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5">
-              <button type="button" onClick={() => startProvider('wechat', 'direct')} disabled={loading} className="btn-ghost btn-sm w-full text-xs">
-                微信授权
-              </button>
-              <button type="button" onClick={() => startProvider('qq', 'direct')} disabled={loading} className="btn-ghost btn-sm w-full text-xs">
-                QQ 授权
-              </button>
-              <button type="button" onClick={() => startProvider('wechat', 'qr')} disabled={loading} className="btn-ghost btn-sm w-full text-xs">
-                微信扫码
-              </button>
-              <button type="button" onClick={() => startProvider('qq', 'qr')} disabled={loading} className="btn-ghost btn-sm w-full text-xs">
-                QQ 扫码
-              </button>
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" onClick={() => startProvider('wechat', 'direct')} disabled={loading} className="btn-ghost w-full">
+                  微信授权登录
+                </button>
+                <button type="button" onClick={() => startProvider('qq', 'direct')} disabled={loading} className="btn-ghost w-full">
+                  QQ 授权登录
+                </button>
+                <button type="button" onClick={() => startProvider('wechat', 'qr')} disabled={loading} className="btn-ghost w-full">
+                  微信扫码登录
+                </button>
+                <button type="button" onClick={() => startProvider('qq', 'qr')} disabled={loading} className="btn-ghost w-full">
+                  QQ 扫码登录
+                </button>
+              </div>
+              <p className="text-[11px] leading-relaxed text-faint">
+                授权登录会跳到微信或 QQ，用手机上已经登录的账号确认。没有完成授权不会登录成功。
+              </p>
             </div>
             </>
             )}
