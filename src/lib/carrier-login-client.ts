@@ -8,6 +8,15 @@ interface CarrierResult {
 
 export interface CarrierPreview {
   maskedPhone: string;
+  prefix: string;
+  suffix: string;
+  action: 'login' | 'bind';
+}
+
+interface RawCarrierPreview {
+  maskedPhone: string;
+  prefix?: string;
+  suffix?: string;
   action: 'login' | 'bind';
 }
 
@@ -40,7 +49,10 @@ function waitForSdk<T>(
 }
 
 export async function loginByCarrier(
-  confirmPhone: (preview: CarrierPreview) => Promise<boolean>,
+  confirmPhone: (
+    preview: CarrierPreview,
+    verifyMiddle4: (middle4: string) => Promise<SessionUser>,
+  ) => Promise<SessionUser | null>,
   signal: AbortSignal,
 ): Promise<SessionUser | null> {
   // SDK 依赖 window，只在浏览器发起授权时加载。
@@ -107,15 +119,26 @@ export async function loginByCarrier(
       sdkReport = { sdkStage: 'closed' };
       return null;
     }
-    const preview = await requestCarrier<CarrierPreview>({ stage: 'complete', challenge, spToken }, { signal });
-    if (!/^1[3-9]\d\*{4}\d{4}$/.test(preview.maskedPhone) || !['login', 'bind'].includes(preview.action)) {
+    const rawPreview = await requestCarrier<RawCarrierPreview>({ stage: 'complete', challenge, spToken }, { signal });
+    if (!/^1[3-9]\d\*{4}\d{4}$/.test(rawPreview.maskedPhone) || !['login', 'bind'].includes(rawPreview.action)) {
       throw new Error('未取得用于确认的号码，请重新授权');
     }
-    if (!await confirmPhone(preview)) return null;
-    signal.throwIfAborted();
-    const { user } = await requestCarrier<{ user: SessionUser }>({ stage: 'confirm', challenge }, { signal });
-    confirmed = true;
-    return user;
+    const preview: CarrierPreview = {
+      maskedPhone: rawPreview.maskedPhone,
+      prefix: rawPreview.prefix ?? rawPreview.maskedPhone.slice(0, 3),
+      suffix: rawPreview.suffix ?? rawPreview.maskedPhone.slice(-4),
+      action: rawPreview.action,
+    };
+    const verifyMiddle4 = async (middle4: string): Promise<SessionUser> => {
+      signal.throwIfAborted();
+      const { user } = await requestCarrier<{ user: SessionUser }>(
+        { stage: 'confirm', challenge, middle4 },
+        { signal },
+      );
+      confirmed = true;
+      return user;
+    };
+    return await confirmPhone(preview, verifyMiddle4);
   } finally {
     if (!confirmed) void requestCarrier({ stage: 'cancel', challenge, ...sdkReport }, { keepalive: true }).catch(() => {});
   }

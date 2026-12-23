@@ -1,7 +1,15 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { SESSION_COOKIE, checkRateLimit, clearRateLimit, isPasswordConfigured, readCookie, sessionIdentityFromRequest } from '@/lib/auth';
-import { bindVerifiedPhone, getOAuthUser } from '@/lib/account-db';
+import {
+  SESSION_COOKIE,
+  checkRateLimit,
+  clearRateLimit,
+  isPasswordConfigured,
+  readCookie,
+  sessionIdentityFromRequest,
+  type SessionIdentity,
+} from '@/lib/auth';
+import { bindVerifiedPhone } from '@/lib/account-db';
 import { safeCarrierCodes, safeCarrierRequestId } from '@/lib/carrier-diagnostics';
 import {
   CARRIER_CHALLENGE_SECONDS,
@@ -13,7 +21,7 @@ import {
   verifyCarrierPhone,
 } from '@/lib/carrier-auth';
 import { clientIp, createSession, isCrossSiteWrite, writeSessionCookies } from '@/lib/session-attach';
-import { findByContact, findById, registerVerifiedContact, toIdentity } from '@/lib/users';
+import { findByContact, findById, toIdentity } from '@/lib/users';
 
 export const runtime = 'nodejs';
 
@@ -21,10 +29,11 @@ const PROVIDER = 'aliyun-phone';
 const COOKIE_PATH = '/api/auth/carrier';
 const cookie = { httpOnly: true, sameSite: 'strict', secure: true, path: COOKIE_PATH } as const;
 const MAX_ATTEMPTS = 1024;
+const MAX_MIDDLE4_TRIES = 5;
 
 type Attempt = { session: string; expiresAt: number } & (
   | { stage: 'prepared' | 'verifying' }
-  | { stage: 'verified'; phone: string }
+  | { stage: 'verified'; phone: string; wrongTries: number }
 );
 
 // 单实例部署。重启后，未确认的授权需要重新发起。
@@ -72,6 +81,7 @@ export async function POST(req: Request) {
     stage?: unknown;
     challenge?: unknown;
     spToken?: unknown;
+    middle4?: unknown;
     sdkStage?: unknown;
     sdkCode?: unknown;
     sdkCarrierCodes?: unknown;
@@ -132,11 +142,15 @@ export async function POST(req: Request) {
     try {
       const phone = await verifyCarrierPhone(config, body.spToken);
       if (attempts.get(challenge) !== verifying || !verifyCarrierChallenge(challenge, saved)) return expired();
-      attempts.set(challenge, { ...verifying, stage: 'verified', phone });
+      attempts.set(challenge, { ...verifying, stage: 'verified', phone, wrongTries: 0 });
       console.info('[carrier] Number verified, waiting for confirmation');
+      const prefix = phone.slice(0, 3);
+      const suffix = phone.slice(-4);
       return json({
         success: true,
-        maskedPhone: `${phone.slice(0, 3)}****${phone.slice(-4)}`,
+        maskedPhone: `${prefix}****${suffix}`,
+        prefix,
+        suffix,
         action: session && session.role !== 'guest' ? 'bind' : 'login',
       });
     } catch {
@@ -146,46 +160,60 @@ export async function POST(req: Request) {
   }
 
   if (attempt.stage !== 'verified') return fail('请先完成运营商号码授权', 409);
-  attempts.delete(challenge);
   if (isPrivilegedSession) {
+    attempts.delete(challenge);
     return fail('管理员账号不可使用本机号码一键登录或绑定，请先退出管理员账号', 403);
   }
+
+  // 核验用户输入的手机号中间 4 位数字，确认确实为本机持有者本人
+  const middle4 = typeof body.middle4 === 'string' ? body.middle4.trim() : '';
+  if (!/^\d{4}$/.test(middle4)) {
+    return fail('请输入手机号中间 4 位数字', 400);
+  }
+  const expectedMiddle4 = attempt.phone.slice(3, 7);
+  const actualBuf = Buffer.from(middle4);
+  const expectedBuf = Buffer.from(expectedMiddle4);
+  if (actualBuf.length !== expectedBuf.length || !timingSafeEqual(actualBuf, expectedBuf)) {
+    const nextTries = attempt.wrongTries + 1;
+    if (nextTries >= MAX_MIDDLE4_TRIES) {
+      attempts.delete(challenge);
+      return fail('中间 4 位多次核验失败，请重新发起本机号码授权', 400);
+    }
+    attempts.set(challenge, { ...attempt, wrongTries: nextTries });
+    return fail('手机号中间 4 位不正确，请重新输入', 400);
+  }
+
+  attempts.delete(challenge);
   const { phone } = attempt;
   try {
     const active = session && session.role !== 'guest' ? findById(session.sub) : null;
     if (session && session.role !== 'guest' && !active) return expired();
-    let user = getOAuthUser(PROVIDER, phone);
-    if (!user) {
+
+    // 已登录普通用户在「我的」中主动绑定本机号码
+    if (active) {
+      if (active.role !== 'user' || (active.phone && active.phone !== phone)) {
+        return fail('当前账号无法绑定此次授权的手机号', 409);
+      }
       const existing = findByContact('sms', phone);
-      if (existing && (existing.role === 'admin' || existing.role === 'developer')) {
-        return fail('管理员账号不可通过本机号码一键登录，请使用管理员登录入口', 403);
+      if (existing && existing.id !== active.id) {
+        return fail('该手机号已绑定其他账号', 409);
       }
-      if (existing && !active && existing.role === 'user') {
-        // 运营商核验通过的手机号已绑定普通账号时，直接关联并登录
-        bindVerifiedPhone(existing, phone, PROVIDER);
-        user = findById(existing.id);
-      } else if (existing && existing.id !== active?.id) {
-        return fail('请先退出当前账号，或使用原账号登录后再绑定此手机号', 409);
-      } else if (active) {
-        if (active.role !== 'user' || (active.phone && active.phone !== phone)) {
-          return fail('当前账号无法绑定此次授权的手机号', 409);
-        }
-        bindVerifiedPhone(active, phone, PROVIDER);
-        user = findById(active.id);
-      } else {
-        const registered = registerVerifiedContact('sms', phone, randomBytes(24).toString('base64url'), PROVIDER);
-        user = registered.user ?? null;
-      }
+      bindVerifiedPhone(active, phone, PROVIDER);
+      const updated = findById(active.id);
+      if (!updated || updated.role !== 'user') return fail('当前账号无法绑定此次授权的手机号', 409);
+      const identity = toIdentity(updated);
+      const res = json({ success: true, user: identity });
+      writeSessionCookies(res, createSession(identity, req, 'carrier'));
+      res.cookies.set(CARRIER_COOKIE, '', { ...cookie, maxAge: 0 });
+      clearRateLimit(limitKey);
+      return res;
     }
-    if (user && (user.role === 'admin' || user.role === 'developer')) {
-      return fail('管理员账号不可通过本机号码一键登录，请使用管理员登录入口', 403);
-    }
-    if (!user || user.role !== 'user' || (active && user.id !== active.id)) {
-      return fail('请先退出当前账号，再用此号码登录', 409);
-    }
-    const identity = toIdentity(user);
-    const res = json({ success: true, user: identity });
-    writeSessionCookies(res, createSession(identity, req, 'carrier'));
+
+    // 未登录 / 访客发起本机号码核验：验证中间 4 位一致后直接以访客身份在当前页登录，
+    // 绝不以管理员或他人已注册账号身份登录，避免泄露或接管库内账号信息。
+    const guestIdentity: SessionIdentity = { sub: 'guest', username: '访客', role: 'guest' };
+    const res = json({ success: true, user: guestIdentity });
+    writeSessionCookies(res, createSession(guestIdentity, req, 'carrier'));
     res.cookies.set(CARRIER_COOKIE, '', { ...cookie, maxAge: 0 });
     clearRateLimit(limitKey);
     return res;
