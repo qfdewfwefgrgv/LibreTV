@@ -582,6 +582,14 @@ function LoginModal({
 
   const startProvider = async (provider: 'wechat' | 'qq', mode: 'direct' | 'qr') => {
     if (mode === 'qr') {
+      if (provider === 'qq') {
+        if (!capabilities?.qq) {
+          setError('还不能跳转 QQ 授权：服务器没有配置 QQ_APP_ID 和 QQ_APP_KEY。未授权不会直接登录。');
+          return;
+        }
+        window.location.assign('/api/auth/oauth/qq?mode=qr');
+        return;
+      }
       setError('');
       setLoading(true);
       try {

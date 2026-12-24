@@ -124,11 +124,79 @@ describe('oauthStartUrl', () => {
   it('从浏览器标识判断是不是手机、是不是微信', () => {
     expect(
       readOAuthClient(new Request('http://localhost/', { headers: { 'user-agent': 'Mozilla/5.0 (iPhone)' } }))
-    ).toEqual({ mobile: true, inWechat: false });
+    ).toEqual({ mobile: true, inWechat: false, inApp: false });
     expect(
       readOAuthClient(
         new Request('http://localhost/', { headers: { 'user-agent': 'MicroMessenger iPhone' } })
       )
-    ).toEqual({ mobile: true, inWechat: true });
+    ).toEqual({ mobile: true, inWechat: true, inApp: false });
+  });
+
+  it('LibreTV 应用内 QQ 授权走网页密码登录页，避免 WebView 打开 wtloginmqq 失败', () => {
+    process.env.QQ_APP_ID = 'qq-app';
+    const url = new URL(
+      oauthStartUrl('qq', 'https://dianying.online/api/auth/oauth/qq/callback', 'state-app', {
+        mobile: true,
+        inWechat: false,
+        inApp: true,
+      })
+    );
+    expect(url.origin + url.pathname).toBe('https://graph.qq.com/oauth2.0/show');
+    expect(url.searchParams.get('which')).toBe('Login');
+    expect(url.searchParams.get('display')).toBe('mobile');
+    expect(url.searchParams.get('client_id')).toBe('qq-app');
+    expect(url.searchParams.get('redirect_uri')).toBe('https://dianying.online/api/auth/oauth/qq/callback');
+    expect(url.searchParams.get('state')).toBe('state-app');
+  });
+
+  it('QQ 扫码登录走官方电脑扫码页，不走站内确认二维码', () => {
+    process.env.QQ_APP_ID = 'qq-app';
+    const url = new URL(
+      oauthStartUrl('qq', 'https://dianying.online/api/auth/oauth/qq/callback', 'state-qr', {
+        mobile: true,
+        inWechat: false,
+        inApp: true,
+        qr: true,
+      })
+    );
+    expect(url.origin + url.pathname).toBe('https://graph.qq.com/oauth2.0/show');
+    expect(url.searchParams.get('which')).toBe('Login');
+    expect(url.searchParams.get('display')).toBe('pc');
+    expect(url.searchParams.get('client_id')).toBe('qq-app');
+    expect(url.searchParams.get('redirect_uri')).toBe('https://dianying.online/api/auth/oauth/qq/callback');
+    expect(url.searchParams.get('state')).toBe('state-qr');
+  });
+
+  it('识别 LibreTV 客户端和 Android WebView，普通手机浏览器不算应用内', () => {
+    expect(
+      readOAuthClient(
+        new Request('http://localhost/', {
+          headers: {
+            'user-agent':
+              'Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36 LibreTV/1.0',
+          },
+        })
+      )
+    ).toEqual({ mobile: true, inWechat: false, inApp: true });
+    expect(
+      readOAuthClient(
+        new Request('http://localhost/', {
+          headers: {
+            'user-agent':
+              'Mozilla/5.0 (Linux; Android 13; SM-G9910) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Mobile Safari/537.36',
+          },
+        })
+      )
+    ).toEqual({ mobile: true, inWechat: false, inApp: false });
+    expect(
+      readOAuthClient(
+        new Request('http://localhost/', {
+          headers: {
+            'user-agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 LibreTV/0.1.2',
+          },
+        })
+      )
+    ).toEqual({ mobile: false, inWechat: false, inApp: false });
   });
 });

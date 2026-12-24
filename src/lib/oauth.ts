@@ -39,6 +39,10 @@ export interface OAuthClient {
   mobile: boolean;
   /** 微信内置浏览器，才能拉起当前微信账号确认 */
   inWechat: boolean;
+  /** Android 应用或 WebView，处理不了 QQ 的 wtloginmqq 跳转 */
+  inApp?: boolean;
+  /** QQ 扫码登录：强制官方电脑扫码页，让手机 QQ 扫官方二维码 */
+  qr?: boolean;
 }
 
 export function readOAuthClient(req: Request): OAuthClient {
@@ -46,19 +50,22 @@ export function readOAuthClient(req: Request): OAuthClient {
   return {
     mobile: /Android|iPhone|iPad|Mobile/i.test(ua),
     inWechat: /MicroMessenger/i.test(ua),
+    inApp: /Android/i.test(ua) && (/LibreTV/i.test(ua) || /;\s*wv\)/i.test(ua)),
   };
 }
 
 /**
  * 官方授权地址。
  * 微信：在微信里打开时走网页授权，用当前登录的微信确认；电脑上走开放平台扫码。
- * QQ：手机上带 display=mobile，由 QQ 拉起已登录的账号确认。
+ * QQ：手机浏览器带 display=mobile，由 QQ 拉起已登录的账号确认。
+ *     应用内 WebView 改走 /oauth2.0/show 的手机网页登录，避免跳 wtloginmqq 后提示网页无法打开。
+ *     扫码登录固定走官方电脑扫码页，二维码由 QQ 官方生成，手机 QQ 扫码确认。
  */
 export function oauthStartUrl(
   provider: OAuthProvider,
   redirectUri: string,
   state: string,
-  client: OAuthClient = { mobile: false, inWechat: false }
+  client: OAuthClient = { mobile: false, inWechat: false, inApp: false }
 ): string {
   if (provider === 'wechat' && client.inWechat) {
     const url = new URL('https://open.weixin.qq.com/connect/oauth2/authorize');
@@ -78,13 +85,17 @@ export function oauthStartUrl(
     url.searchParams.set('state', state);
     return `${url.toString()}#wechat_redirect`;
   }
-  const url = new URL('https://graph.qq.com/oauth2.0/authorize');
+  const url = new URL(
+    client.qr || client.inApp ? 'https://graph.qq.com/oauth2.0/show' : 'https://graph.qq.com/oauth2.0/authorize'
+  );
+  if (client.qr || client.inApp) url.searchParams.set('which', 'Login');
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', process.env.QQ_APP_ID || '');
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('state', state);
   url.searchParams.set('scope', 'get_user_info');
-  if (client.mobile) url.searchParams.set('display', 'mobile');
+  if (client.qr) url.searchParams.set('display', 'pc');
+  else if (client.inApp || client.mobile) url.searchParams.set('display', 'mobile');
   return url.toString();
 }
 
