@@ -78,7 +78,7 @@ function imageResponse(body: Buffer, contentType: string, maxAge: number) {
 function emptyTile() {
   return new Response(new Uint8Array(TRANSPARENT_PNG), {
     status: 200,
-    headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff' },
+    headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=20', 'X-Content-Type-Options': 'nosniff' },
   });
 }
 
@@ -89,7 +89,7 @@ function proxyCandidates(): string[] {
     const v = process.env[key]?.trim();
     if (v && /^https?:\/\//i.test(v)) list.push(v);
   }
-  for (const port of [7890, 7891, 10809, 10808, 8888]) {
+  for (const port of [7890, 7891, 10809, 10808]) {
     list.push(`http://127.0.0.1:${port}`);
   }
   return Array.from(new Set(list));
@@ -282,13 +282,40 @@ export async function GET(req: Request) {
 
   // Google 不可达时：EOX 近期无云卫星兜底（仅卫星/混合），再兜底天地图
   if (style !== 'm' && z <= 16) {
-    const srcLevel = Math.min(z, 16);
-    const shift = z - srcLevel;
     const eox = await fetchUpstream(
-      `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/${srcLevel}/${y >> shift}/${x >> shift}.jpg`,
+      `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/${z}/${y}/${x}.jpg`,
     );
     if (eox && eox.body.length >= 200) return imageResponse(eox.body, eox.type, 604800);
   }
   const fallback = await tiandituTile(z, x, y, style === 'm' ? 'vec' : 'img');
-  return fallback ? imageResponse(fallback.body, fallback.type, 86400) : emptyTile();
+  if (fallback) return imageResponse(fallback.body, fallback.type, 86400);
+  // EOX 最高 16 级。再往下没有新图时，裁切 16 级父瓦片放大，避免第一人称和村庄级变成透明黑块
+  if (style !== 'm' && z > 16) {
+    const enlarged = await upsampleEox(z, x, y);
+    if (enlarged) return imageResponse(enlarged, 'image/jpeg', 86400);
+  }
+  return emptyTile();
+}
+
+async function upsampleEox(z: number, x: number, y: number): Promise<Buffer | null> {
+  const shift = z - 16;
+  const parentX = x >> shift;
+  const parentY = y >> shift;
+  const eox = await fetchUpstream(
+    `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/16/${parentY}/${parentX}.jpg`,
+  );
+  if (!eox || eox.body.length < 200) return null;
+  const parts = 1 << shift;
+  const src = Math.max(1, Math.floor(256 / parts));
+  const left = Math.min(255, (x - (parentX << shift)) * src);
+  const top = Math.min(255, (y - (parentY << shift)) * src);
+  try {
+    return await sharp(eox.body)
+      .extract({ left, top, width: Math.min(src, 256 - left), height: Math.min(src, 256 - top) })
+      .resize(256, 256)
+      .jpeg({ quality: 82 })
+      .toBuffer();
+  } catch {
+    return null;
+  }
 }

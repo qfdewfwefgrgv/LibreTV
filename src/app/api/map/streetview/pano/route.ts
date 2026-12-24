@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { inChina, sameSite } from '@/lib/map-google';
-import { lookupPano } from '@/lib/map-streetview';
+import { googleStreetViewReachable, lookupPano } from '@/lib/map-streetview';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -26,9 +26,16 @@ export async function GET(req: Request) {
   }
   const pano = await lookupPano(lat, lng);
   if (!pano) {
+    const reachable = await googleStreetViewReachable();
     return NextResponse.json(
-      { ok: false, empty: true, message: '该位置附近暂无 Google 街景覆盖，试试点击蓝色覆盖点或城市道路' },
-      { headers: { 'Cache-Control': 'private, max-age=300' } },
+      {
+        ok: false,
+        empty: reachable,
+        message: reachable
+          ? '该位置附近暂无 Google 街景覆盖，试试点击蓝色覆盖点或城市道路'
+          : '服务器暂时连不上 Google 街景检索，周围实景照片打不开。地球和第一人称仍可使用',
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
     );
   }
   return NextResponse.json(

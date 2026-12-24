@@ -60,7 +60,7 @@ function proxyCandidates(): string[] {
     const v = process.env[key]?.trim();
     if (v && /^https?:\/\//i.test(v)) list.push(v);
   }
-  for (const port of [7890, 7891, 10809, 10808, 8888]) list.push(`http://127.0.0.1:${port}`);
+  for (const port of [7890, 7891, 10809, 10808]) list.push(`http://127.0.0.1:${port}`);
   return Array.from(new Set(list));
 }
 

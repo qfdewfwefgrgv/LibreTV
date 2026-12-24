@@ -91,6 +91,17 @@ export async function lookupPano(lat: number, lng: number): Promise<PanoInfo | n
   return meta ? parsePano(meta.body.toString('utf8')) : null;
 }
 
+/** 上游完全连不上时，不能把失败说成「这里没有街景」 */
+export async function googleStreetViewReachable(): Promise<boolean> {
+  const meta = await fetchGoogle(META_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json+protobuf', 'x-user-agent': 'grpc-web-javascript/0.1' },
+    body: metaQuery(35.6812, 139.7671, 80),
+    timeoutMs: 8_000,
+  });
+  return Boolean(meta && meta.body.length > 20);
+}
+
 export function coverageUrl(x: number, y: number, z = 17) {
   return `https://www.google.com/maps/photometa/ac/v1?pb=!1m1!1smaps_sv.tactile!6m3!1i${x}!2i${y}!3i${z}!8b1`;
 }
