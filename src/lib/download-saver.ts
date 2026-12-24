@@ -40,11 +40,10 @@ export type SaveEnvironment = 'desktop' | 'mobile' | 'app';
 export function isAppWebView(): boolean {
   if (typeof navigator === 'undefined' || typeof window === 'undefined') return false;
   const ua = navigator.userAgent || '';
-  if (!/Android/i.test(ua)) return false;
   if (/LibreTV/i.test(ua)) return true;
-  if (/;\s*wv\)/.test(ua)) return true;
+  if (/Android/i.test(ua) && /;\s*wv\)/.test(ua)) return true;
   const w = window as unknown as Record<string, unknown>;
-  return Boolean(w.Capacitor || w.cordova || w.Android);
+  return Boolean(w.Capacitor || w.cordova || w.Android || w.__TAURI__ || w.__TAURI_INTERNALS__);
 }
 
 export function detectSaveEnvironment(): SaveEnvironment {

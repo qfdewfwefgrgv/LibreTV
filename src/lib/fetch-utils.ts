@@ -1,6 +1,25 @@
 /** 服务端上游请求工具：超时、重试、安全跳转、JSON 解析 */
 
-import { checkLiveUrlAllowed, checkUpstreamAllowed } from './ssrf';
+import { Agent } from 'undici';
+import { checkLiveUrlAllowed, checkUpstreamAllowed, resolvePublicAddresses } from './ssrf';
+
+async function pinnedFetch(url: string, init: RequestInit, allowPrivate: boolean): Promise<Response> {
+  if (allowPrivate) return fetch(url, init);
+  const addresses = await resolvePublicAddresses(url);
+  const agent = new Agent({
+    connect: {
+      lookup(_hostname, _options, callback) {
+        const address = addresses[0];
+        callback(null, address, address.includes(':') ? 6 : 4);
+      },
+    },
+  });
+  try {
+    return await fetch(url, { ...init, dispatcher: agent } as RequestInit);
+  } finally {
+    await agent.close();
+  }
+}
 
 export interface FetchOptions extends RequestInit {
   timeoutMs?: number;
@@ -69,7 +88,7 @@ export async function fetchWithSafeRedirects(
     const timer = headerTimeoutMs ? setTimeout(() => controller.abort(), headerTimeoutMs) : null;
     let res: Response;
     try {
-      res = await fetch(current, { ...init, signal: controller.signal, redirect: 'manual' });
+      res = await pinnedFetch(current, { ...init, signal: controller.signal, redirect: 'manual' }, allowPrivate);
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -97,11 +116,15 @@ export async function fetchUpstreamWithMeta(url: string, options: FetchOptions =
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       if (!safeRedirects) {
-        const res = await fetch(url, {
-          ...init,
-          signal,
-          redirect: init.redirect ?? 'follow',
-        });
+        const res = await pinnedFetch(
+          url,
+          {
+            ...init,
+            signal,
+            redirect: init.redirect ?? 'follow',
+          },
+          allowPrivate
+        );
         return { res, finalUrl: res.url || url };
       }
       // 手动逐跳跟随，每一跳重新过 SSRF 校验

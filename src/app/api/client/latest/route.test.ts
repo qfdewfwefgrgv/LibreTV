@@ -19,7 +19,7 @@ describe('client release api', () => {
     const res = await latest();
     const data = (await res.json()) as {
       version: string;
-      packages: { id: string; available: boolean; size: number; url: string }[];
+      packages: { id: string; available: boolean; size: number; url: string; sha256?: string }[];
     };
     expect(res.status).toBe(200);
     expect(data.version).toBe('0.1.2');
@@ -28,6 +28,7 @@ describe('client release api', () => {
       size: 9,
       url: '/api/client/download/LibreTV_0.1.2_x64-setup.exe',
     });
+    expect(data.packages.find((item) => item.id === 'windows-exe')?.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(data.packages.find((item) => item.id === 'windows-msi')?.available).toBe(false);
     expect(data.packages.find((item) => item.id === 'android-apk')?.available).toBe(true);
   });

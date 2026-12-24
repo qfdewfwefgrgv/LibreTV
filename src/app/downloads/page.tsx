@@ -147,7 +147,7 @@ export default function DownloadsPage() {
 
 // —— 已下载 ——
 
-type PlayingFile = { id: string; url: string; title: string; episode?: DownloadEpisode };
+type PlayingFile = { id: string; url: string; title: string; filename: string; mime: string; episode?: DownloadEpisode };
 
 function seriesResumeKey(ownerId: string, seriesId: string) {
   return `libretv-offline-series-${JSON.stringify([ownerId, seriesId])}`;
@@ -200,6 +200,27 @@ function FilesTab({ ownerId }: { ownerId: string }) {
     };
   }, [releaseFile]);
 
+  useEffect(() => {
+    if (!playing || !videoRef.current) return;
+    const isTs = /\.ts$/i.test(playing.filename) || playing.mime === 'video/mp2t';
+    if (!isTs) return;
+    let player: { destroy: () => void } | null = null;
+    let cancelled = false;
+    void import('mpegts.js').then((mod) => {
+      const mpegts = mod.default;
+      if (cancelled || !videoRef.current || !mpegts.isSupported()) return;
+      const next = mpegts.createPlayer({ type: 'mpegts', url: playing.url, isLive: false });
+      next.attachMediaElement(videoRef.current);
+      next.load();
+      void next.play();
+      player = next;
+    });
+    return () => {
+      cancelled = true;
+      player?.destroy();
+    };
+  }, [playing]);
+
   if (!files) return <LoadingState />;
 
   if (files.length === 0) {
@@ -228,7 +249,14 @@ function FilesTab({ ownerId }: { ownerId: string }) {
       if (!blob) throw new Error('文件缺失或不完整，请重新下载');
       releaseFile();
       lastSavedRef.current = 0;
-      const file = { id: f.id, url: URL.createObjectURL(blob), title: f.title, episode: f.episode };
+      const file = {
+        id: f.id,
+        url: URL.createObjectURL(blob),
+        title: f.title,
+        filename: f.filename,
+        mime: f.mime,
+        episode: f.episode,
+      };
       activeFile.current = file;
       setPlaying(file);
     } catch {
@@ -367,7 +395,7 @@ function FilesTab({ ownerId }: { ownerId: string }) {
             <video
               key={playing.url}
               ref={videoRef}
-              src={playing.url}
+              src={/\.ts$/i.test(playing.filename) || playing.mime === 'video/mp2t' ? undefined : playing.url}
               controls
               autoPlay
               playsInline

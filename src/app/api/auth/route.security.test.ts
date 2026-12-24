@@ -203,7 +203,7 @@ describe('登录权限隔离与本机免密安全防护', () => {
   it('扫码确认禁止管理员把高权限会话交给另一台设备', async () => {
     const admin = ensureAdmin()!;
     const adminCookie = `${SESSION_COOKIE}=${signSessionFor(toIdentity(admin)).token}`;
-    const ticket = issueScanTicket('wechat');
+    const ticket = issueScanTicket('wechat').ticket;
     const res = await confirmScan(
       new Request('http://localhost/api/auth/scan/confirm', {
         method: 'POST',

@@ -62,8 +62,22 @@ export async function isBlockedByDNS(urlString: string): Promise<boolean> {
     const result = await dns.lookup(hostname, { all: true });
     return result.some((r) => isPrivateIP(r.address));
   } catch {
-    return false; // 解析失败不阻断，交给后续请求处理
+    return true; // 解析失败视为不可信，避免失败后被当成公网放行
   }
+}
+
+/** 解析并固定本次请求要用的公网地址，避免校验后再被 DNS 重绑到内网 */
+export async function resolvePublicAddresses(urlString: string): Promise<string[]> {
+  const hostname = stripBrackets(new URL(urlString).hostname);
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || hostname.includes(':')) {
+    if (isPrivateIP(hostname)) throw new Error('目标地址解析到私有/保留网络');
+    return [hostname];
+  }
+  const result = await dns.lookup(hostname, { all: true });
+  if (!result.length || result.some((item) => isPrivateIP(item.address))) {
+    throw new Error('目标地址解析到私有/保留网络');
+  }
+  return result.map((item) => item.address);
 }
 
 export type UpstreamVerdict = { ok: true } | { ok: false; reason: string };

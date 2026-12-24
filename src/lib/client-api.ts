@@ -164,16 +164,16 @@ export const api = {
 
   /** 申请站内扫码登录二维码 */
   createScan: (provider: 'wechat' | 'qq') =>
-    request<{ success: boolean; ticket: string; url: string; image: string }>('/api/auth/scan', {
+    request<{ success: boolean; ticket: string; pollSecret: string; url: string; image: string }>('/api/auth/scan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider }),
     }),
 
   /** 电脑端轮询扫码结果。confirmed 时响应里已经写好登录会话。 */
-  pollScan: (ticket: string) =>
+  pollScan: (ticket: string, pollSecret: string) =>
     request<{ success: boolean; status: 'pending' | 'confirmed' | 'expired'; user?: SessionUser }>(
-      `/api/auth/scan?ticket=${encodeURIComponent(ticket)}`
+      `/api/auth/scan?ticket=${encodeURIComponent(ticket)}&poll=${encodeURIComponent(pollSecret)}`
     ),
 
   /** 手机确认把当前账号交给电脑 */

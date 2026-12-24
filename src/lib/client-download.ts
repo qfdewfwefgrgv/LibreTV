@@ -20,10 +20,16 @@ export interface ClientDownloadProgress {
   text: string;
 }
 
+async function sha256Hex(blob: Blob): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export function downloadClientFile(
   url: string,
   filename: string,
-  onProgress: (progress: ClientDownloadProgress) => void
+  onProgress: (progress: ClientDownloadProgress) => void,
+  expectedSha256?: string
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -46,6 +52,17 @@ export function downloadClientFile(
         return;
       }
       const blob = xhr.response as Blob;
+      void sha256Hex(blob)
+        .then((actual) => {
+          if (expectedSha256 && actual !== expectedSha256.toLowerCase()) {
+            reject(new Error('安装包校验失败，已停止安装'));
+            return;
+          }
+          finishDownload(blob);
+        })
+        .catch(() => reject(new Error('安装包校验失败，已停止安装')));
+    };
+    const finishDownload = (blob: Blob) => {
       try {
         const href = URL.createObjectURL(blob);
         const link = document.createElement('a');

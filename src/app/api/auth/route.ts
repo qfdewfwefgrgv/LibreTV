@@ -9,7 +9,7 @@ import {
   type SessionIdentity,
 } from '@/lib/auth';
 import { verifyCaptcha } from '@/lib/captcha';
-import { clearSessionCookies, createSession, isCrossSiteWrite, writeSessionCookies } from '@/lib/session-attach';
+import { clearSessionCookies, clientIp, createSession, isCrossSiteWrite, writeSessionCookies } from '@/lib/session-attach';
 import { normalizeTarget, verifyOtp } from '@/lib/otp';
 import { consumeSignupTicket, issueSignupTicket, peekSignupTicket } from '@/lib/signup-ticket';
 import {
@@ -64,13 +64,6 @@ function withSession(identity: SessionIdentity, req: Request, method: string) {
   return res;
 }
 
-function clientIp(req: Request): string {
-  return (
-    req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-    req.headers.get('x-real-ip') ||
-    'unknown'
-  );
-}
 
 /**
  * 登录方式：

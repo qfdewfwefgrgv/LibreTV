@@ -10,6 +10,9 @@ export function oauthConfigured(provider: OAuthProvider): boolean {
   return Boolean(process.env.QQ_APP_ID && process.env.QQ_APP_KEY);
 }
 
+export const OAUTH_COOKIE = 'ltv_oauth';
+const usedOAuthNonces = new Set<string>();
+
 export function signOAuthState(provider: OAuthProvider): string {
   const body = Buffer.from(
     JSON.stringify({ provider, exp: Date.now() + STATE_TTL_MS, nonce: crypto.randomBytes(8).toString('hex') }),
@@ -19,19 +22,45 @@ export function signOAuthState(provider: OAuthProvider): string {
   return `${body}.${sig}`;
 }
 
-export function readOAuthState(state: string | undefined, provider: OAuthProvider): boolean {
+function parseOAuthState(state: string | undefined, provider: OAuthProvider): { nonce: string } | null {
   const [body, sig] = String(state || '').split('.');
-  if (!body || !sig) return false;
+  if (!body || !sig) return null;
   const expected = crypto.createHmac('sha256', getSessionSecret()).update(body).digest('base64url');
   const a = Buffer.from(sig);
   const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { provider?: string; exp?: number };
-    return parsed.provider === provider && typeof parsed.exp === 'number' && parsed.exp > Date.now();
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as {
+      provider?: string;
+      exp?: number;
+      nonce?: string;
+    };
+    if (parsed.provider !== provider || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+    if (!parsed.nonce) return null;
+    return { nonce: parsed.nonce };
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function oauthStateNonce(state: string | undefined): string | null {
+  const [body] = String(state || '').split('.');
+  if (!body) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { nonce?: string };
+    return parsed.nonce || null;
+  } catch {
+    return null;
+  }
+}
+
+export function readOAuthState(state: string | undefined, provider: OAuthProvider, cookieNonce?: string | null): boolean {
+  const parsed = parseOAuthState(state, provider);
+  if (!parsed) return false;
+  if (!cookieNonce || cookieNonce !== parsed.nonce) return false;
+  if (usedOAuthNonces.has(parsed.nonce)) return false;
+  usedOAuthNonces.add(parsed.nonce);
+  return true;
 }
 
 export interface OAuthClient {

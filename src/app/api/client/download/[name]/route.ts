@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { Readable } from 'node:stream';
 import { NextResponse } from 'next/server';
 import { clientFilePath } from '@/lib/client-release-fs';
 
@@ -19,7 +20,7 @@ export async function GET(_req: Request, context: { params: Promise<{ name: stri
   }
   const stat = fs.statSync(file);
   const ext = name.slice(name.lastIndexOf('.')).toLowerCase();
-  const body = fs.readFileSync(file);
+  const body = Readable.toWeb(fs.createReadStream(file)) as ReadableStream;
   return new NextResponse(body, {
     status: 200,
     headers: {

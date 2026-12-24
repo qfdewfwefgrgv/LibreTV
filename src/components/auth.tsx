@@ -330,9 +330,13 @@ function LoginModal({
   /** 管理员账号登录，成功后才能看最近访客和平台参数 */
   const [adminMode, setAdminMode] = useState(false);
   /** 站内扫码：电脑出示二维码，手机确认后轮询到同一账号 */
-  const [scan, setScan] = useState<{ provider: 'wechat' | 'qq'; ticket: string; image: string; url: string } | null>(
-    null
-  );
+  const [scan, setScan] = useState<{
+    provider: 'wechat' | 'qq';
+    ticket: string;
+    pollSecret: string;
+    image: string;
+    url: string;
+  } | null>(null);
   /** 验证码发送后是否处于「开发模式」（未配置真实通道，验证码已打印到服务端日志） */
   const [devMode, setDevMode] = useState(false);
   /** 短信通道报错后，给出「改用邮箱验证码」的快捷入口 */
@@ -364,7 +368,7 @@ function LoginModal({
     let stop = false;
     const timer = setInterval(() => {
       void api
-        .pollScan(scan.ticket)
+        .pollScan(scan.ticket, scan.pollSecret)
         .then((r) => {
           if (stop) return;
           if (r.status === 'confirmed') {
@@ -596,7 +600,7 @@ function LoginModal({
         const r = await api.createScan(provider);
         setAdminMode(false);
         setPendingSetup(null);
-        setScan({ provider, ticket: r.ticket, image: r.image, url: r.url });
+        setScan({ provider, ticket: r.ticket, pollSecret: r.pollSecret, image: r.image, url: r.url });
       } catch (err) {
         setError(err instanceof Error ? err.message : '二维码生成失败');
       } finally {

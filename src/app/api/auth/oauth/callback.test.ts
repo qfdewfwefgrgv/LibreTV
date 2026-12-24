@@ -8,7 +8,7 @@ process.env.DATA_DIR = dir;
 
 import { SESSION_COOKIE } from '@/lib/auth';
 import { closeAccountDb } from '@/lib/account-db';
-import { signOAuthState } from '@/lib/oauth';
+import { oauthStateNonce, signOAuthState } from '@/lib/oauth';
 import { findByUsername } from '@/lib/users';
 import { GET } from './[provider]/callback/route';
 
@@ -46,23 +46,31 @@ describe('微信扫码回调', () => {
     process.env.WECHAT_APP_SECRET = 'wx-secret';
     globalThis.fetch = wechatFetch as typeof fetch;
     const state = signOAuthState('wechat');
-    const call = () =>
+    const nonce = oauthStateNonce(state);
+    const call = (cookie?: string) =>
       GET(
         new Request(`http://localhost/api/auth/oauth/wechat/callback?code=abc&state=${encodeURIComponent(state)}`, {
-          headers: { host: 'tv.example.com', 'x-forwarded-proto': 'https' },
+          headers: {
+            host: 'tv.example.com',
+            'x-forwarded-proto': 'https',
+            ...(cookie ? { cookie } : {}),
+          },
         }),
         { params: Promise.resolve({ provider: 'wechat' }) }
       );
 
-    const first = await call();
+    const unbound = await call();
+    expect(unbound.status).toBe(400);
+
+    const first = await call(`ltv_oauth=${nonce}`);
     expect(first.status).toBe(307);
     expect(first.headers.get('location')).toBe('https://tv.example.com/');
     expect(first.cookies.get(SESSION_COOKIE)?.value).toBeTruthy();
     const created = findByUsername('小明同学');
     expect(created?.role).toBe('user');
 
-    const second = await call();
-    expect(second.status).toBe(307);
+    const second = await call(`ltv_oauth=${nonce}`);
+    expect(second.status).toBe(400);
     expect(findByUsername('小明同学')?.id).toBe(created?.id);
   });
 

@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { isPrivateIP, isValidProxyUrl } from './ssrf';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { checkUpstreamAllowed, isPrivateIP, isValidProxyUrl } from './ssrf';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('isPrivateIP', () => {
   it.each([
@@ -66,5 +71,14 @@ describe('isValidProxyUrl', () => {
     expect(isValidProxyUrl('file:///etc/passwd')).toBe(false);
     expect(isValidProxyUrl('ftp://x.com/a')).toBe(false);
     expect(isValidProxyUrl('not a url')).toBe(false);
+  });
+});
+
+describe('checkUpstreamAllowed', () => {
+  it('域名解析失败时拒绝，避免把失败当成公网放行', async () => {
+    const dns = await import('node:dns/promises');
+    vi.spyOn(dns.default, 'lookup').mockRejectedValue(new Error('ENOTFOUND'));
+    const verdict = await checkUpstreamAllowed('https://cdn.example.com/video.m3u8');
+    expect(verdict.ok).toBe(false);
   });
 });

@@ -28,6 +28,7 @@ interface ClientPackageInfo {
   available: boolean;
   size: number;
   url: string;
+  sha256?: string;
 }
 
 interface LatestClientResponse {
@@ -135,7 +136,8 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
     setActiveId(item.id);
     setProgress({ received: 0, total: item.size, percent: 0, text: '准备下载…' });
     try {
-      await downloadClientFile(item.url, item.filename, setProgress);
+      if (!item.url.startsWith('/api/client/download/')) throw new Error('安装包地址无效');
+      await downloadClientFile(item.url, item.filename, setProgress, item.sha256);
     } catch (err) {
       setError(err instanceof Error ? err.message : '下载失败');
     } finally {
@@ -224,6 +226,7 @@ export function ClientUpdateBanner() {
   const [progress, setProgress] = useState<ClientDownloadProgress | null>(null);
   const [error, setError] = useState('');
   const [inClient, setInClient] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -265,7 +268,8 @@ export function ClientUpdateBanner() {
     setActive(true);
     setProgress({ received: 0, total: preferredItem.size, percent: 0, text: '准备更新…' });
     try {
-      await downloadClientFile(preferredItem.url, preferredItem.filename, setProgress);
+      if (!preferredItem.url.startsWith('/api/client/download/')) throw new Error('安装包地址无效');
+      await downloadClientFile(preferredItem.url, preferredItem.filename, setProgress, preferredItem.sha256);
     } catch (err) {
       setError(err instanceof Error ? err.message : '更新失败');
     } finally {
@@ -273,7 +277,7 @@ export function ClientUpdateBanner() {
     }
   }, [active, preferredItem]);
 
-  if (!visible || !inClient) return null;
+  if (!visible || !inClient || dismissed) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-4 sm:items-center">
       <div
@@ -301,6 +305,13 @@ export function ClientUpdateBanner() {
           onClick={() => void startUpdate()}
         >
           {active ? '正在更新…' : progress?.percent === 100 ? '重新下载' : '立即更新'}
+        </button>
+        <button
+          type="button"
+          className="w-full rounded-xl border border-line px-3 py-2 text-sm text-muted"
+          onClick={() => setDismissed(true)}
+        >
+          稍后
         </button>
       </div>
     </div>

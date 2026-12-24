@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { jsonError } from '@/lib/api-guard';
+import { isUnsafeProxyContentType } from '@/lib/proxy-content';
 import { checkLiveUrlAllowed, checkUpstreamAllowed } from '@/lib/ssrf';
 import { fetchWithSafeRedirects } from '@/lib/fetch-utils';
 import { rewriteM3u8, LIVE_STREAM_BASE } from '@/lib/m3u8';
@@ -121,6 +122,10 @@ export async function handleProxyRequest(
   }
 
   const contentType = response.headers.get('content-type') || '';
+  if (isUnsafeProxyContentType(contentType)) {
+    try { await response.body?.cancel(); } catch { /* 忽略 */ }
+    return jsonError('该地址不是可播放的媒体内容', 415);
+  }
   const isM3u8 =
     contentType.includes('mpegurl') || contentType.includes('x-mpegurl') ||
     targetUrl.toLowerCase().endsWith('.m3u8');
@@ -170,6 +175,7 @@ export async function handleProxyRequest(
     contentType.startsWith('image/') ? 'public, max-age=2592000' : 'public, max-age=3600'
   );
   outHeaders.set('Access-Control-Allow-Origin', '*');
+  outHeaders.set('X-Content-Type-Options', 'nosniff');
 
   // 显式下载（?dl=1）：强制 attachment，让浏览器原生接管。
   if (opts?.attachment) {
@@ -242,6 +248,10 @@ export async function handleLiveStreamRequest(req: Request, targetUrl: string): 
   }
 
   const contentType = response.headers.get('content-type') || '';
+  if (isUnsafeProxyContentType(contentType)) {
+    try { await response.body?.cancel(); } catch { /* 忽略 */ }
+    return jsonError('该地址不是可播放的媒体内容', 415);
+  }
   const isM3u8 =
     contentType.includes('mpegurl') || contentType.includes('x-mpegurl') ||
     targetUrl.toLowerCase().split('?')[0].endsWith('.m3u8');
@@ -265,6 +275,7 @@ export async function handleLiveStreamRequest(req: Request, targetUrl: string): 
   outHeaders.set('Content-Type', ct);
   outHeaders.set('Cache-Control', 'no-store, no-transform');
   outHeaders.set('X-Accel-Buffering', 'no');
+  outHeaders.set('X-Content-Type-Options', 'nosniff');
 
   return new NextResponse(response.body, {
     status: response.status,

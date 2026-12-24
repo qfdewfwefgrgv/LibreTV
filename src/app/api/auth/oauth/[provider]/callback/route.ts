@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
-import { exchangeOAuthCode, oauthConfigured, readOAuthState, type OAuthProvider } from '@/lib/oauth';
+import { exchangeOAuthCode, OAUTH_COOKIE, oauthConfigured, readOAuthState, type OAuthProvider } from '@/lib/oauth';
 import { createSession, publicOrigin, writeSessionCookies } from '@/lib/session-attach';
+import { readCookie } from '@/lib/auth';
 import { loginWithOAuth, toIdentity } from '@/lib/users';
 
 export const runtime = 'nodejs';
@@ -21,7 +22,9 @@ export async function GET(req: Request, context: { params: Promise<{ provider: s
   if (!oauthConfigured(provider)) return fail(provider === 'wechat' ? '微信开放平台还没有配置' : 'QQ 开放平台还没有配置');
   const url = new URL(req.url);
   const code = url.searchParams.get('code') || '';
-  if (!readOAuthState(url.searchParams.get('state') || '', provider)) return fail('登录已过期，请重新扫码');
+  if (!readOAuthState(url.searchParams.get('state') || '', provider, readCookie(req.headers.get('cookie'), OAUTH_COOKIE))) {
+    return fail('登录已过期，请重新扫码');
+  }
   if (!code) return fail('没有收到授权码，请重新扫码');
   try {
     const redirectUri = `${publicOrigin(req)}/api/auth/oauth/${provider}/callback`;
@@ -31,6 +34,7 @@ export async function GET(req: Request, context: { params: Promise<{ provider: s
     const packed = createSession(identity, req, provider);
     const res = NextResponse.redirect(new URL('/', publicOrigin(req)));
     writeSessionCookies(res, packed);
+    res.cookies.set(OAUTH_COOKIE, '', { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 0 });
     return res;
   } catch (err) {
     const message = err instanceof Error ? err.message : '登录失败';
