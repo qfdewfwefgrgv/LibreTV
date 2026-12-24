@@ -13,6 +13,8 @@ services:
     # 账号数据持久化：邮箱、手机号、密码分表写入 /app/data/accounts.sqlite，重建容器不丢
     volumes:
       - libretv-data:/app/data
+      # 客户端安装包：放到宿主机 ./client-dist，容器内只读提供下载
+      - ./client-dist:/app/client-dist:ro
     environment:
       - 'DEFAULT_SOURCES=[{"name":"百度资源","url":"https://api.apibdzy.com/api.php/provide/vod"},{"name":"极速资源","url":"https://jszyapi.com/api.php/provide/vod"},{"name":"红牛资源","url":"https://www.hongniuzy2.com/api.php/provide/vod"},{"name":"量子资源","url":"https://cj.lziapi.com/api.php/provide/vod/"},{"name":"光速资源","url":"https://api.guangsuapi.com/api.php/provide/vod"},{"name":"无尽资源","url":"https://api.wujinapi.me/api.php/provide/vod"},{"name":"非凡资源","url":"https://api.ffzyapi.com/api.php/provide/vod"}]'
       - 'DEFAULT_LIVE_SOURCES=[{"name":"精选频道（20）","url":"https://www.dianying.online/live/cn-verified.m3u"},{"name":"本地影院轮播（9）","url":"https://www.dianying.online/live/local-cinema.m3u"},{"name":"个人直播（1）","url":"https://www.dianying.online/live/personal.m3u"}]'
@@ -54,6 +56,7 @@ services:
       - QQ_APP_ID=${QQ_APP_ID:-}
       - QQ_APP_KEY=${QQ_APP_KEY:-}
       - OAUTH_REDIRECT_BASE=${OAUTH_REDIRECT_BASE:-}
+      - CLIENT_DIST_DIR=/app/client-dist
       - ALIYUN_ONE_TAP_ORIGIN=${ALIYUN_ONE_TAP_ORIGIN:-}
       - ALIYUN_ONE_TAP_SCENE_CODE=${ALIYUN_ONE_TAP_SCENE_CODE:-}
       - ALIYUN_ONE_TAP_ACCESS_KEY_ID=${ALIYUN_ONE_TAP_ACCESS_KEY_ID:-}

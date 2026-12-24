@@ -10,6 +10,9 @@ vitest-results.json
 # 账号数据库（含注册用户凭据，禁止入库）
 data/
 
+# 客户端安装包体积大，部署时放到服务器目录，不入库
+client-dist/
+
 # AI 工具产物（本机会话/缓存数据，不入库）
 .mimosa/
 .zcode/

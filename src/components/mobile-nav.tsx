@@ -9,6 +9,7 @@ import { Drawer } from './drawer';
 import { HistoryPanel } from './history-panel';
 import { Icon, type IconName } from './icon';
 import { requestShowDownloadManager } from './download-manager';
+import { requestShowClientDownload } from './client-download';
 import { SourceManagerDrawer } from './source-manager';
 import { useFavoriteUpdateCount } from '@/lib/favorite-updates';
 import { useCarrierLogin } from './carrier-phone-confirmation';
@@ -215,6 +216,14 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
               }}
             />
           )}
+          <Row
+            icon="download"
+            label="下载客户端"
+            onClick={() => {
+              close();
+              requestShowClientDownload();
+            }}
+          />
           {verified && (
             <Row
               icon="film"
