@@ -89,6 +89,7 @@ export function readOAuthClient(req: Request): OAuthClient {
  * QQ：手机浏览器带 display=mobile，由 QQ 拉起已登录的账号确认。
  *     应用内 WebView 改走 /oauth2.0/show 的手机网页登录，避免跳 wtloginmqq 后提示网页无法打开。
  *     扫码登录固定走官方电脑扫码页，二维码由 QQ 官方生成，手机 QQ 扫码确认。
+ *     手机上点「扫码」也要出二维码，不能改成输入账号密码。
  */
 export function oauthStartUrl(
   provider: OAuthProvider,
@@ -114,20 +115,16 @@ export function oauthStartUrl(
     url.searchParams.set('state', state);
     return `${url.toString()}#wechat_redirect`;
   }
-  const desktopQr = Boolean(client.qr && !client.mobile && !client.inApp);
-  const mobileQr = Boolean(client.qr && (client.mobile || client.inApp));
   const url = new URL(
-    desktopQr || mobileQr || client.inApp
-      ? 'https://graph.qq.com/oauth2.0/show'
-      : 'https://graph.qq.com/oauth2.0/authorize'
+    client.qr || client.inApp ? 'https://graph.qq.com/oauth2.0/show' : 'https://graph.qq.com/oauth2.0/authorize'
   );
-  if (desktopQr || mobileQr || client.inApp) url.searchParams.set('which', 'Login');
+  if (client.qr || client.inApp) url.searchParams.set('which', 'Login');
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', process.env.QQ_APP_ID || '');
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('state', state);
   url.searchParams.set('scope', 'get_user_info');
-  if (desktopQr) url.searchParams.set('display', 'pc');
+  if (client.qr) url.searchParams.set('display', 'pc');
   else if (client.inApp || client.mobile) url.searchParams.set('display', 'mobile');
   return url.toString();
 }
