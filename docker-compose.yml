@@ -57,6 +57,9 @@ services:
       - QQ_APP_KEY=${QQ_APP_KEY:-}
       - OAUTH_REDIRECT_BASE=${OAUTH_REDIRECT_BASE:-}
       - CLIENT_DIST_DIR=/app/client-dist
+      # 首页「我的影库」：指向本机 CMS。容器访问宿主机服务时用 host.docker.internal 或内网地址。
+      - LOCAL_LIBRARY_URL=${LOCAL_LIBRARY_URL:-}
+      - SOURCE_ALLOW_PRIVATE=${SOURCE_ALLOW_PRIVATE:-}
       - ALIYUN_ONE_TAP_ORIGIN=${ALIYUN_ONE_TAP_ORIGIN:-}
       - ALIYUN_ONE_TAP_SCENE_CODE=${ALIYUN_ONE_TAP_SCENE_CODE:-}
       - ALIYUN_ONE_TAP_ACCESS_KEY_ID=${ALIYUN_ONE_TAP_ACCESS_KEY_ID:-}

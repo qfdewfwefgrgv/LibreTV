@@ -1,41 +1,12 @@
 /** 服务端上游请求工具：超时、重试、安全跳转、JSON 解析 */
 
-import { Agent } from 'undici';
 import { checkLiveUrlAllowed, checkUpstreamAllowed, resolvePublicAddresses } from './ssrf';
 
 async function pinnedFetch(url: string, init: RequestInit, allowPrivate: boolean): Promise<Response> {
-  if (allowPrivate) return fetch(url, init);
-  const addresses = await resolvePublicAddresses(url);
-  const agent = new Agent({
-    connect: {
-      lookup(_hostname, _options, callback) {
-        const address = addresses[0];
-        callback(null, address, address.includes(':') ? 6 : 4);
-      },
-    },
-  });
-  const res = await fetch(url, { ...init, dispatcher: agent } as RequestInit);
-  if (!res.body) {
-    await agent.close();
-    return res;
-  }
-  const reader = res.body.getReader();
-  const stream = new ReadableStream({
-    async pull(controller) {
-      const { done, value } = await reader.read();
-      if (done) {
-        controller.close();
-        await agent.close();
-        return;
-      }
-      controller.enqueue(value);
-    },
-    async cancel(reason) {
-      await reader.cancel(reason);
-      await agent.close();
-    },
-  });
-  return new Response(stream, { status: res.status, statusText: res.statusText, headers: res.headers });
+  // 先解析并拒绝内网地址。不要把外部 undici Agent 传给运行时 fetch：
+  // Next / Node 自带的 fetch 只接受同一份 undici 的 dispatcher，否则推荐、搜索、影库会全部失败。
+  if (!allowPrivate) await resolvePublicAddresses(url);
+  return fetch(url, init);
 }
 
 export interface FetchOptions extends RequestInit {
