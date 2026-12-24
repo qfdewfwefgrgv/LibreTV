@@ -31,7 +31,8 @@ export type IconName =
   | 'live'
   | 'user'
   | 'music'
-  | 'book';
+  | 'book'
+  | 'globe';
 
 const PATHS: Record<IconName, ReactNode> = {
   close: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />,
@@ -188,6 +189,17 @@ const PATHS: Record<IconName, ReactNode> = {
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 18V5l12-2v13" />
       <circle cx="6" cy="18" r="3" />
       <circle cx="18" cy="16" r="3" />
+    </>
+  ),
+  globe: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={2}
+        d="M3 12h18M12 3c2.5 2.46 3.75 5.46 3.75 9S14.5 18.54 12 21c-2.5-2.46-3.75-5.46-3.75-9S9.5 5.46 12 3Z"
+      />
     </>
   ),
   book: (

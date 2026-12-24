@@ -6,7 +6,9 @@
   "license": "AGPL-3.0-or-later",
   "scripts": {
     "dev": "next dev -p 8080",
+    "predev": "node scripts/copy-cesium.mjs",
     "build": "next build",
+    "prebuild": "node scripts/copy-cesium.mjs",
     "start": "next start -p 8080",
     "lint": "eslint src",
     "typecheck": "tsc --noEmit",
@@ -19,6 +21,7 @@
     "@tanstack/react-virtual": "^3.14.12",
     "aliyun_numberauthsdk_web": "2.1.15",
     "artplayer": "^5.2.3",
+    "cesium": "^1.148.1",
     "dexie": "^4.0.8",
     "dexie-react-hooks": "^1.1.7",
     "hls.js": "^1.5.17",
@@ -29,6 +32,7 @@
     "qrcode": "^1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "sharp": "^0.35.6",
     "undici": "^8.14.1",
     "zustand": "^5.0.2"
   },

@@ -241,6 +241,7 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
               setSettingsOpen(true);
             }}
           />
+          <Row icon="globe" label="世界地图" href="/map" onClick={close} />
           <Row icon="alert" label="关于" href="/about" onClick={close} />
         </div>
 

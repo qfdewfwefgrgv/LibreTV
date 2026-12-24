@@ -7,6 +7,9 @@ out/
 vitest-results.json
 *.log
 
+# Cesium 静态资源：由 scripts/copy-cesium.mjs 在 predev/prebuild 时自动生成
+public/cesium/
+
 # 账号数据库（含注册用户凭据，禁止入库）
 data/
 
