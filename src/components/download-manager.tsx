@@ -106,7 +106,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   const [saveEnv, setSaveEnv] = useState<SaveEnvironment>('mobile');
   const [chunkCache, setChunkCache] = useState(true);
   const [proxy, setProxy] = useState(false);
-  const [libraryMirror, setLibraryMirror] = useState(false);
+  const [libraryMirror, setLibraryMirror] = useState(true);
   const [storageRoom, setStorageRoom] = useState<StorageRoom | null>(null);
   const running = useRef(new Map<string, RunningHandle>());
   const targets = useRef(new Map<string, SaveTarget>());

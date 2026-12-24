@@ -22,5 +22,12 @@ export function groupDownloadedFiles(files: DownloadedFileMeta[]) {
   for (const group of groups.values()) {
     group.files.sort((a, b) => (a.episode?.index ?? 0) - (b.episode?.index ?? 0) || b.createdAt - a.createdAt);
   }
-  return [...groups.values()];
+  return [...groups.values()].sort(
+    (a, b) => Math.max(...b.files.map((file) => file.createdAt)) - Math.max(...a.files.map((file) => file.createdAt))
+  );
+}
+
+/** 首页「我的影库」点卡片后，打开当前账号片库里的本地文件 */
+export function libraryPlayHref(fileId: string): string {
+  return `/downloads?play=${encodeURIComponent(fileId)}`;
 }

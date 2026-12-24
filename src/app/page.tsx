@@ -158,21 +158,11 @@ function HomeContent() {
     staleTime: 300_000,
   });
 
-  // 首屏大轮播的数据：优先放「自己影库里真能播的」，影库为空才退回豆瓣热门（纯搜索入口）。
-  // 复用 LocalLibraryRow 的 queryKey，与它命中同一份缓存，不会多发一次请求。
-  const libraryQuery = useQuery({
-    queryKey: ['local-list'],
-    queryFn: () => api.localList(),
-    staleTime: 30_000,
-  });
-  const localItems = libraryQuery.data?.list ?? [];
-  // 豆瓣兜底单独开一个 queryKey：推荐区那边按 50 条拉，这里只要 12 条，
-  // 共用一个 key 会让两边互相把缓存覆盖成对方需要的条数
+  // 共用服务器影库已撤掉。轮播改用豆瓣热门，本机已下载的片子在下方「我的影库」本地播放。
   const heroFallback = useQuery({
     queryKey: ['douban', 'movie', '热门', 'hero'],
     queryFn: ({ signal }) => api.douban('movie', '热门', 0, 12, signal),
-    // 影库拉到结果且确实为空时才去请求，避免定居用户白打一次豆瓣
-    enabled: doubanEnabled && libraryQuery.data !== undefined && localItems.length === 0,
+    enabled: doubanEnabled,
     staleTime: 300_000,
   });
 
@@ -224,26 +214,6 @@ function HomeContent() {
   useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [groups]);
 
   const heroItems = useMemo<HeroItem[]>(() => {
-    if (localItems.length > 0) {
-      return localItems.slice(0, 6).map((it) => {
-        // 本地条目的评分是服务端拼在 remarks 最前面的，拆出来单独展示
-        const { rating, rest } = splitRating(it.remarks);
-        return {
-          key: `local-${it.sourceKey}-${it.vodId}`,
-          title: it.name,
-          cover: it.pic,
-          // 背景视频：约定的同源地址，没剪片段时视频会报错并自动退回上面的封面图
-          heroClip: heroClipUrl(it.name),
-          year: it.year,
-          typeName: it.typeName,
-          area: it.area,
-          rating,
-          summary: rest,
-          ctaLabel: '立即播放',
-          onSelect: () => setDetailItem(it),
-        };
-      });
-    }
     return (heroFallback.data?.items ?? []).slice(0, 6).map((d) => ({
       key: `douban-${d.id}`,
       title: d.title,
@@ -258,7 +228,7 @@ function HomeContent() {
     // runSearch 每次渲染都是新函数，这里刻意只依赖数据本身：重建 items 是廉价的，
     // 而 HeroCarousel 按 key 串判断「数据是否真的换了」，不会因此被按回第一张
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [localItems, heroFallback.data]);
+  }, [heroFallback.data]);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -473,7 +443,7 @@ function HomeContent() {
         {/* 首页推荐（有搜索时隐藏）：先展示自己的本地影库，再展示远程榜单 */}
         {!urlQuery && (
           <>
-            <LocalLibraryRow onOpen={(item) => setDetailItem(item)} />
+            <LocalLibraryRow />
             {/* 猜你喜欢：按本地记录的观看分类推送同类内容，无记录时不显示 */}
             <ForYouRow
               onPick={(title) => {
@@ -538,23 +508,3 @@ function NoSourceGuide({ hasSources = false }: { hasSources?: boolean }) {
   );
 }
 
-/**
- * 本地影库条目的 remarks 里，评分是服务端拼在最前面的（「8.6 分 高清」这种）。
- * 拆成「评分」与「剩余文字」，好让轮播把评分单独做成高亮徽章。
- */
-function splitRating(remarks?: string): { rating?: string; rest?: string } {
-  const m = /^\s*([\d.]+)\s*分/.exec(remarks ?? '');
-  if (!m) return { rest: remarks?.trim() || undefined };
-  const rest = (remarks ?? '').slice(m[0].length).trim();
-  return { rating: m[1], rest: rest || undefined };
-}
-
-/**
- * 首页 banner 背景视频的地址：与「自动剪辑出来的高潮片段」约定为同源 /hero/<片名>.mp4
- * （片段由服务器上的 make_hero_clip.py 用 ffmpeg 生成，放在应用自己的 public/ 下，
- * 不塞进影库目录——否则会被 local-cms 扫成一条新影片）。
- * 片段不存在时 video 会触发 onError 并自动退回静图封面，所以这里不必先问服务端有没有。
- */
-function heroClipUrl(name: string): string {
-  return `/hero/${encodeURIComponent(name)}.mp4`;
-}

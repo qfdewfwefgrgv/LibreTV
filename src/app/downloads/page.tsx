@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
@@ -74,6 +75,14 @@ function writeFilePos(id: string, position: number): void {
 }
 
 export default function DownloadsPage() {
+  return (
+    <Suspense fallback={null}>
+      <DownloadsContent />
+    </Suspense>
+  );
+}
+
+function DownloadsContent() {
   const { checked, verified, user, openLogin } = useAuth();
   const ownerId = downloadAccountId(verified, user);
   const [tab, setTab] = useState<TabKey>('files');
@@ -163,6 +172,8 @@ function lastSeriesFile(ownerId: string, seriesId: string) {
 
 function FilesTab({ ownerId }: { ownerId: string }) {
   const { toast } = useToast();
+  const searchParams = useSearchParams();
+  const playId = searchParams.get('play') || '';
   const files = useLiveQuery(() => listDownloadedFilesMeta(ownerId), [ownerId]);
   const autoplayNext = useAppStore((store) => store.autoplayNext);
   useHideCornerActions(Boolean(files && files.length > 0));
@@ -199,6 +210,14 @@ function FilesTab({ ownerId }: { ownerId: string }) {
       releaseFile();
     };
   }, [releaseFile]);
+
+  useEffect(() => {
+    if (!playId || !files?.length) return;
+    const target = files.find((file) => file.id === playId);
+    if (target) void onPlay(target);
+    // 只在片库列表就绪或 play 参数变化时自动开播，避免播放中被反复重开
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playId, files]);
 
   useEffect(() => {
     if (!playing || !videoRef.current) return;
