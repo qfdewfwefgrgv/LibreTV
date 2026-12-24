@@ -14,11 +14,28 @@ async function pinnedFetch(url: string, init: RequestInit, allowPrivate: boolean
       },
     },
   });
-  try {
-    return await fetch(url, { ...init, dispatcher: agent } as RequestInit);
-  } finally {
+  const res = await fetch(url, { ...init, dispatcher: agent } as RequestInit);
+  if (!res.body) {
     await agent.close();
+    return res;
   }
+  const reader = res.body.getReader();
+  const stream = new ReadableStream({
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.close();
+        await agent.close();
+        return;
+      }
+      controller.enqueue(value);
+    },
+    async cancel(reason) {
+      await reader.cancel(reason);
+      await agent.close();
+    },
+  });
+  return new Response(stream, { status: res.status, statusText: res.statusText, headers: res.headers });
 }
 
 export interface FetchOptions extends RequestInit {

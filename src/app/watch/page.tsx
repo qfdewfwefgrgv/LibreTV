@@ -364,15 +364,15 @@ function WatchContent() {
             {/* 手机端操作：下载本集 / 收藏 / 下载管理 / 切换资源，避免挤在顶栏。
                 下载管理必须常驻一个显式入口：手机没有顶栏图标，底栏在播放页又整条隐藏，
                 抽屉关掉后此前没有任何地方能再打开它看进度 */}
-            <div className="watch-mobile-actions sm:hidden flex items-center gap-2 mt-3">
+            <div className="watch-mobile-actions sm:hidden grid grid-cols-2 gap-2 mt-3">
               {verified && (
-                <button className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap" style={{ minHeight: 36 }} onClick={handleDownloadClick}>
+                <button className="btn-ghost btn-sm justify-center whitespace-nowrap" style={{ minHeight: 36 }} onClick={handleDownloadClick}>
                   下载本集
                 </button>
               )}
               {verified && (
                 <button
-                  className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap"
+                  className="btn-ghost btn-sm justify-center whitespace-nowrap"
                   style={{ minHeight: 36 }}
                   aria-pressed={favorited}
                   onClick={handleFavoriteClick}
@@ -382,14 +382,14 @@ function WatchContent() {
               )}
               {verified && (
                 <button
-                  className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap"
+                  className="btn-ghost btn-sm justify-center whitespace-nowrap"
                   style={{ minHeight: 36 }}
                   onClick={() => requestShowDownloadManager()}
                 >
                   下载管理
                 </button>
               )}
-              <button className="btn-ghost btn-sm flex-1 justify-center whitespace-nowrap" style={{ minHeight: 36 }} onClick={() => setSwitchOpen(true)}>
+              <button className="btn-ghost btn-sm justify-center whitespace-nowrap" style={{ minHeight: 36 }} onClick={() => setSwitchOpen(true)}>
                 切换资源
               </button>
             </div>
@@ -528,7 +528,7 @@ function BackButton() {
   const router = useRouter();
   return (
     <button
-      className="p-2 -ml-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
+      className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-sm text-muted hover:text-content hover:bg-hover transition-colors"
       onClick={() => {
         if (window.history.length > 1) router.back();
         else router.push('/');
@@ -538,6 +538,7 @@ function BackButton() {
       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
       </svg>
+      <span className="hidden sm:inline">返回</span>
     </button>
   );
 }
@@ -547,11 +548,12 @@ function HomeButton() {
   return (
     <Link
       href="/"
-      className="p-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
+      className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-sm text-muted hover:text-content hover:bg-hover transition-colors"
       aria-label="回首页"
       title="回首页"
     >
       <Icon name="home" className="w-5 h-5" />
+      <span className="hidden sm:inline">首页</span>
     </Link>
   );
 }

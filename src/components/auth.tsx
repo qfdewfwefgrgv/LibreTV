@@ -123,6 +123,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 处理 ?auth=carrier 或兼容旧入口 ?auth=login：清理地址栏并直接在当前页弹出小登录框（不再跳 /login）
       if (typeof window !== 'undefined') {
         const url = new URL(window.location.href);
+        const loginOk = url.searchParams.get('login') === 'ok';
+        if (loginOk) {
+          url.searchParams.delete('login');
+          window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          if (s.verified) toast('登录成功', 'success');
+          else toast('登录没有完成，请再试一次', 'error');
+        }
         const authIntent = url.searchParams.get('auth');
         if (authIntent === 'carrier' || authIntent === 'login') {
           url.searchParams.delete('auth');

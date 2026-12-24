@@ -32,7 +32,7 @@ export async function GET(req: Request, context: { params: Promise<{ provider: s
     const user = loginWithOAuth(provider, profile.openid, profile.name);
     const identity = toIdentity(user);
     const packed = createSession(identity, req, provider);
-    const res = NextResponse.redirect(new URL('/', publicOrigin(req)));
+    const res = NextResponse.redirect(new URL('/?login=ok', publicOrigin(req)));
     writeSessionCookies(res, packed);
     res.cookies.set(OAUTH_COOKIE, '', { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 0 });
     return res;

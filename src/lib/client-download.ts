@@ -25,6 +25,12 @@ async function sha256Hex(blob: Blob): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+export function requireClientSha256(value: string | undefined): string {
+  const hash = String(value || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error('安装包缺少校验值，已停止安装');
+  return hash;
+}
+
 export function downloadClientFile(
   url: string,
   filename: string,
@@ -32,6 +38,13 @@ export function downloadClientFile(
   expectedSha256?: string
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    let expected = '';
+    try {
+      expected = requireClientSha256(expectedSha256);
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error('安装包缺少校验值，已停止安装'));
+      return;
+    }
     const xhr = new XMLHttpRequest();
     xhr.open('GET', url);
     xhr.responseType = 'blob';
@@ -54,7 +67,7 @@ export function downloadClientFile(
       const blob = xhr.response as Blob;
       void sha256Hex(blob)
         .then((actual) => {
-          if (expectedSha256 && actual !== expectedSha256.toLowerCase()) {
+          if (actual !== expected) {
             reject(new Error('安装包校验失败，已停止安装'));
             return;
           }

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -212,6 +213,22 @@ describe('登录权限隔离与本机免密安全防护', () => {
       })
     );
     expect(res.status).toBe(403);
+  });
+
+  it('已有的 5 位管理员密码仍可登录，不会因为长度被拒绝', async () => {
+    const admin = ensureAdmin()!;
+    const salt = crypto.randomBytes(16).toString('hex');
+    const shortPassword = 'ab12c';
+    vi.stubEnv('ADMIN_PASSWORD', shortPassword);
+    updateUserPassword(admin.id, crypto.scryptSync(shortPassword, salt, 64).toString('hex'), salt);
+    const res = await post({
+      mode: 'admin',
+      username: 'admin',
+      password: shortPassword,
+      ...captchaFields(),
+    });
+    expect(res.status).toBe(200);
+    expect(res.cookies.get(SESSION_COOKIE)?.value).toBeTruthy();
   });
 
   it('生产环境未配置 ADMIN_PASSWORD 时绝不把 admin 密码重置为弱口令 admin', async () => {

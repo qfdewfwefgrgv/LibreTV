@@ -64,7 +64,7 @@ describe('微信扫码回调', () => {
 
     const first = await call(`ltv_oauth=${nonce}`);
     expect(first.status).toBe(307);
-    expect(first.headers.get('location')).toBe('https://tv.example.com/');
+    expect(first.headers.get('location')).toBe('https://tv.example.com/?login=ok');
     expect(first.cookies.get(SESSION_COOKIE)?.value).toBeTruthy();
     const created = findByUsername('小明同学');
     expect(created?.role).toBe('user');
@@ -83,5 +83,32 @@ describe('微信扫码回调', () => {
     );
     expect(res.status).toBe(400);
     expect(await res.text()).toContain('登录已过期');
+  });
+
+  it('QQ 登录成功后回到首页并带上成功标记，方便页面提示已登录', async () => {
+    process.env.QQ_APP_ID = 'qq-app';
+    process.env.QQ_APP_KEY = 'qq-key';
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/oauth2.0/token')) return Response.json({ access_token: 'tok', expires_in: 7776000 });
+      if (url.includes('/oauth2.0/me')) return Response.json({ client_id: 'qq-app', openid: 'qq-openid-1' });
+      if (url.includes('/user/get_user_info')) return Response.json({ nickname: '小Q' });
+      return new Response('missing', { status: 404 });
+    }) as typeof fetch;
+    const state = signOAuthState('qq');
+    const nonce = oauthStateNonce(state);
+    const res = await GET(
+      new Request(`http://localhost/api/auth/oauth/qq/callback?code=abc&state=${encodeURIComponent(state)}`, {
+        headers: {
+          host: 'tv.example.com',
+          'x-forwarded-proto': 'https',
+          cookie: `ltv_oauth=${nonce}`,
+        },
+      }),
+      { params: Promise.resolve({ provider: 'qq' }) }
+    );
+    expect(res.status).toBe(307);
+    expect(res.headers.get('location')).toBe('https://tv.example.com/?login=ok');
+    expect(res.cookies.get(SESSION_COOKIE)?.value).toBeTruthy();
   });
 });

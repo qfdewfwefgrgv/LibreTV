@@ -1,7 +1,38 @@
 import { NextResponse } from 'next/server';
 import { jsonError } from '@/lib/api-guard';
-import { isUnsafeProxyContentType } from '@/lib/proxy-content';
-import { checkLiveUrlAllowed, checkUpstreamAllowed } from '@/lib/ssrf';
+import { isUnsafeProxyContentType, looksLikeActiveContent, shouldSniffProxyBody } from '@/lib/proxy-content';
+
+async function guardProxyBody(response: Response): Promise<Response | NextResponse> {
+  const contentType = response.headers.get('content-type') || '';
+  if (isUnsafeProxyContentType(contentType)) {
+    try { await response.body?.cancel(); } catch { /* 忽略 */ }
+    return jsonError('该地址不是可播放的媒体内容', 415);
+  }
+  if (!shouldSniffProxyBody(contentType) || !response.body) return response;
+  const reader = response.body.getReader();
+  const first = await reader.read();
+  const sample = first.value ? new TextDecoder().decode(first.value.slice(0, 256)) : '';
+  if (looksLikeActiveContent(sample)) {
+    try { await reader.cancel(); } catch { /* 忽略 */ }
+    return jsonError('该地址不是可播放的媒体内容', 415);
+  }
+  const stream = new ReadableStream({
+    start(controller) {
+      if (first.value) controller.enqueue(first.value);
+      if (first.done) controller.close();
+    },
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+import { allowLivePrivate, checkLiveUrlAllowed, checkUpstreamAllowed } from '@/lib/ssrf';
 import { fetchWithSafeRedirects } from '@/lib/fetch-utils';
 import { rewriteM3u8, LIVE_STREAM_BASE } from '@/lib/m3u8';
 
@@ -121,11 +152,10 @@ export async function handleProxyRequest(
     );
   }
 
+  const guarded = await guardProxyBody(response);
+  if (guarded instanceof NextResponse) return guarded;
+  response = guarded;
   const contentType = response.headers.get('content-type') || '';
-  if (isUnsafeProxyContentType(contentType)) {
-    try { await response.body?.cancel(); } catch { /* 忽略 */ }
-    return jsonError('该地址不是可播放的媒体内容', 415);
-  }
   const isM3u8 =
     contentType.includes('mpegurl') || contentType.includes('x-mpegurl') ||
     targetUrl.toLowerCase().endsWith('.m3u8');
@@ -223,7 +253,7 @@ export async function handleLiveStreamRequest(req: Request, targetUrl: string): 
     const result = await fetchWithSafeRedirects(
       targetUrl,
       { headers, signal: controller.signal },
-      { allowPrivate: true, headerTimeoutMs: HEADER_TIMEOUT_MS }
+      { allowPrivate: allowLivePrivate(), headerTimeoutMs: HEADER_TIMEOUT_MS }
     );
     response = result.res;
     finalUrl = result.finalUrl;
@@ -247,11 +277,10 @@ export async function handleLiveStreamRequest(req: Request, targetUrl: string): 
     );
   }
 
+  const guarded = await guardProxyBody(response);
+  if (guarded instanceof NextResponse) return guarded;
+  response = guarded;
   const contentType = response.headers.get('content-type') || '';
-  if (isUnsafeProxyContentType(contentType)) {
-    try { await response.body?.cancel(); } catch { /* 忽略 */ }
-    return jsonError('该地址不是可播放的媒体内容', 415);
-  }
   const isM3u8 =
     contentType.includes('mpegurl') || contentType.includes('x-mpegurl') ||
     targetUrl.toLowerCase().split('?')[0].endsWith('.m3u8');

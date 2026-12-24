@@ -114,16 +114,20 @@ export function oauthStartUrl(
     url.searchParams.set('state', state);
     return `${url.toString()}#wechat_redirect`;
   }
+  const desktopQr = Boolean(client.qr && !client.mobile && !client.inApp);
+  const mobileQr = Boolean(client.qr && (client.mobile || client.inApp));
   const url = new URL(
-    client.qr || client.inApp ? 'https://graph.qq.com/oauth2.0/show' : 'https://graph.qq.com/oauth2.0/authorize'
+    desktopQr || mobileQr || client.inApp
+      ? 'https://graph.qq.com/oauth2.0/show'
+      : 'https://graph.qq.com/oauth2.0/authorize'
   );
-  if (client.qr || client.inApp) url.searchParams.set('which', 'Login');
+  if (desktopQr || mobileQr || client.inApp) url.searchParams.set('which', 'Login');
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', process.env.QQ_APP_ID || '');
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('state', state);
   url.searchParams.set('scope', 'get_user_info');
-  if (client.qr) url.searchParams.set('display', 'pc');
+  if (desktopQr) url.searchParams.set('display', 'pc');
   else if (client.inApp || client.mobile) url.searchParams.set('display', 'mobile');
   return url.toString();
 }

@@ -28,6 +28,10 @@ export function publicOrigin(req: Request): string {
       /* 忽略非法配置，回退到请求头 */
     }
   }
+  const requestHost = (req.headers.get('host') || '').replace(/:\d+$/, '').toLowerCase();
+  if (requestHost === 'dianying.online' || requestHost === 'www.dianying.online') {
+    return 'https://dianying.online';
+  }
   const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() || 'http';
   const host = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host') || 'localhost';
   // 通过已配置主域的裸域 / www 别名访问时（例如 www.dianying.online ↔ dianying.online），

@@ -86,6 +86,19 @@ describe('exchangeOAuthCode · QQ 错误原因', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it('即使没配回调环境变量，主域 Host 也不能被改写成别的站点', () => {
+    vi.stubEnv('OAUTH_REDIRECT_BASE', '');
+    vi.stubEnv('ALIYUN_ONE_TAP_ORIGIN', '');
+    try {
+      const req = new Request('http://127.0.0.1:8080/api/auth/oauth/qq', {
+        headers: { host: 'dianying.online', 'x-forwarded-host': 'evil.example.com', 'x-forwarded-proto': 'http' },
+      });
+      expect(publicOrigin(req)).toBe('https://dianying.online');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe('oauthStartUrl', () => {
@@ -149,13 +162,13 @@ describe('oauthStartUrl', () => {
     expect(url.searchParams.get('state')).toBe('state-app');
   });
 
-  it('QQ 扫码登录走官方电脑扫码页，不走站内确认二维码', () => {
+  it('电脑上的 QQ 扫码登录走官方电脑扫码页，不走站内确认二维码', () => {
     process.env.QQ_APP_ID = 'qq-app';
     const url = new URL(
       oauthStartUrl('qq', 'https://dianying.online/api/auth/oauth/qq/callback', 'state-qr', {
-        mobile: true,
+        mobile: false,
         inWechat: false,
-        inApp: true,
+        inApp: false,
         qr: true,
       })
     );
@@ -165,6 +178,20 @@ describe('oauthStartUrl', () => {
     expect(url.searchParams.get('client_id')).toBe('qq-app');
     expect(url.searchParams.get('redirect_uri')).toBe('https://dianying.online/api/auth/oauth/qq/callback');
     expect(url.searchParams.get('state')).toBe('state-qr');
+  });
+
+  it('手机上的 QQ 扫码登录走手机 QQ 确认页，扫完能跳回本站', () => {
+    process.env.QQ_APP_ID = 'qq-app';
+    const url = new URL(
+      oauthStartUrl('qq', 'https://dianying.online/api/auth/oauth/qq/callback', 'state-qr-mobile', {
+        mobile: true,
+        inWechat: false,
+        inApp: false,
+        qr: true,
+      })
+    );
+    expect(url.searchParams.get('display')).toBe('mobile');
+    expect(url.searchParams.get('redirect_uri')).toBe('https://dianying.online/api/auth/oauth/qq/callback');
   });
 
   it('识别 LibreTV 客户端和 Android WebView，普通手机浏览器不算应用内', () => {
