@@ -1048,7 +1048,7 @@ function LoginModal({
                 </button>
               </div>
               <p className="text-[11px] leading-relaxed text-faint">
-                授权登录会跳到微信或 QQ，用手机上已经登录的账号确认。没有完成授权不会登录成功。
+                电脑上的 QQ 扫码会显示官方二维码。手机上的 QQ 扫码会打开 QQ 确认页，确认后回到本站。没有完成授权不会登录成功。
               </p>
             </div>
             </>

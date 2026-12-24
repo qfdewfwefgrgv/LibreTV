@@ -1,17 +1,19 @@
 import { NextResponse } from 'next/server';
 import { OAUTH_COOKIE, oauthConfigured, oauthStartUrl, oauthStateNonce, readOAuthClient, signOAuthState, type OAuthProvider } from '@/lib/oauth';
-import { publicOrigin } from '@/lib/session-attach';
+import { publicOrigin, sessionCookieDomain } from '@/lib/session-attach';
 
 function withOAuthCookie(res: NextResponse, state: string, req: Request) {
   const nonce = oauthStateNonce(state);
   if (!nonce) return res;
   const secure = (req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() ?? 'http') === 'https';
+  const domain = sessionCookieDomain(req);
   res.cookies.set(OAUTH_COOKIE, nonce, {
     httpOnly: true,
     sameSite: 'lax',
     secure,
     path: '/',
     maxAge: 600,
+    ...(domain ? { domain } : {}),
   });
   return res;
 }

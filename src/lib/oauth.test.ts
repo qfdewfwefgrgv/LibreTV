@@ -180,7 +180,7 @@ describe('oauthStartUrl', () => {
     expect(url.searchParams.get('state')).toBe('state-qr');
   });
 
-  it('手机上的 QQ 扫码登录仍走官方扫码页，不改成输入账号密码', () => {
+  it('手机上的 QQ 扫码登录走官方手机确认页，确认后才能回到网站', () => {
     process.env.QQ_APP_ID = 'qq-app';
     const url = new URL(
       oauthStartUrl('qq', 'https://dianying.online/api/auth/oauth/qq/callback', 'state-qr-mobile', {
@@ -190,9 +190,8 @@ describe('oauthStartUrl', () => {
         qr: true,
       })
     );
-    expect(url.origin + url.pathname).toBe('https://graph.qq.com/oauth2.0/show');
-    expect(url.searchParams.get('which')).toBe('Login');
-    expect(url.searchParams.get('display')).toBe('pc');
+    expect(url.origin + url.pathname).toBe('https://graph.qq.com/oauth2.0/authorize');
+    expect(url.searchParams.get('display')).toBe('mobile');
     expect(url.searchParams.get('redirect_uri')).toBe('https://dianying.online/api/auth/oauth/qq/callback');
   });
 

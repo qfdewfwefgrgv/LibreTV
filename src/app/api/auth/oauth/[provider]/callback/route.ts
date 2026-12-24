@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { exchangeOAuthCode, OAUTH_COOKIE, oauthConfigured, readOAuthState, type OAuthProvider } from '@/lib/oauth';
-import { createSession, publicOrigin, writeSessionCookies } from '@/lib/session-attach';
+import { createSession, publicOrigin, sessionCookieDomain, writeSessionCookies } from '@/lib/session-attach';
 import { readCookie } from '@/lib/auth';
 import { loginWithOAuth, toIdentity } from '@/lib/users';
 
@@ -34,7 +34,14 @@ export async function GET(req: Request, context: { params: Promise<{ provider: s
     const packed = createSession(identity, req, provider);
     const res = NextResponse.redirect(new URL('/?login=ok', publicOrigin(req)));
     writeSessionCookies(res, packed);
-    res.cookies.set(OAUTH_COOKIE, '', { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 0 });
+    const domain = sessionCookieDomain(req);
+    res.cookies.set(OAUTH_COOKIE, '', {
+      httpOnly: true,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 0,
+      ...(domain ? { domain } : {}),
+    });
     return res;
   } catch (err) {
     const message = err instanceof Error ? err.message : '登录失败';
