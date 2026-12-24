@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { OAUTH_COOKIE, oauthConfigured, oauthStartUrl, oauthStateNonce, readOAuthClient, signOAuthState, type OAuthProvider } from '@/lib/oauth';
+import { readScanTicket } from '@/lib/scan-ticket';
 import { publicOrigin, sessionCookieDomain } from '@/lib/session-attach';
 
 function withOAuthCookie(res: NextResponse, state: string, req: Request) {
@@ -50,7 +51,11 @@ export async function GET(req: Request, context: { params: Promise<{ provider: s
     );
   }
   const redirectUri = `${publicOrigin(req)}/api/auth/oauth/${provider}/callback`;
-  const state = signOAuthState(provider);
+  const scanTicket = provider === 'qq' ? new URL(req.url).searchParams.get('scanTicket') || '' : '';
+  if (scanTicket && readScanTicket(scanTicket)?.provider !== 'qq') {
+    return page('二维码已过期', '<p>请回到原来的页面重新打开 QQ 扫码登录。</p>');
+  }
+  const state = signOAuthState(provider, scanTicket);
   if (provider === 'wechat' && client.mobile && !client.inWechat) {
     const inside = oauthStartUrl(provider, redirectUri, state, { mobile: true, inWechat: true, inApp: false });
     return withOAuthCookie(
@@ -62,5 +67,6 @@ export async function GET(req: Request, context: { params: Promise<{ provider: s
       req
     );
   }
-  return withOAuthCookie(NextResponse.redirect(oauthStartUrl(provider, redirectUri, state, { ...client, qr })), state, req);
+  const startClient = scanTicket ? { ...client, qr: false, mobile: true } : { ...client, qr };
+  return withOAuthCookie(NextResponse.redirect(oauthStartUrl(provider, redirectUri, state, startClient)), state, req);
 }

@@ -24,7 +24,8 @@ export async function POST(req: Request) {
   const provider = providerOf(body.provider);
   if (!provider) return NextResponse.json({ success: false, error: '不支持的扫码方式' }, { status: 400 });
   const issued = issueScanTicket(provider);
-  const url = `${publicOrigin(req)}/login/scan?ticket=${encodeURIComponent(issued.ticket)}`;
+  const path = provider === 'qq' ? '/login/qq-scan' : '/login/scan';
+  const url = `${publicOrigin(req)}${path}?ticket=${encodeURIComponent(issued.ticket)}`;
   const svg = await QRCode.toString(url, { type: 'svg', margin: 1, width: 220, color: { dark: '#0f172a', light: '#ffffff' } });
   const image = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
   return NextResponse.json({ success: true, ticket: issued.ticket, pollSecret: issued.pollSecret, url, image });

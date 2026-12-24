@@ -8,7 +8,7 @@ import { getAccountDb } from './account-db';
  * 凭证两分钟有效，确认后只能领取一次。
  */
 
-const TTL_MS = 2 * 60 * 1000;
+const TTL_MS = 5 * 60 * 1000;
 
 export type ScanProvider = 'wechat' | 'qq';
 

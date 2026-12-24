@@ -14,6 +14,7 @@ import { api, onUnauthorized, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
 import { buildCarrierOriginUrl } from '@/lib/carrier-redirect';
 import { detectSaveEnvironment } from '@/lib/download-saver';
+import { allowedScanTarget, decodeQrFromFile } from '@/lib/scan-qr';
 import type { AuthStatusResponse, SessionUser } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { useToast } from './toast';
@@ -593,12 +594,8 @@ function LoginModal({
 
   const startProvider = async (provider: 'wechat' | 'qq', mode: 'direct' | 'qr') => {
     if (mode === 'qr') {
-      if (provider === 'qq') {
-        if (!capabilities?.qq) {
-          setError('还不能跳转 QQ 授权：服务器没有配置 QQ_APP_ID 和 QQ_APP_KEY。未授权不会直接登录。');
-          return;
-        }
-        window.location.assign('/api/auth/oauth/qq?mode=qr');
+      if (provider === 'qq' && !capabilities?.qq) {
+        setError('还不能跳转 QQ 授权：服务器没有配置 QQ_APP_ID 和 QQ_APP_KEY。未授权不会直接登录。');
         return;
       }
       setError('');
@@ -685,15 +682,42 @@ function LoginModal({
                   {scan.provider === 'wechat' ? '微信扫码登录' : 'QQ 扫码登录'}
                 </h3>
                 <p className="text-xs text-faint mt-1">
-                  用手机扫码，在打开的页面登录并点确认。这台电脑会登录成同一个账号。
+                  {scan.provider === 'qq'
+                    ? '用 QQ 扫一扫，或截屏后发给自己/别人识别。确认后，出示二维码的这台设备会登录成功。'
+                    : '用手机扫码，在打开的页面登录并点确认。这台电脑会登录成同一个账号。'}
                 </p>
                 <div className="mx-auto mt-4 w-fit rounded-lg bg-white p-3">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={scan.image} alt="登录二维码" width={220} height={220} className="block h-[220px] w-[220px]" />
                 </div>
-                <p className="text-xs text-muted mt-3">等待手机确认…</p>
+                <p className="text-xs text-muted mt-3">等待扫码确认…</p>
+                {scan.provider === 'qq' && (
+                  <label className="btn-ghost mt-3 inline-flex cursor-pointer text-xs">
+                    识别截屏二维码
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = '';
+                        if (!file) return;
+                        void decodeQrFromFile(file)
+                          .then((raw) => {
+                            const next = allowedScanTarget(raw, window.location.origin);
+                            if (!next) {
+                              setError('没有识别到本站登录二维码，请换一张清晰的截屏再试');
+                              return;
+                            }
+                            window.location.assign(next);
+                          })
+                          .catch(() => setError('这张图识别失败，请改用 QQ 扫一扫'));
+                      }}
+                    />
+                  </label>
+                )}
                 <a href={scan.url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-accent hover:underline">
-                  在本机打开确认页
+                  {scan.provider === 'qq' ? '在本机打开并跳到 QQ' : '在本机打开确认页'}
                 </a>
                 {error && <p role="alert" className="text-sm text-danger mt-3">{error}</p>}
               </div>
@@ -1048,7 +1072,7 @@ function LoginModal({
                 </button>
               </div>
               <p className="text-[11px] leading-relaxed text-faint">
-                电脑上的 QQ 扫码会显示官方二维码。手机上的 QQ 扫码会打开 QQ 确认页，确认后回到本站。没有完成授权不会登录成功。
+                QQ 扫码会显示可截屏的二维码。用 QQ 扫一扫或识别截屏后，会跳到 QQ 并用已登录账号确认。没有完成授权不会登录成功。
               </p>
             </div>
             </>

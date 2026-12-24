@@ -41,6 +41,11 @@ describe('站内扫码登录', () => {
     expect(created.data.image?.startsWith('data:image/svg+xml')).toBe(true);
     expect(created.data.url).toContain(`/login/scan?ticket=${created.data.ticket}`);
 
+    const qq = await create('qq');
+    expect(qq.status).toBe(200);
+    expect(qq.data.url).toContain(`/login/qq-scan?ticket=${qq.data.ticket}`);
+    expect(qq.data.url).not.toContain(qq.data.pollSecret || 'missing-secret');
+
     expect(created.data.url).not.toContain(created.data.pollSecret || 'missing-secret');
     const stolen = await GET(new Request(`http://localhost/api/auth/scan?ticket=${created.data.ticket}`));
     expect(stolen.status).toBe(403);

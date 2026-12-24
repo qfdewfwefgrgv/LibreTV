@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { exchangeOAuthCode, oauthStartUrl, readOAuthClient } from './oauth';
+import { exchangeOAuthCode, oauthStateScanTicket, oauthStartUrl, readOAuthClient, signOAuthState } from './oauth';
 import { publicOrigin } from './session-attach';
 
 const prev = {
@@ -193,6 +193,12 @@ describe('oauthStartUrl', () => {
     expect(url.origin + url.pathname).toBe('https://graph.qq.com/oauth2.0/authorize');
     expect(url.searchParams.get('display')).toBe('mobile');
     expect(url.searchParams.get('redirect_uri')).toBe('https://dianying.online/api/auth/oauth/qq/callback');
+  });
+
+  it('扫码登录的 state 能带回原来的凭证，确认后出示二维码的设备才能登录', () => {
+    const state = signOAuthState('qq', 'ticket-from-qr');
+    expect(oauthStateScanTicket(state)).toBe('ticket-from-qr');
+    expect(oauthStateScanTicket(signOAuthState('qq'))).toBe('');
   });
 
   it('识别 LibreTV 客户端和 Android WebView，普通手机浏览器不算应用内', () => {

@@ -13,16 +13,22 @@ export function oauthConfigured(provider: OAuthProvider): boolean {
 export const OAUTH_COOKIE = 'ltv_oauth';
 const usedOAuthNonces = new Set<string>();
 
-export function signOAuthState(provider: OAuthProvider): string {
+export function signOAuthState(provider: OAuthProvider, scanTicket?: string): string {
+  const ticket = String(scanTicket || '').trim();
   const body = Buffer.from(
-    JSON.stringify({ provider, exp: Date.now() + STATE_TTL_MS, nonce: crypto.randomBytes(8).toString('hex') }),
+    JSON.stringify({
+      provider,
+      exp: Date.now() + STATE_TTL_MS,
+      nonce: crypto.randomBytes(8).toString('hex'),
+      ...(ticket ? { scanTicket: ticket } : {}),
+    }),
     'utf8'
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', getSessionSecret()).update(body).digest('base64url');
   return `${body}.${sig}`;
 }
 
-function parseOAuthState(state: string | undefined, provider: OAuthProvider): { nonce: string } | null {
+function parseOAuthState(state: string | undefined, provider: OAuthProvider): { nonce: string; scanTicket: string } | null {
   const [body, sig] = String(state || '').split('.');
   if (!body || !sig) return null;
   const expected = crypto.createHmac('sha256', getSessionSecret()).update(body).digest('base64url');
@@ -34,10 +40,11 @@ function parseOAuthState(state: string | undefined, provider: OAuthProvider): { 
       provider?: string;
       exp?: number;
       nonce?: string;
+      scanTicket?: string;
     };
     if (parsed.provider !== provider || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
     if (!parsed.nonce) return null;
-    return { nonce: parsed.nonce };
+    return { nonce: parsed.nonce, scanTicket: typeof parsed.scanTicket === 'string' ? parsed.scanTicket : '' };
   } catch {
     return null;
   }
@@ -61,6 +68,21 @@ export function readOAuthState(state: string | undefined, provider: OAuthProvide
   if (usedOAuthNonces.has(parsed.nonce)) return false;
   usedOAuthNonces.add(parsed.nonce);
   return true;
+}
+
+export function oauthStateScanTicket(state: string | undefined): string {
+  const [body, sig] = String(state || '').split('.');
+  if (!body || !sig) return '';
+  const expected = crypto.createHmac('sha256', getSessionSecret()).update(body).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return '';
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { scanTicket?: string };
+    return typeof parsed.scanTicket === 'string' ? parsed.scanTicket : '';
+  } catch {
+    return '';
+  }
 }
 
 export interface OAuthClient {
