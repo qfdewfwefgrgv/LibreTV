@@ -242,7 +242,7 @@ function HomeContent() {
           {!urlQuery && (
             <header className="text-center mb-6">
               <h1 className="text-4xl sm:text-5xl font-bold brand-gradient">LibreTV</h1>
-              <p className="mt-2 text-xs text-muted">多源聚合搜索 · 本地影库直连 · 无广告</p>
+              <p className="mt-2 text-xs text-muted">多源聚合搜索 · 下载后可本地观看 · 无广告</p>
             </header>
           )}
           {urlQuery && <h1 className="sr-only">LibreTV 视频搜索</h1>}
