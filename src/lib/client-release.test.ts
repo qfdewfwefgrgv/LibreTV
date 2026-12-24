@@ -34,6 +34,15 @@ describe('client release', () => {
     expect(CLIENT_LATEST_VERSION).toBe('0.1.2');
   });
 
+  it('旧版客户端即使 UA 没有版本号，只要在 App 内也要提示更新', () => {
+    expect(
+      clientNeedsUpdate({
+        ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+        inClient: true,
+      })
+    ).toBe(true);
+  });
+
   it('按平台挑选默认安装包，并拒绝路径穿越文件名', () => {
     expect(preferredClientPackage('Mozilla/5.0 (Linux; Android 14) LibreTV/0.1.0')).toBe('android-apk');
     expect(preferredClientPackage('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')).toBe('windows-exe');

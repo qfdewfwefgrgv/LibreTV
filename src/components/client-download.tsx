@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Drawer } from './drawer';
 import { useHideCornerActions } from './hide-corner';
+import { detectInstalledClient, readInstalledClientFlags } from '@/lib/client-detect';
 import {
   downloadClientFile,
   type ClientDownloadProgress,
@@ -36,14 +37,42 @@ interface LatestClientResponse {
 
 function detectInClient(): boolean {
   if (typeof window === 'undefined') return false;
-  const w = window as Window & { __TAURI__?: unknown; __TAURI_INTERNALS__?: unknown };
-  return Boolean(w.__TAURI__ || w.__TAURI_INTERNALS__ || /LibreTV\/\d/i.test(navigator.userAgent));
+  const flags = readInstalledClientFlags();
+  return detectInstalledClient({
+    ua: navigator.userAgent,
+    hasTauri: flags.hasTauri,
+    hasBridge: flags.hasBridge,
+  });
 }
 
 function formatSize(bytes: number): string {
   if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MB`;
   if (bytes > 0) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return '';
+}
+
+function ProgressBar({ progress }: { progress: ClientDownloadProgress }) {
+  return (
+    <div className="card p-3 space-y-2" aria-live="polite">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="text-muted truncate">{progress.text}</span>
+        <span className="font-semibold tabular-nums text-accent">{progress.percent}%</span>
+      </div>
+      <div
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={progress.percent}
+        aria-label="客户端更新进度"
+        className="h-2.5 w-full overflow-hidden rounded-full border border-line bg-chip"
+      >
+        <div
+          className="h-full rounded-full bg-accent transition-[width] duration-300 ease-out"
+          style={{ width: `${progress.percent}%` }}
+        />
+      </div>
+    </div>
+  );
 }
 
 export function requestShowClientDownload(): void {
@@ -128,7 +157,7 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
           {currentVersion ? ` · 当前 ${currentVersion}` : inClient ? ' · 当前版本未知' : ''}
         </p>
         <p className="text-xs text-muted">
-          下载进度会显示在本页。完成后打开安装包即可安装或覆盖更新。
+          {inClient ? '更新进度会显示在应用内。完成后打开安装包即可覆盖安装。' : '下载进度会显示在本页。完成后打开安装包即可安装。'}
         </p>
       </div>
 
@@ -144,28 +173,7 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
       )}
 
       {error && <p className="text-sm text-danger">{error}</p>}
-
-      {progress && (
-        <div className="card p-3 space-y-2" aria-live="polite">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="text-muted truncate">{progress.text}</span>
-            <span className="font-semibold tabular-nums text-accent">{progress.percent}%</span>
-          </div>
-          <div
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={progress.percent}
-            aria-label="客户端下载进度"
-            className="h-2.5 w-full overflow-hidden rounded-full border border-line bg-chip"
-          >
-            <div
-              className="h-full rounded-full bg-accent transition-[width] duration-300 ease-out"
-              style={{ width: `${progress.percent}%` }}
-            />
-          </div>
-        </div>
-      )}
+      {progress && <ProgressBar progress={progress} />}
 
       <div className="space-y-2">
         {packages.map((item) => (
@@ -190,9 +198,11 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
         ))}
       </div>
 
-      <p className="text-xs text-faint">
-        也可以打开 <Link href="/client" className="text-accent">客户端下载页</Link> 查看进度。
-      </p>
+      {!inClient && (
+        <p className="text-xs text-faint">
+          也可以打开 <Link href="/client" className="text-accent">客户端下载页</Link> 获取安装包。
+        </p>
+      )}
     </div>
   );
 }
@@ -209,43 +219,89 @@ export function GlobalClientDownload() {
 
 export function ClientUpdateBanner() {
   const [visible, setVisible] = useState(false);
-  const [latest, setLatest] = useState(CLIENT_LATEST_VERSION);
+  const [latest, setLatest] = useState<LatestClientResponse | null>(null);
+  const [active, setActive] = useState(false);
+  const [progress, setProgress] = useState<ClientDownloadProgress | null>(null);
+  const [error, setError] = useState('');
+  const [inClient, setInClient] = useState(false);
 
   useEffect(() => {
-    const ua = navigator.userAgent;
-    const inClient = detectInClient();
-    fetch('/api/client/latest', { cache: 'no-store' })
-      .then(async (res) => (res.ok ? ((await res.json()) as LatestClientResponse) : null))
-      .then((data) => {
-        const version = data?.version || CLIENT_LATEST_VERSION;
-        setLatest(version);
-        setVisible(clientNeedsUpdate({ ua, inClient, latest: version }));
-      })
-      .catch(() => {
-        setVisible(clientNeedsUpdate({ ua, inClient }));
-      });
+    let cancelled = false;
+    const check = () => {
+      const ua = navigator.userAgent;
+      const installed = detectInClient();
+      setInClient(installed);
+      fetch('/api/client/latest', { cache: 'no-store' })
+        .then(async (res) => (res.ok ? ((await res.json()) as LatestClientResponse) : null))
+        .then((data) => {
+          if (cancelled) return;
+          if (data) setLatest(data);
+          setVisible(clientNeedsUpdate({ ua, inClient: installed, latest: data?.version || CLIENT_LATEST_VERSION }));
+        })
+        .catch(() => {
+          if (!cancelled) setVisible(clientNeedsUpdate({ ua, inClient: installed }));
+        });
+    };
+    check();
+    const timer = window.setInterval(check, 400);
+    const stop = window.setTimeout(() => window.clearInterval(timer), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.clearTimeout(stop);
+    };
   }, []);
 
   const current = useMemo(
     () => (typeof navigator === 'undefined' ? null : readClientVersion(navigator.userAgent)),
     []
   );
+  const preferred = typeof navigator === 'undefined' ? 'windows-exe' : preferredClientPackage(navigator.userAgent);
+  const preferredItem = latest?.packages.find((item) => item.id === preferred);
 
-  if (!visible) return null;
+  const startUpdate = useCallback(async () => {
+    if (!preferredItem?.available || active) return;
+    setError('');
+    setActive(true);
+    setProgress({ received: 0, total: preferredItem.size, percent: 0, text: '准备更新…' });
+    try {
+      await downloadClientFile(preferredItem.url, preferredItem.filename, setProgress);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '更新失败');
+    } finally {
+      setActive(false);
+    }
+  }, [active, preferredItem]);
+
+  if (!visible || !inClient) return null;
   return (
-    <div className="fixed inset-x-0 top-0 z-40 border-b border-line bg-surface/95 px-4 py-2 text-sm text-content shadow-lg backdrop-blur-xl">
-      <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
-        <p>
-          客户端有新版本 {latest}
-          {current ? `，当前 ${current}` : ''}
-          。更新进度可在浏览器页面查看。
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-4 sm:items-center">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="libretv-update-title"
+        className="w-full max-w-md space-y-3 rounded-2xl border border-line bg-surface p-4 shadow-2xl"
+      >
+        <h2 id="libretv-update-title" className="text-base font-semibold text-content">
+          发现新版本 {latest?.version || CLIENT_LATEST_VERSION}
+        </h2>
+        <p className="text-sm text-muted">
+          {current ? `当前版本 ${current}，` : '当前客户端版本较旧，'}
+          请在应用内更新。下载进度会显示在下方。
         </p>
-        <Link
-          href="/client?update=1"
-          className="shrink-0 rounded-full bg-accent px-3 py-1.5 text-xs font-medium text-on-accent"
+        {progress && <ProgressBar progress={progress} />}
+        {error && <p className="text-sm text-danger">{error}</p>}
+        {progress?.percent === 100 && !active && (
+          <p className="text-sm text-content">安装包已下载，请打开后覆盖安装。</p>
+        )}
+        <button
+          type="button"
+          className="w-full rounded-xl bg-accent px-3 py-2.5 text-sm font-medium text-on-accent disabled:opacity-60"
+          disabled={active || !preferredItem?.available}
+          onClick={() => void startUpdate()}
         >
-          立即更新
-        </Link>
+          {active ? '正在更新…' : progress?.percent === 100 ? '重新下载' : '立即更新'}
+        </button>
       </div>
     </div>
   );
