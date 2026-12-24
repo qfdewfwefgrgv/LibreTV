@@ -159,7 +159,7 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
           {currentVersion ? ` · 当前 ${currentVersion}` : inClient ? ' · 当前版本未知' : ''}
         </p>
         <p className="text-xs text-muted">
-          {inClient ? '更新进度会显示在应用内。完成后打开安装包即可覆盖安装。' : '下载进度会显示在本页。完成后打开安装包即可安装。'}
+          {inClient ? '更新进度会显示在应用内。下载完成后会打开系统安装。' : '下载进度会显示在本页。完成后打开安装包即可安装。'}
         </p>
       </div>
 
@@ -291,12 +291,26 @@ export function ClientUpdateBanner() {
         </h2>
         <p className="text-sm text-muted">
           {current ? `当前版本 ${current}，` : '当前客户端版本较旧，'}
-          请在应用内更新。下载进度会显示在下方。
+          请在应用内更新。下载完成后会打开系统安装。
         </p>
         {progress && <ProgressBar progress={progress} />}
         {error && <p className="text-sm text-danger">{error}</p>}
         {progress?.percent === 100 && !active && (
-          <p className="text-sm text-content">安装包已下载，请打开后覆盖安装。</p>
+          <p className="text-sm text-content">安装包已交给系统，请按提示完成安装。</p>
+        )}
+        {progress?.percent === 100 && !active && preferredItem?.url && (
+          <button
+            type="button"
+            className="w-full rounded-xl border border-line px-3 py-2 text-sm text-content"
+            onClick={() => {
+              const href = new URL(preferredItem.url, window.location.origin).href;
+              const opener = (window as Window & { __TAURI__?: { opener?: { openUrl?: (url: string) => Promise<void> } } }).__TAURI__?.opener;
+              if (opener?.openUrl) void opener.openUrl(href);
+              else window.open(href, '_blank');
+            }}
+          >
+            打开安装包
+          </button>
         )}
         <button
           type="button"

@@ -31,6 +31,47 @@ export function requireClientSha256(value: string | undefined): string {
   return hash;
 }
 
+export function absoluteClientDownloadUrl(path: string, origin: string): string {
+  return new URL(path, origin).href;
+}
+
+export function shouldOpenInstallerExternally(inClient: boolean): boolean {
+  return inClient;
+}
+
+function inNativeClient(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as Window & { __TAURI__?: unknown; __TAURI_INTERNALS__?: unknown };
+  return Boolean(w.__TAURI__ || w.__TAURI_INTERNALS__ || /LibreTV\/\d/i.test(navigator.userAgent || ''));
+}
+
+async function openInstallerExternally(url: string): Promise<boolean> {
+  const w = window as Window & {
+    __TAURI__?: {
+      opener?: { openUrl?: (url: string) => Promise<void> };
+      core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+    };
+    __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+  };
+  try {
+    if (w.__TAURI__?.opener?.openUrl) {
+      await w.__TAURI__.opener.openUrl(url);
+      return true;
+    }
+    if (w.__TAURI__?.core?.invoke) {
+      await w.__TAURI__.core.invoke('plugin:opener|open_url', { url });
+      return true;
+    }
+    if (w.__TAURI_INTERNALS__?.invoke) {
+      await w.__TAURI_INTERNALS__.invoke('plugin:opener|open_url', { url });
+      return true;
+    }
+  } catch {
+    /* 旧客户端打不开系统浏览器时，退回页面内下载 */
+  }
+  return false;
+}
+
 export function downloadClientFile(
   url: string,
   filename: string,
@@ -76,25 +117,39 @@ export function downloadClientFile(
         .catch(() => reject(new Error('安装包校验失败，已停止安装')));
     };
     const finishDownload = (blob: Blob) => {
-      try {
-        const href = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = href;
-        link.download = filename;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
-      } catch {
-        window.location.assign(url);
+      const absolute = absoluteClientDownloadUrl(url, window.location.origin);
+      const saveInPage = () => {
+        try {
+          const href = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = href;
+          link.download = filename;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
+        } catch {
+          window.location.assign(url);
+        }
+      };
+      const done = () => {
+        onProgress({
+          received: blob.size,
+          total: blob.size,
+          percent: 100,
+          text: formatDownloadProgress(blob.size, blob.size),
+        });
+        resolve();
+      };
+      if (shouldOpenInstallerExternally(inNativeClient())) {
+        void openInstallerExternally(absolute).then((opened) => {
+          if (!opened) saveInPage();
+          done();
+        });
+        return;
       }
-      onProgress({
-        received: blob.size,
-        total: blob.size,
-        percent: 100,
-        text: formatDownloadProgress(blob.size, blob.size),
-      });
-      resolve();
+      saveInPage();
+      done();
     };
     xhr.send();
   });
