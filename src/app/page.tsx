@@ -12,6 +12,7 @@ import { HeroCarousel, type HeroItem } from '@/components/hero-carousel';
 import { SideCategoryNav } from '@/components/side-category-nav';
 import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled } from '@/lib/store';
 import { api } from '@/lib/client-api';
+import { filterSearchGroups, rankSearchResults, type SearchEraFilter } from '@/lib/search-rank';
 import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
 import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
@@ -57,13 +58,20 @@ function HomeContent() {
   const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
   /** 流式搜索中已结算的源（data 就绪前用于增量渲染） */
   const [streamedOutcomes, setStreamedOutcomes] = useState<SourceSearchOutcome[]>([]);
+  /** 搜索结果默认筛选：过滤 80/90/00 年代老片（2010 年以前）与微短剧，可随时一键切回全部 */
+  const [eraFilter, setEraFilter] = useState<SearchEraFilter>('recent15');
+  const [hideShortDrama, setHideShortDrama] = useState(true);
   /** 左侧分类菜单是否拉出：拉出时轮播让出左侧空白带，避免菜单压住画面 */
   const [sideNavOpen, setSideNavOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // URL 驱动搜索：?s 变化时回填输入框
+  // URL 驱动搜索：?s 变化时回填输入框并恢复默认筛选
   useEffect(() => {
-    if (urlQuery) setInput(urlQuery);
+    if (urlQuery) {
+      setInput(urlQuery);
+      setEraFilter('recent15');
+      setHideShortDrama(true);
+    }
   }, [urlQuery]);
 
   // 从顶部分类菜单跳进来时，等推荐区和影库渲染完再滚动过去。
@@ -191,10 +199,10 @@ function HomeContent() {
   };
 
   const isSearching = Boolean(urlQuery) && searchQuery.isFetching && !searchQuery.data;
-  // 聚合数据未就绪时，用已结算源的结果增量渲染（健康源不再等坏源超时）
+  // 聚合数据未就绪时，用已结算源的结果按新片/热度实时排序并增量渲染（健康源不再等坏源超时）
   const streamedList = useMemo(
-    () => streamedOutcomes.flatMap((o) => o.list),
-    [streamedOutcomes]
+    () => rankSearchResults(streamedOutcomes.flatMap((o) => o.list), urlQuery),
+    [streamedOutcomes, urlQuery]
   );
   const list = useMemo(
     () => searchQuery.data?.list ?? (isSearching ? streamedList : []),
@@ -206,7 +214,12 @@ function HomeContent() {
       .filter((o) => !o.ok)
       .map((o) => ({ sourceKey: o.sourceKey, error: o.error || '请求失败', timedOut: o.timedOut }));
   // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
-  const groups = useMemo(() => aggregateResults(list), [list]);
+  const allGroups = useMemo(() => aggregateResults(list), [list]);
+  const filterResult = useMemo(
+    () => filterSearchGroups(allGroups, { wd: urlQuery, era: eraFilter, hideShortDrama }),
+    [allGroups, urlQuery, eraFilter, hideShortDrama]
+  );
+  const groups = filterResult.filtered;
 
   // 分批渲染：新一次搜索（groups 变化）时重置回首批
   const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
@@ -356,7 +369,7 @@ function HomeContent() {
         {/* 搜索结果 */}
         {urlQuery && (
           <section aria-label="搜索结果" className="mb-10">
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h2 className="section-heading text-muted">
                 “<span className="text-content">{urlQuery}</span>” 的搜索结果
                 {isSearching ? (
@@ -371,7 +384,66 @@ function HomeContent() {
                   )
                 )}
               </h2>
+              {allGroups.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {(
+                    [
+                      ['recent15', '2010后'],
+                      ['recent5', '近5年'],
+                      ['all', '全部年代'],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setEraFilter(value)}
+                      className={cn(
+                        'rounded-full border px-2.5 py-1 transition-colors',
+                        eraFilter === value
+                          ? 'border-accent bg-accent/15 text-accent font-medium'
+                          : 'border-line bg-chip text-muted hover:text-content'
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setHideShortDrama((v) => !v)}
+                    className={cn(
+                      'rounded-full border px-2.5 py-1 transition-colors',
+                      hideShortDrama
+                        ? 'border-accent bg-accent/15 text-accent font-medium'
+                        : 'border-line bg-chip text-muted hover:text-content'
+                    )}
+                    title="默认隐藏采集站里的微短剧，点击可切换"
+                  >
+                    {hideShortDrama ? '已滤短剧' : '含短剧'}
+                  </button>
+                </div>
+              )}
             </div>
+
+            {(filterResult.hiddenOldCount > 0 || filterResult.hiddenShortCount > 0) && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-chip px-3 py-1.5 text-xs text-faint">
+                <span>
+                  已按新片优先排序并自动过滤
+                  {filterResult.hiddenOldCount > 0 && ` ${filterResult.hiddenOldCount} 部老片（${eraFilter === 'recent5' ? '5年前' : '2010年前'}）`}
+                  {filterResult.hiddenOldCount > 0 && filterResult.hiddenShortCount > 0 && '、'}
+                  {filterResult.hiddenShortCount > 0 && ` ${filterResult.hiddenShortCount} 部微短剧`}
+                </span>
+                <button
+                  type="button"
+                  className="text-accent hover:underline"
+                  onClick={() => {
+                    setEraFilter('all');
+                    setHideShortDrama(false);
+                  }}
+                >
+                  显示全部
+                </button>
+              </div>
+            )}
 
             {failures.length > 0 && (
               <div className="mb-3 text-xs bg-chip rounded-lg px-3 py-2 flex flex-wrap gap-x-3 gap-y-1">

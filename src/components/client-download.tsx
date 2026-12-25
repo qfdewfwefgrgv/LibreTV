@@ -7,13 +7,16 @@ import { useHideCornerActions } from './hide-corner';
 import { detectInstalledClient, readInstalledClientFlags } from '@/lib/client-detect';
 import {
   downloadClientFile,
+  reopenDownloadedInstaller,
   type ClientDownloadProgress,
+  type ClientDownloadResult,
 } from '@/lib/client-download';
 import {
   CLIENT_LATEST_VERSION,
   clientNeedsUpdate,
   preferredClientPackage,
   readClientVersion,
+  supportsNativeClientUpdater,
   type ClientPackageId,
 } from '@/lib/client-release';
 
@@ -76,6 +79,18 @@ function ProgressBar({ progress }: { progress: ClientDownloadProgress }) {
   );
 }
 
+function resultSummary(result: ClientDownloadResult | null): string {
+  if (!result) return '';
+  if (result.mode === 'native') return '安装包已下载并通过校验，已拉起系统安装程序，请按提示覆盖安装。';
+  if (result.mode === 'native-permission') {
+    return '安装包已下载并通过校验。请在系统设置中开启「允许安装未知应用」，返回后会自动弹出安装界面。';
+  }
+  if (result.mode === 'external') {
+    return '当前旧版客户端已交由系统下载安装包，下载完成后打开覆盖安装即可（升级至 0.1.3 后支持应用内直接下载并拉起安装）。';
+  }
+  return '安装包已保存到本地，打开即可安装。';
+}
+
 export function requestShowClientDownload(): void {
   window.dispatchEvent(new CustomEvent(SHOW_CLIENT_EVENT));
 }
@@ -102,6 +117,8 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
   const [error, setError] = useState('');
   const [activeId, setActiveId] = useState<ClientPackageId | null>(null);
   const [progress, setProgress] = useState<ClientDownloadProgress | null>(null);
+  const [lastResult, setLastResult] = useState<ClientDownloadResult | null>(null);
+  const [lastItem, setLastItem] = useState<ClientPackageInfo | null>(null);
   const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
   const inClient = detectInClient();
   const currentVersion = readClientVersion(ua);
@@ -133,11 +150,14 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
   const startDownload = useCallback(async (item: ClientPackageInfo) => {
     if (!item.available || activeId) return;
     setError('');
+    setLastResult(null);
+    setLastItem(item);
     setActiveId(item.id);
     setProgress({ received: 0, total: item.size, percent: 0, text: '准备下载…' });
     try {
       if (!item.url.startsWith('/api/client/download/')) throw new Error('安装包地址无效');
-      await downloadClientFile(item.url, item.filename, setProgress, item.sha256);
+      const result = await downloadClientFile(item.url, item.filename, setProgress, item.sha256);
+      setLastResult(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : '下载失败');
     } finally {
@@ -159,7 +179,11 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
           {currentVersion ? ` · 当前 ${currentVersion}` : inClient ? ' · 当前版本未知' : ''}
         </p>
         <p className="text-xs text-muted">
-          {inClient ? '更新进度会显示在应用内。下载完成后会打开系统安装。' : '下载进度会显示在本页。完成后打开安装包即可安装。'}
+          {inClient
+            ? supportsNativeClientUpdater(ua)
+              ? '更新进度会显示在应用内，校验完成后直接拉起系统覆盖安装。'
+              : '当前为旧版客户端，点更新后会交由系统下载新包；升级到 0.1.3 后支持应用内直接下载并拉起安装。'
+            : '下载进度会显示在本页。完成后打开安装包即可安装。'}
         </p>
       </div>
 
@@ -176,6 +200,20 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
 
       {error && <p className="text-sm text-danger">{error}</p>}
       {progress && <ProgressBar progress={progress} />}
+      {lastResult && !activeId && (
+        <div className="card p-3 space-y-2">
+          <p className="text-xs text-content leading-relaxed">{resultSummary(lastResult)}</p>
+          {lastItem?.url && (lastResult.mode === 'native' || lastResult.mode === 'native-permission' || lastResult.mode === 'external') && (
+            <button
+              type="button"
+              className="w-full rounded-lg border border-line px-3 py-1.5 text-xs text-content hover:bg-hover"
+              onClick={() => void reopenDownloadedInstaller(lastResult.installerPath, lastItem.url)}
+            >
+              {lastResult.mode === 'external' ? '重新打开下载链接' : '重新拉起安装程序'}
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="space-y-2">
         {packages.map((item) => (
@@ -220,56 +258,73 @@ export function GlobalClientDownload() {
 }
 
 export function ClientUpdateBanner() {
-  const [visible, setVisible] = useState(false);
   const [latest, setLatest] = useState<LatestClientResponse | null>(null);
   const [active, setActive] = useState(false);
   const [progress, setProgress] = useState<ClientDownloadProgress | null>(null);
+  const [result, setResult] = useState<ClientDownloadResult | null>(null);
   const [error, setError] = useState('');
   const [inClient, setInClient] = useState(false);
   const [dismissed, setDismissed] = useState(false);
 
+  // 仅在挂载时拉取一次版本清单，避免 400ms 轮询反复请求 /api/client/latest
   useEffect(() => {
     let cancelled = false;
-    const check = () => {
-      const ua = navigator.userAgent;
-      const installed = detectInClient();
-      setInClient(installed);
-      fetch('/api/client/latest', { cache: 'no-store' })
-        .then(async (res) => (res.ok ? ((await res.json()) as LatestClientResponse) : null))
-        .then((data) => {
-          if (cancelled) return;
-          if (data) setLatest(data);
-          setVisible(clientNeedsUpdate({ ua, inClient: installed, latest: data?.version || CLIENT_LATEST_VERSION }));
-        })
-        .catch(() => {
-          if (!cancelled) setVisible(clientNeedsUpdate({ ua, inClient: installed }));
-        });
+    fetch('/api/client/latest', { cache: 'no-store' })
+      .then(async (res) => (res.ok ? ((await res.json()) as LatestClientResponse) : null))
+      .then((data) => {
+        if (!cancelled && data) setLatest(data);
+      })
+      .catch(() => {
+        /* 保持内置版本兜底 */
+      });
+
+    const probeClient = () => {
+      if (detectInClient()) {
+        setInClient(true);
+        return true;
+      }
+      return false;
     };
-    check();
-    const timer = window.setInterval(check, 400);
-    const stop = window.setTimeout(() => window.clearInterval(timer), 5000);
+    if (!probeClient()) {
+      const timer = window.setInterval(() => {
+        if (probeClient()) window.clearInterval(timer);
+      }, 300);
+      const stop = window.setTimeout(() => window.clearInterval(timer), 3000);
+      return () => {
+        cancelled = true;
+        window.clearInterval(timer);
+        window.clearTimeout(stop);
+      };
+    }
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
-      window.clearTimeout(stop);
     };
   }, []);
 
-  const current = useMemo(
-    () => (typeof navigator === 'undefined' ? null : readClientVersion(navigator.userAgent)),
-    []
-  );
-  const preferred = typeof navigator === 'undefined' ? 'windows-exe' : preferredClientPackage(navigator.userAgent);
+  const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+  const current = useMemo(() => (ua ? readClientVersion(ua) : null), [ua]);
+  const preferred = ua ? preferredClientPackage(ua) : 'windows-exe';
   const preferredItem = latest?.packages.find((item) => item.id === preferred);
+  const visible = useMemo(
+    () =>
+      clientNeedsUpdate({
+        ua,
+        inClient,
+        latest: latest?.version || CLIENT_LATEST_VERSION,
+      }),
+    [ua, inClient, latest]
+  );
 
   const startUpdate = useCallback(async () => {
     if (!preferredItem?.available || active) return;
     setError('');
+    setResult(null);
     setActive(true);
     setProgress({ received: 0, total: preferredItem.size, percent: 0, text: '准备更新…' });
     try {
       if (!preferredItem.url.startsWith('/api/client/download/')) throw new Error('安装包地址无效');
-      await downloadClientFile(preferredItem.url, preferredItem.filename, setProgress, preferredItem.sha256);
+      const res = await downloadClientFile(preferredItem.url, preferredItem.filename, setProgress, preferredItem.sha256);
+      setResult(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : '更新失败');
     } finally {
@@ -278,6 +333,8 @@ export function ClientUpdateBanner() {
   }, [active, preferredItem]);
 
   if (!visible || !inClient || dismissed) return null;
+  const nativeCapable = supportsNativeClientUpdater(ua);
+
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-4 sm:items-center">
       <div
@@ -291,25 +348,22 @@ export function ClientUpdateBanner() {
         </h2>
         <p className="text-sm text-muted">
           {current ? `当前版本 ${current}，` : '当前客户端版本较旧，'}
-          请在应用内更新。下载完成后会打开系统安装。
+          {nativeCapable
+            ? '点击即可在应用内下载校验并直接拉起系统覆盖安装。'
+            : '点击后会交由系统下载新版安装包，下载完成后打开覆盖安装（升级到 0.1.3 后支持应用内直接安装）。'}
         </p>
         {progress && <ProgressBar progress={progress} />}
         {error && <p className="text-sm text-danger">{error}</p>}
-        {progress?.percent === 100 && !active && (
-          <p className="text-sm text-content">安装包已交给系统，请按提示完成安装。</p>
+        {result && !active && (
+          <p className="text-sm text-content leading-relaxed">{resultSummary(result)}</p>
         )}
-        {progress?.percent === 100 && !active && preferredItem?.url && (
+        {result && !active && preferredItem?.url && (
           <button
             type="button"
-            className="w-full rounded-xl border border-line px-3 py-2 text-sm text-content"
-            onClick={() => {
-              const href = new URL(preferredItem.url, window.location.origin).href;
-              const opener = (window as Window & { __TAURI__?: { opener?: { openUrl?: (url: string) => Promise<void> } } }).__TAURI__?.opener;
-              if (opener?.openUrl) void opener.openUrl(href);
-              else window.open(href, '_blank');
-            }}
+            className="w-full rounded-xl border border-line px-3 py-2 text-sm text-content hover:bg-hover"
+            onClick={() => void reopenDownloadedInstaller(result.installerPath, preferredItem.url)}
           >
-            打开安装包
+            {result.mode === 'external' ? '重新打开下载链接' : '重新拉起安装程序'}
           </button>
         )}
         <button
@@ -318,7 +372,7 @@ export function ClientUpdateBanner() {
           disabled={active || !preferredItem?.available}
           onClick={() => void startUpdate()}
         >
-          {active ? '正在更新…' : progress?.percent === 100 ? '重新下载' : '立即更新'}
+          {active ? '正在更新…' : result ? '重新下载' : '立即更新'}
         </button>
         <button
           type="button"

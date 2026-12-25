@@ -185,22 +185,32 @@ function fetchViaTunnel(targetUrl: string, proxyUrl: string, timeoutMs: number):
 
 /** 直连或经已探测的代理抓取上游 */
 let resolvedProxy: string | null | undefined; // undefined = 尚未探测到可用线路
-async function fetchUpstream(url: string, timeoutMs = 10_000): Promise<TileResult> {
-  if (resolvedProxy !== undefined) {
-    const via = resolvedProxy ? await fetchViaTunnel(url, resolvedProxy, timeoutMs) : null;
-    if (via) return via;
-    if (resolvedProxy) resolvedProxy = undefined; // 线路失效，下次重新探测
-  }
-  for (const proxy of proxyCandidates()) {
-    const via = await fetchViaTunnel(url, proxy, timeoutMs);
-    if (via) {
-      resolvedProxy = proxy;
-      return via;
+/** 无代理且直连 Google 不可达时的冷却期：避免每张瓦片都卡 12 秒才回退到 EOX / 天地图 */
+let googleDirectBlockedUntil = 0;
+const GOOGLE_BLOCKED_COOLDOWN_MS = 5 * 60_000;
+
+async function fetchUpstream(url: string, timeoutMs = 10_000, isGoogleHost = false): Promise<TileResult> {
+  if (isGoogleHost) {
+    if (resolvedProxy !== undefined) {
+      const via = resolvedProxy ? await fetchViaTunnel(url, resolvedProxy, timeoutMs) : null;
+      if (via) return via;
+      if (resolvedProxy) resolvedProxy = undefined; // 线路失效，下次重新探测
+    }
+    for (const proxy of proxyCandidates()) {
+      const via = await fetchViaTunnel(url, proxy, timeoutMs);
+      if (via) {
+        resolvedProxy = proxy;
+        googleDirectBlockedUntil = 0;
+        return via;
+      }
+    }
+    if (Date.now() < googleDirectBlockedUntil) {
+      return null;
     }
   }
   try {
     const res = await fetch(url, {
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(isGoogleHost ? Math.min(timeoutMs, 4_000) : timeoutMs),
       headers: {
         'User-Agent': BROWSER_UA,
         Accept: 'image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5',
@@ -211,9 +221,13 @@ async function fetchUpstream(url: string, timeoutMs = 10_000): Promise<TileResul
     if (!res.ok) return null;
     const body = Buffer.from(await res.arrayBuffer());
     if (body.length === 0) return null;
-    resolvedProxy = null; // 直连可用
+    if (isGoogleHost) {
+      resolvedProxy = null; // 直连可用
+      googleDirectBlockedUntil = 0;
+    }
     return { body, type: res.headers.get('content-type') || 'image/jpeg' };
   } catch {
+    if (isGoogleHost) googleDirectBlockedUntil = Date.now() + GOOGLE_BLOCKED_COOLDOWN_MS;
     return null;
   }
 }
@@ -275,7 +289,7 @@ export async function GET(req: Request) {
   // 境外：Google Maps 同源高清瓦片（mt0~mt3 轮询分流）
   const sub = (x + y) % 4;
   const googleUrl = `https://mt${sub}.google.com/vt/lyrs=${style}&hl=zh-CN&x=${x}&y=${y}&z=${z}`;
-  const up = await fetchUpstream(googleUrl, 12_000);
+  const up = await fetchUpstream(googleUrl, 12_000, true);
   if (up && up.body.length >= 400 && !up.type.includes('text/html')) {
     return imageResponse(up.body, up.type, 604800);
   }

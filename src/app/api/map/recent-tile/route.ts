@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import sharp from 'sharp';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -128,12 +128,30 @@ export async function GET(req: Request) {
   // 中国及周边：一律天地图
   if (intersectsChina(x, y, z)) return tiandituFallback(z, x, y);
 
-  // 境外：优先 Sentinel-2 cloudless 年度镶嵌
+  // 境外：优先 Sentinel-2 cloudless 年度镶嵌（超过 16 级时裁切父瓦片对应象限并放大，避免错位重复）
   const srcLevel = Math.min(z, 16);
   const shift = z - srcLevel;
-  const eoxUrl = `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-${year}_3857/default/g/${srcLevel}/${y >> shift}/${x >> shift}.jpg`;
+  const parentX = x >> shift;
+  const parentY = y >> shift;
+  const eoxUrl = `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-${year}_3857/default/g/${srcLevel}/${parentY}/${parentX}.jpg`;
   const up = await fetchUpstream(eoxUrl);
   // EOX 无数据（如海面）返回约 116 字节透明占位图；此时回退天地图
-  if (up && up.body.byteLength >= 200) return imageResponse(up.body, up.type, 604800);
+  if (up && up.body.byteLength >= 200) {
+    if (shift === 0) return imageResponse(up.body, up.type, 604800);
+    const parts = 1 << shift;
+    const src = Math.max(1, Math.floor(256 / parts));
+    const left = Math.min(255, (x - (parentX << shift)) * src);
+    const top = Math.min(255, (y - (parentY << shift)) * src);
+    try {
+      const cropped = await sharp(Buffer.from(up.body))
+        .extract({ left, top, width: Math.min(src, 256 - left), height: Math.min(src, 256 - top) })
+        .resize(256, 256)
+        .jpeg({ quality: 84 })
+        .toBuffer();
+      return imageResponse(cropped.buffer.slice(cropped.byteOffset, cropped.byteOffset + cropped.byteLength), 'image/jpeg', 604800);
+    } catch {
+      return imageResponse(up.body, up.type, 604800);
+    }
+  }
   return tiandituFallback(z, x, y);
 }

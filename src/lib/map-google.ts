@@ -150,6 +150,9 @@ function fetchTunnel(targetUrl: string, proxyUrl: string, timeoutMs: number, met
 }
 
 let resolvedProxy: string | null | undefined; // undefined = 未探测
+/** 无代理且直连 Google 超时失败时的短冷却截止时间，避免每个请求都白等超时 */
+let googleDirectBlockedUntil = 0;
+const GOOGLE_BLOCKED_COOLDOWN_MS = 5 * 60_000;
 
 /** 通用 Google 上游请求：自动选择可用代理，支持 GET / POST */
 export async function fetchGoogle(
@@ -170,14 +173,18 @@ export async function fetchGoogle(
     const via = await fetchTunnel(url, proxy, timeoutMs, method, headers, body);
     if (via) {
       resolvedProxy = proxy;
+      googleDirectBlockedUntil = 0;
       return via;
     }
+  }
+  if (Date.now() < googleDirectBlockedUntil) {
+    return null;
   }
   try {
     const res = await fetch(url, {
       method,
       body,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(Math.min(timeoutMs, 5_000)),
       headers: { 'User-Agent': BROWSER_UA, ...headers },
       cache: 'no-store',
     });
@@ -185,8 +192,10 @@ export async function fetchGoogle(
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length === 0) return null;
     resolvedProxy = null;
+    googleDirectBlockedUntil = 0;
     return { body: buf, type: res.headers.get('content-type') || 'application/octet-stream' };
   } catch {
+    googleDirectBlockedUntil = Date.now() + GOOGLE_BLOCKED_COOLDOWN_MS;
     return null;
   }
 }

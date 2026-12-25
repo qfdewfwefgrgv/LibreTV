@@ -15,7 +15,7 @@ describe('client download progress', () => {
     expect(downloadPercent(10, 0)).toBe(0);
   });
 
-  it('进度文案同时给出百分比和体积，方便在浏览器里看', () => {
+  it('进度文案同时给出百分比和体积，方便查看', () => {
     expect(formatDownloadProgress(1048576, 2097152)).toBe('50% · 1.0 MB / 2.0 MB');
     expect(formatDownloadProgress(512, 0)).toBe('已下载 0.5 KB');
   });
@@ -30,13 +30,13 @@ describe('requireClientSha256', () => {
 });
 
 describe('client installer handoff', () => {
-  it('把站内下载地址补成系统浏览器能打开的完整链接', () => {
-    expect(absoluteClientDownloadUrl('/api/client/download/LibreTV_0.1.2_x64-setup.exe', 'https://dianying.online')).toBe(
-      'https://dianying.online/api/client/download/LibreTV_0.1.2_x64-setup.exe'
+  it('把站内下载地址补成完整链接', () => {
+    expect(absoluteClientDownloadUrl('/api/client/download/LibreTV_0.1.3_x64-setup.exe', 'https://dianying.online')).toBe(
+      'https://dianying.online/api/client/download/LibreTV_0.1.3_x64-setup.exe'
     );
   });
 
-  it('应用内更新下载完成后交给系统打开安装包，普通浏览器仍走本页下载', () => {
+  it('旧版客户端交由系统直接下载一次，普通浏览器走本页下载', () => {
     expect(shouldOpenInstallerExternally(true)).toBe(true);
     expect(shouldOpenInstallerExternally(false)).toBe(false);
   });

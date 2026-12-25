@@ -398,6 +398,9 @@ export default function MapClient() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
+  const toastTimerRef = useRef<number | null>(null);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [proxyConfigured, setProxyConfigured] = useState<boolean | null>(null);
   const [keyOpen, setKeyOpen] = useState(false);
   const [showSecrets, setShowSecrets] = useState(false);
@@ -689,9 +692,9 @@ export default function MapClient() {
     return () => window.clearInterval(id);
   }, [rotating, loading]);
 
-  /** 俯视地球时用方向键 / WASD 做 360° 环视 */
+  /** 俯视地球时用方向键 / WASD 做 360° 环视（打开周围实景面板时把键盘让给全景查看器） */
   useEffect(() => {
-    if (groundMode || immersive) return;
+    if (groundMode || immersive || aroundOpen) return;
     const down = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
@@ -717,7 +720,7 @@ export default function MapClient() {
     };
     window.addEventListener('keydown', down);
     return () => window.removeEventListener('keydown', down);
-  }, [groundMode, immersive]);
+  }, [groundMode, immersive, aroundOpen]);
 
   /** 地面视角：键盘按下/抬起与 Esc 退出 */
   useEffect(() => {
@@ -1187,8 +1190,11 @@ export default function MapClient() {
       setBuildingsOn(true);
       return true;
     } catch (e) {
-      setToast('3D 建筑加载失败：' + (e instanceof Error ? e.message : '请检查 ion token 是否有效'));
-      window.setTimeout(() => setToast(''), 5000);
+      const msg = e instanceof Error ? e.message : '请检查 ion token 是否有效';
+      const hint = /403|Forbidden/i.test(msg)
+        ? '当前 Cesium ion token 权限受限（403），请在「⚙ 密钥」更换包含当前域名授权的 token'
+        : '3D 建筑加载失败：' + msg;
+      showToast(hint, 6000);
       return false;
     } finally {
       setBuildingsLoading(false);
@@ -1431,9 +1437,51 @@ export default function MapClient() {
   }, []);
   refreshCoverageRef.current = refreshCoverage;
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string, duration = 4500) => {
     setToast(msg);
-    window.setTimeout(() => setToast(''), 4500);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast('');
+      toastTimerRef.current = null;
+    }, duration);
+  }, []);
+
+  /** 手机触控辅助：在第一人称模式下步进移动或调整高度 */
+  const stepGroundMove = (forward: number, right: number, turn = 0) => {
+    const Cesium = window.Cesium;
+    const v = viewerRef.current;
+    if (!Cesium || !v || v.isDestroyed() || !groundModeRef.current) return;
+    headingRef.current += turn;
+    const h = headingRef.current;
+    const p = v.camera.positionCartographic;
+    const cosLat = Math.max(0.01, Math.cos(p.latitude));
+    const step = 12;
+    const dNorth = forward * step * Math.cos(h) - right * step * Math.sin(h);
+    const dEast = forward * step * Math.sin(h) + right * step * Math.cos(h);
+    const lat = p.latitude + dNorth / 111320;
+    const lon = p.longitude + dEast / (111320 * cosLat);
+    v.camera.setView({
+      destination: Cesium.Cartesian3.fromRadians(lon, lat, p.height),
+      orientation: { heading: h, pitch: pitchRef.current, roll: 0 },
+    });
+  };
+
+  const adjustGroundHeight = (delta: number) => {
+    const Cesium = window.Cesium;
+    const v = viewerRef.current;
+    eyeHeightRef.current = Math.min(300, Math.max(1, eyeHeightRef.current + delta));
+    setEyeHeight(eyeHeightRef.current);
+    if (Cesium && v && !v.isDestroyed()) {
+      const p = v.camera.positionCartographic;
+      v.camera.setView({
+        destination: Cesium.Cartesian3.fromRadians(
+          p.longitude,
+          p.latitude,
+          surfaceHeightRef.current + eyeHeightRef.current,
+        ),
+        orientation: { heading: headingRef.current, pitch: pitchRef.current, roll: 0 },
+      });
+    }
   };
 
   /** 街景覆盖 / 点入模式开关 */
@@ -1547,9 +1595,10 @@ export default function MapClient() {
   useEffect(() => {
     if (!immersive) return;
     const down = (e: KeyboardEvent) => {
+      // ArrowUp / ArrowDown 留给 PanoViewer 做上下俯仰环视，避免与沿路前进冲突
       if (e.key === 'Escape') { e.preventDefault(); closeImmersive(); }
-      else if (e.key === 'ArrowUp' || e.key === 'PageUp') { e.preventDefault(); navigateByYaw(false); }
-      else if (e.key === 'ArrowDown' || e.key === 'PageDown') { e.preventDefault(); goBackPano(); }
+      else if (e.key === 'PageUp') { e.preventDefault(); navigateByYaw(false); }
+      else if (e.key === 'PageDown') { e.preventDefault(); goBackPano(); }
     };
     window.addEventListener('keydown', down);
     return () => window.removeEventListener('keydown', down);
@@ -1620,10 +1669,37 @@ export default function MapClient() {
       <main className="relative w-full flex-1 min-h-0">
       <div ref={containerRef} className="absolute inset-0" />
 
-      {/* 顶部信息条 */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-wrap items-start justify-between gap-2 p-3 sm:p-4">
-        <div className="pointer-events-auto max-w-sm rounded-xl border border-line bg-surface/90 px-3 py-2 shadow-lg backdrop-blur">
-          <h1 className="text-sm font-semibold text-content">🌍 世界地球仪</h1>
+      {/* 顶部信息条：手机端自动折叠次要工具，避免按钮遮住地球 */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col gap-2 p-2.5 sm:p-4 md:flex-row md:flex-wrap md:items-start md:justify-between">
+        <div className="pointer-events-auto w-full md:max-w-xs rounded-xl border border-line bg-surface/90 px-3 py-2 shadow-lg backdrop-blur">
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="text-sm font-semibold text-content">🌍 世界地球仪</h1>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${helpOpen ? 'border-accent bg-accent/15 text-accent' : 'border-line text-muted hover:text-content'}`}
+                onClick={() => setHelpOpen((v) => !v)}
+                title="操作说明"
+              >
+                ⓘ 说明
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm md:hidden ${groundMode ? 'btn-primary' : ''}`}
+                onClick={groundMode ? exitGroundView : () => void enterGroundView()}
+              >
+                {groundMode ? '🚁 俯视' : '🚶 地面'}
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm md:hidden ${mobileToolsOpen ? 'btn-primary' : ''}`}
+                onClick={() => setMobileToolsOpen((v) => !v)}
+                aria-expanded={mobileToolsOpen}
+              >
+                {mobileToolsOpen ? '收起' : '🛠 工具'}
+              </button>
+            </div>
+          </div>
           <div className="relative mt-2">
             <input
               className="input w-full"
@@ -1655,11 +1731,19 @@ export default function MapClient() {
               </div>
             )}
           </div>
-          <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-            默认「Google 高清」= google.com/maps 同源瓦片（最高 20 级）；「🟦 点入街景」显示蓝色街景覆盖线，点击蓝点/地球任意位置直接走进全屏高清街景（可沿路前进）·「🖼 周围图片」看 360° 与附近实景照片 · 中国及周边自动切天地图合规底图 · 点击地球放大
-          </p>
+          {helpOpen && (
+            <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+              方向键 / WASD 可做 360° 环视；「🚶 地面视角」进入第一人称（WASD 移动，鼠标拖动环视，Q/E 转向，Esc 退出）；「🟦 点入街景」与「🖼 周围图片」可看 360° 实景照片；中国及周边自动切天地图合规底图。
+            </p>
+          )}
         </div>
-        <div className="pointer-events-auto flex flex-wrap gap-2">
+        <div
+          className={`pointer-events-auto flex-wrap gap-1.5 md:flex md:max-w-[calc(100%-21rem)] md:justify-end ${
+            mobileToolsOpen
+              ? 'flex max-h-[42vh] overflow-y-auto rounded-xl border border-line bg-surface/95 p-2 shadow-xl backdrop-blur md:max-h-none md:overflow-visible md:border-0 md:bg-transparent md:p-0 md:shadow-none'
+              : 'hidden'
+          }`}
+        >
           <button
             className={`btn btn-sm ${layer === 'google' ? 'btn-primary' : ''}`}
             onClick={() => changeLayer('google')}
@@ -2106,7 +2190,7 @@ export default function MapClient() {
               </button>
             ))}
             <span className="ml-auto hidden text-[10px] text-white/50 md:inline">
-              拖动环视 · 滚轮缩放 · 点击路面 ▲ 箭头前进 · ↑/↓ 键前后 · Esc 退出
+              拖动或方向键/WASD 环视 360° · 滚轮缩放 · 点击路面 ▲ 箭头或 PageUp/PageDown 前后 · Esc 退出
             </span>
           </div>
         </div>
@@ -2161,9 +2245,25 @@ export default function MapClient() {
         </div>
       )}
       {groundMode && (
-        <div className="pointer-events-none absolute bottom-20 left-1/2 z-20 w-[min(30rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border border-accent/40 bg-surface/95 px-4 py-2 text-center text-[11px] text-content shadow-2xl backdrop-blur">
-          🚶 第一人称 · 离地 {eyeHeight} 米（[ / ] 调高度，R 重新贴地）· WASD/方向键移动 · 鼠标拖动环视 · Q/E 转向 · Shift 加速 · Esc 退出
-        </div>
+        <>
+          <div className="pointer-events-none hidden sm:block absolute bottom-20 left-1/2 z-20 w-[min(30rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border border-accent/40 bg-surface/95 px-4 py-2 text-center text-[11px] text-content shadow-2xl backdrop-blur">
+            🚶 第一人称 · 离地 {eyeHeight} 米（[ / ] 调高度，R 重新贴地）· WASD/方向键移动 · 鼠标拖动环视 · Q/E 转向 · Shift 加速 · Esc 退出
+          </div>
+          <div className="sm:hidden absolute bottom-16 right-3 z-20 flex flex-col items-center gap-1 rounded-xl border border-line bg-surface/90 p-2 shadow-xl backdrop-blur">
+            <span className="text-[10px] text-muted">离地 {eyeHeight}m</span>
+            <button type="button" className="btn btn-sm w-9" onClick={() => stepGroundMove(1, 0)} aria-label="前进">▲</button>
+            <div className="flex gap-1">
+              <button type="button" className="btn btn-sm w-9" onClick={() => stepGroundMove(0, 0, -0.25)} aria-label="左转">↺</button>
+              <button type="button" className="btn btn-sm w-9" onClick={() => stepGroundMove(-1, 0)} aria-label="后退">▼</button>
+              <button type="button" className="btn btn-sm w-9" onClick={() => stepGroundMove(0, 0, 0.25)} aria-label="右转">↻</button>
+            </div>
+            <div className="flex gap-1 pt-0.5">
+              <button type="button" className="btn btn-sm px-2 text-[11px]" onClick={() => adjustGroundHeight(-10)}>低</button>
+              <button type="button" className="btn btn-sm px-2 text-[11px]" onClick={() => adjustGroundHeight(10)}>高</button>
+              <button type="button" className="btn btn-sm btn-primary px-2 text-[11px]" onClick={exitGroundView}>退出</button>
+            </div>
+          </div>
+        </>
       )}
       {toast && (
         <div className="pointer-events-none absolute bottom-24 left-1/2 z-30 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border border-accent/40 bg-surface/95 px-4 py-2.5 text-center text-xs text-content shadow-2xl backdrop-blur">
