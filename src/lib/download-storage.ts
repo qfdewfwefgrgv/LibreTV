@@ -7,8 +7,9 @@ export function downloadAccountId(verified: boolean, user: SessionUser | null): 
 }
 
 export function taskIsVisible(task: DownloadTaskEntry, env: SaveEnvironment, owner: string | null): boolean {
-  if (env === 'app') return Boolean(owner && task.destination === 'app' && task.ownerId === owner);
-  return task.destination !== 'app' && (!task.ownerId || task.ownerId === owner);
+  if (task.destination === 'app') return Boolean(owner && task.ownerId === owner);
+  if (env === 'app') return false;
+  return !task.ownerId || task.ownerId === owner;
 }
 
 export function groupDownloadedFiles(files: DownloadedFileMeta[]) {

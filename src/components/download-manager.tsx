@@ -107,6 +107,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   const [chunkCache, setChunkCache] = useState(true);
   const [proxy, setProxy] = useState(false);
   const [libraryMirror, setLibraryMirror] = useState(true);
+  const [saveToDisk, setSaveToDisk] = useState(false);
   const [storageRoom, setStorageRoom] = useState<StorageRoom | null>(null);
   const running = useRef(new Map<string, RunningHandle>());
   const targets = useRef(new Map<string, SaveTarget>());
@@ -192,7 +193,8 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       if (!accepted || abort.signal.aborted) return;
       heartbeat = setInterval(() => { void renew().catch(() => {}); }, DOWNLOAD_HEARTBEAT_MS);
       const filename = `${entry.title}.${entry.format.toLowerCase()}`;
-      if (env === 'app') {
+      const isLibraryDirect = entry.destination === 'app';
+      if (isLibraryDirect) {
         const ownerId = entry.ownerId;
         if (!ownerId) throw new Error('请先登录个人账号');
         target = appLibraryTarget(filename, entry.title, saveDownloadedFile, {
@@ -223,7 +225,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         taskId: entry.id, url: entry.url, title: entry.title, format: entry.format,
         variant: entry.variant, estimatedBytes: entry.estimatedBytes,
         signal: abort.signal, pause, proxy, onProgress, target,
-        handOffDirectFile: env === 'mobile' ? (url) => {
+        handOffDirectFile: !isLibraryDirect && env === 'mobile' ? (url) => {
           if (abort.signal.aborted) return false;
           handOffToBrowserDownload(url, filename);
           handedOff = true;
@@ -232,14 +234,14 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       });
       clearInterval(heartbeat);
       if (abort.signal.aborted) return;
-      if (env !== 'app') {
+      if (!isLibraryDirect) {
         const finished = await updateDownloadRun(entry.id, runId, {
           status: 'completed', handedOff, runId: undefined, leaseUntil: undefined,
         });
         if (!finished) return;
       }
       void clearDownloadChunks(entry.id);
-      const where = handedOff ? '已交给浏览器下载' : env === 'app' ? '已存入片库' : '已保存';
+      const where = handedOff ? '已交给浏览器下载' : isLibraryDirect ? '已存入「我的影库」' : '已保存';
       toast(`《${entry.title}》${where}`, 'success');
     } catch (err) {
       if (!abort.signal.aborted) {
@@ -294,6 +296,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     const settings = loadDownloadSettings();
     setProxy(settings.proxy);
     setLibraryMirror(settings.libraryMirror);
+    setSaveToDisk(settings.saveToDisk);
   }, []);
 
   useEffect(() => {
@@ -302,16 +305,20 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       if (!detail?.url || !detail?.title) return;
       const env = detectSaveEnvironment();
       const ownerId = activeAccount.current;
-      if (env === 'app' && !ownerId) {
-        toast('请登录个人账号后下载到 App', 'info');
+      const settings = loadDownloadSettings();
+      // 默认把「我的影库」作为所有端的默认保存路径，免去每次弹出系统路径选择器；
+      // 仅当用户在下载管理里显式开启「另存为到本地磁盘文件夹」时，才走选路径/系统下载。
+      const directToLibrary = env === 'app' || !settings.saveToDisk;
+      if (directToLibrary && !ownerId) {
+        toast('请登录个人账号后下载到我的影库', 'info');
         openLogin();
         return;
       }
       const id = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
       const format = detail.format ?? 'MP4';
       const filename = `${detail.title}.${format.toLowerCase()}`;
-      // 桌面保存选择器要在点击手势内调用。
-      const picking = env === 'app' ? Promise.resolve(undefined)
+      // 仅在显式开启本地磁盘保存时才在点击手势内弹路径选择器。
+      const picking = directToLibrary ? Promise.resolve(undefined)
         : pickSaveTarget(filename, detail.estimatedBytes, { mirror: buildMirror(detail.title, detail.episode) });
       void picking.then(async (target) => {
         try {
@@ -323,7 +330,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           await db.downloads.put({
             id, url: detail.url, title: detail.title, format,
             episode: detail.episode, variant: detail.variant, estimatedBytes: detail.estimatedBytes,
-            destination: env === 'app' ? 'app' : 'browser', ownerId: ownerId ?? undefined,
+            destination: directToLibrary ? 'app' : 'browser', ownerId: ownerId ?? undefined,
             status: 'waiting', finished: 0, total: 0, errorNum: 0, createdAt: Date.now(), updatedAt: Date.now(),
           });
           refresh();
@@ -347,6 +354,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     const settings = loadDownloadSettings();
     setProxy(settings.proxy);
     setLibraryMirror(settings.libraryMirror);
+    setSaveToDisk(settings.saveToDisk);
     void getStorageRoom().then(setStorageRoom);
     refresh();
     scheduleNext();
@@ -357,9 +365,14 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     toast(next ? '已开启下载中转' : '已关闭下载中转', 'info');
   };
 
+  const onToggleSaveToDisk = (next: boolean) => {
+    setSaveToDisk(saveDownloadSettings({ saveToDisk: next }).saveToDisk);
+    toast(next ? '下载时将弹出路径选择 / 交给浏览器保存' : '已设为默认直接存入「我的影库」', 'info');
+  };
+
   const onToggleMirror = (next: boolean) => {
     setLibraryMirror(saveDownloadSettings({ libraryMirror: next }).libraryMirror);
-    toast(next ? '下载完成后也会保存到片库' : '下载后保存在系统下载目录', 'info');
+    toast(next ? '下载完成后也会保存到片库' : '下载后仅保存在系统下载目录', 'info');
   };
 
   const onPauseResume = async (entry: DownloadTaskEntry) => {
@@ -375,7 +388,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         if (!pauseTask) handle.pause.resume();
       } else {
         const filename = `${entry.title}.${entry.format.toLowerCase()}`;
-        const target = env === 'app' ? undefined
+        const target = entry.destination === 'app' ? undefined
           : await pickSaveTarget(filename, entry.estimatedBytes, { mirror: buildMirror(entry.title, entry.episode) });
         let queued = false;
         try {
@@ -472,6 +485,18 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         {saveEnv !== 'app' && (
           <div className="card p-3 flex items-start justify-between gap-3">
             <div className="min-w-0">
+              <p className="text-sm text-content">改为自选磁盘路径 / 系统下载</p>
+              <p className="text-xs text-faint">
+                关闭时（默认）免选路径直接存入「我的影库」，下载完可在站内直接离线观看；
+                需要存到电脑/手机文件夹时可开启此项，或在影库里单独导出。
+              </p>
+            </div>
+            <Switch checked={saveToDisk} onChange={onToggleSaveToDisk} label="改为自选磁盘路径 / 系统下载" />
+          </div>
+        )}
+        {saveEnv !== 'app' && saveToDisk && (
+          <div className="card p-3 flex items-start justify-between gap-3">
+            <div className="min-w-0">
               <p className="text-sm text-content">下载后同时存入片库</p>
               <p className="text-xs text-faint">
                 开启后，下载完成的影片会在本机再存一份到「片库」，随时可回看；
@@ -482,17 +507,17 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           </div>
         )}
         <p className="text-xs text-faint">
-          保存位置：
-          {saveEnv === 'app'
-            ? '应用内片库'
+          默认保存位置：
+          {saveEnv === 'app' || !saveToDisk
+            ? '我的影库（免选路径，离线直播）'
             : saveEnv === 'desktop'
-              ? '电脑磁盘（可自选路径）'
+              ? '电脑磁盘（弹窗自选路径）'
               : '浏览器下载目录'}
           {saveEnv === 'app' ? ' · 保持 App 打开以继续下载' : chunkCache ? ' · 支持分片缓存' : ''} ·
           同时进行 {Math.min(running.current.size, MAX_CONCURRENT_DOWNLOADS)}/{MAX_CONCURRENT_DOWNLOADS} 个任务
           {' · '}
           <Link href="/downloads" onClick={onClose} className="text-accent hover:underline">
-            打开片库
+            打开我的影库
           </Link>
         </p>
         {storageRoom && (

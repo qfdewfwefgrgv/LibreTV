@@ -88,7 +88,7 @@ function resultSummary(result: ClientDownloadResult | null): string {
   if (result.mode === 'external') {
     return '当前旧版客户端已交由系统下载安装包，下载完成后打开覆盖安装即可（升级至 0.1.3 后支持应用内直接下载并拉起安装）。';
   }
-  return '安装包已保存到本地，打开即可安装。';
+  return '已触发浏览器下载，请查看浏览器下载记录或通知栏，下载完成后打开安装包即可安装。';
 }
 
 export function requestShowClientDownload(): void {
@@ -183,7 +183,7 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
             ? supportsNativeClientUpdater(ua)
               ? '更新进度会显示在应用内，校验完成后直接拉起系统覆盖安装。'
               : '当前为旧版客户端，点更新后会交由系统下载新包；升级到 0.1.3 后支持应用内直接下载并拉起安装。'
-            : '下载进度会显示在本页。完成后打开安装包即可安装。'}
+            : '点击下载会直接交给浏览器原生下载，可在浏览器「下载记录」查看进度并安装。'}
         </p>
       </div>
 
@@ -211,6 +211,15 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
             >
               {lastResult.mode === 'external' ? '重新打开下载链接' : '重新拉起安装程序'}
             </button>
+          )}
+          {lastItem?.url && lastResult.mode === 'browser' && (
+            <a
+              href={lastItem.url}
+              download={lastItem.filename}
+              className="block w-full rounded-lg border border-line px-3 py-1.5 text-center text-xs text-accent hover:bg-hover"
+            >
+              未自动开始？点此直接下载 {lastItem.filename}
+            </a>
           )}
         </div>
       )}

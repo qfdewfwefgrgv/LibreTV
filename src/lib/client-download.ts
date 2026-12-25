@@ -50,11 +50,6 @@ interface TauriLikeWindow extends Window {
   };
 }
 
-async function sha256Hex(blob: Blob): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 export function requireClientSha256(value: string | undefined): string {
   const hash = String(value || '').trim().toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error('安装包缺少校验值，已停止安装');
@@ -304,61 +299,35 @@ export function downloadClientFile(
   return downloadInBrowser(url, filename, expected, onProgress);
 }
 
+function triggerDirectBrowserDownload(url: string, filename: string): void {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 function downloadInBrowser(
   url: string,
   filename: string,
-  expected: string,
+  _expected: string,
   onProgress: (progress: ClientDownloadProgress) => void
 ): Promise<ClientDownloadResult> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('GET', url);
-    xhr.responseType = 'blob';
-    xhr.onprogress = (event) => {
-      const received = event.loaded || 0;
-      const total = event.lengthComputable ? event.total : 0;
-      onProgress({
-        received,
-        total,
-        percent: downloadPercent(received, total),
-        text: formatDownloadProgress(received, total),
-      });
-    };
-    xhr.onerror = () => reject(new Error('下载失败，请检查网络后重试'));
-    xhr.onload = () => {
-      if (xhr.status < 200 || xhr.status >= 300) {
-        reject(new Error('安装包暂时不可用'));
-        return;
-      }
-      const blob = xhr.response as Blob;
-      void sha256Hex(blob)
-        .then((actual) => {
-          if (actual !== expected) {
-            reject(new Error('安装包校验失败，已停止安装'));
-            return;
-          }
-          try {
-            const href = URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.href = href;
-            link.download = filename;
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-            window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
-          } catch {
-            window.location.assign(url);
-          }
-          onProgress({
-            received: blob.size,
-            total: blob.size,
-            percent: 100,
-            text: formatDownloadProgress(blob.size, blob.size),
-          });
-          resolve({ mode: 'browser' });
-        })
-        .catch(() => reject(new Error('安装包校验失败，已停止安装')));
-    };
-    xhr.send();
+  // 直接交给浏览器原生下载（服务端 /api/client/download/* 已返回 Content-Disposition: attachment
+  // 与 Content-Length）：同步在点击手势内触发，手机/电脑浏览器都会立刻弹出系统下载条并记录到
+  // 浏览器「下载管理」，避免 XHR+Blob 异步校验后丢失用户手势被浏览器静默拦截。
+  try {
+    triggerDirectBrowserDownload(url, filename);
+  } catch {
+    window.location.assign(url);
+  }
+  onProgress({
+    received: 1,
+    total: 1,
+    percent: 100,
+    text: '已交由浏览器下载（请在浏览器下载记录中查看进度）',
   });
+  return Promise.resolve({ mode: 'browser' });
 }

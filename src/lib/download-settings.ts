@@ -15,25 +15,32 @@ export interface DownloadSettings {
    */
   proxy: boolean;
   /**
-   * 存入片库：浏览器下载完成后，把同一份 Blob 再写一份进 IndexedDB，
-   * 使其出现在「/downloads 片库」里可直接回看。
-   * 代价是同一部影片在本机存两份（系统下载目录 + 片库），
-   * 默认开启：下载完成的影片进入当前账号的片库，首页「我的影库」可直接本地播放。
-   * 超过 MIRROR_MAX_BYTES 或存储不足时仍只交给系统下载。
+   * 存入片库：下载完成后写入当前账号的本机「我的影库」（IndexedDB），
+   * 首页「我的影库」与 /downloads 可直接本地播放。默认开启。
    */
   libraryMirror: boolean;
+  /**
+   * 自选本地磁盘路径保存：关闭时（默认）所有端一律直接下载到「我的影库」，
+   * 不弹出系统“另存为”路径选择窗口；开启后电脑端弹窗自选路径、手机端交给浏览器下载。
+   */
+  saveToDisk: boolean;
 }
 
 /** 镜像入库的单片体积上限：超过则只交给浏览器下载，避免撑爆配额 / 拖死标签页 */
 export const MIRROR_MAX_BYTES = 1024 * 1024 * 1024;
 
-export const DEFAULT_DOWNLOAD_SETTINGS: DownloadSettings = { proxy: false, libraryMirror: true };
+export const DEFAULT_DOWNLOAD_SETTINGS: DownloadSettings = {
+  proxy: false,
+  libraryMirror: true,
+  saveToDisk: false,
+};
 
 export function normalizeDownloadSettings(input: unknown): DownloadSettings {
   const raw = (input ?? {}) as Partial<DownloadSettings>;
   return {
     proxy: raw.proxy === true,
     libraryMirror: raw.libraryMirror !== false,
+    saveToDisk: raw.saveToDisk === true,
   };
 }
 

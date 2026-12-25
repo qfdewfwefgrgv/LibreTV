@@ -351,7 +351,7 @@ function WatchContent() {
   };
 
   return (
-    <div className="watch-page-root min-h-screen flex flex-col">
+    <div className="watch-page-root min-h-screen flex flex-col overflow-x-hidden">
       {verified && downloadRequest?.url === currentUrl && (
         <DownloadOptionsDialog
           request={downloadRequest}
@@ -577,9 +577,9 @@ function WatchContent() {
         {/* 猜你喜欢：按当前类型推同类型的片；点卡片去搜该片名（与首页推荐同一套行为） */}
         {store.doubanEnabled && (similar.data?.items.length ?? 0) > 0 && (
           <section aria-label="猜你喜欢" className="mt-8">
-            <div className="flex items-center gap-2 mb-3">
-              <h2 className="section-heading text-content">猜你喜欢</h2>
-              <span className="chip bg-chip text-muted max-w-[55%] truncate">
+            <div className="flex flex-wrap items-center gap-2 mb-3">
+              <h2 className="section-heading rounded-lg bg-surface/85 px-2.5 py-1 text-content backdrop-blur-sm">猜你喜欢</h2>
+              <span className="chip bg-surface/85 text-muted max-w-[70%] truncate backdrop-blur-sm">
                 因为你在看「{videoTitle}」· {likes.tag}
               </span>
             </div>

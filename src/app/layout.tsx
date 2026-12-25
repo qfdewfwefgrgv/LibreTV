@@ -74,7 +74,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <WallpaperLayer />
         <Providers>{children}</Providers>
         <script src="/space/game-fullnav.js?v=20261223a" defer></script>
-        <script src="/space/ui-enhance.js?v=20261223b" defer></script>
+        <script src="/space/ui-enhance.js?v=20261225a" defer></script>
       </body>
     </html>
   );
