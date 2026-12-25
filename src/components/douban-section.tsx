@@ -12,6 +12,7 @@ import { DoubanCard } from './video-card';
 import { useAuth } from './auth';
 import { listDownloadedFilesMeta } from '@/lib/db';
 import { downloadAccountId, groupDownloadedFiles, libraryPlayHref } from '@/lib/download-storage';
+import { OFFLINE_PROGRESS_EVENT, readOfflineFileProgress } from '@/lib/watch-progress';
 
 const MOVIE_TAGS = ['热门', '最新', '经典', '豆瓣高分', '冷门佳片', '华语', '欧美', '韩国', '日本', '动画', '漫威', 'DC'];
 const TV_TAGS = ['热门', '美剧', '英剧', '韩剧', '日剧', '国产剧', '港剧', '日本动画', '综艺', '纪录片'];
@@ -25,6 +26,12 @@ export function LocalLibraryRow() {
   const router = useRouter();
   const { verified, user } = useAuth();
   const ownerId = downloadAccountId(verified, user);
+  const [, setProgressTick] = useState(0);
+  useEffect(() => {
+    const onProgress = () => setProgressTick((n) => n + 1);
+    window.addEventListener(OFFLINE_PROGRESS_EVENT, onProgress);
+    return () => window.removeEventListener(OFFLINE_PROGRESS_EVENT, onProgress);
+  }, []);
   const files = useLiveQuery(
     () => (ownerId ? listDownloadedFilesMeta(ownerId) : Promise.resolve([])),
     [ownerId]
@@ -41,6 +48,11 @@ export function LocalLibraryRow() {
       <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3">
         {groups.map((group, i) => {
           const first = group.files[0];
+          const bestPercent = group.files.reduce(
+            (max, f) => Math.max(max, readOfflineFileProgress(f.id).percent),
+            0
+          );
+          const progressText = bestPercent >= 100 ? '已看完 100%' : bestPercent > 0 ? `已看 ${bestPercent}%` : '';
           return (
             <div key={group.key} className="anim-rise" style={{ animationDelay: `${Math.min(i, 16) * 35}ms` }}>
               <DoubanCard
@@ -48,7 +60,11 @@ export function LocalLibraryRow() {
                   title: group.title,
                   cover: '',
                   kind: first.episode ? '剧集' : '电影',
-                  summary: first.episode ? `已下载 ${group.files.length} 集 · 本地播放` : '本地播放',
+                  progressPercent: bestPercent,
+                  summary: [
+                    first.episode ? `已下载 ${group.files.length} 集` : '本地播放',
+                    progressText,
+                  ].filter(Boolean).join(' · '),
                 }}
                 onClick={() => router.push(libraryPlayHref(first.id))}
               />

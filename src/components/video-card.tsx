@@ -495,7 +495,18 @@ export function DoubanCard({
   item,
   onClick,
 }: {
-  item: { title: string; cover: string; rating?: string; kind?: string; year?: string; area?: string; tags?: string[]; summary?: string };
+  item: {
+    title: string;
+    cover: string;
+    rating?: string;
+    kind?: string;
+    year?: string;
+    area?: string;
+    tags?: string[];
+    summary?: string;
+    /** 已观看百分比（0..100），大于 0 时在海报底部显示进度条与百分比角标 */
+    progressPercent?: number;
+  };
   onClick: () => void;
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
@@ -548,6 +559,12 @@ export function DoubanCard({
           </span>
         </div>
 
+        {item.progressPercent !== undefined && item.progressPercent > 0 && (
+          <span className="tag absolute left-1.5 top-1.5 bg-black/75 font-medium text-white backdrop-blur">
+            {item.progressPercent >= 100 ? '已看完' : `已看 ${item.progressPercent}%`}
+          </span>
+        )}
+
         {item.rating && (
           <span className="tag absolute right-1.5 top-1.5 bg-black/70 font-medium text-accent2 backdrop-blur">
             ★ {item.rating}
@@ -559,6 +576,17 @@ export function DoubanCard({
             {item.title}
           </div>
         </div>
+        {item.progressPercent !== undefined && item.progressPercent > 0 && (
+          <div
+            className="absolute inset-x-0 bottom-0 h-1 bg-white/25"
+            aria-label={`已观看 ${item.progressPercent}%`}
+          >
+            <div
+              className="h-full bg-accent transition-[width] duration-300"
+              style={{ width: `${Math.min(100, item.progressPercent)}%` }}
+            />
+          </div>
+        )}
         </div>
       </div>
 

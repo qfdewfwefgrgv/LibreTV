@@ -132,6 +132,21 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         if (activeAccount.current !== ownerId) throw new Error('账号已切换');
         await saveDownloadedFile({ ...entry, episode, ownerId });
       },
+      chunked: {
+        writeChunk: saveDownloadedChunk,
+        finishMeta: async (meta) => {
+          if (activeAccount.current !== ownerId) throw new Error('账号已切换');
+          await saveDownloadedFile({
+            ...meta,
+            blob: new Blob([]),
+            chunked: true,
+            ownerId,
+            episode,
+          });
+        },
+        cleanup: deleteDownloadedChunks,
+        roomCheck: hasRoomForBytes,
+      },
       roomCheck: hasRoomForBytes,
       onResult: (ok, message) => { if (!ok && message) toast(message, 'info'); },
     };

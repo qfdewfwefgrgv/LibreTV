@@ -36,7 +36,14 @@ import {
   applyFavoriteCheck,
   db,
 } from '@/lib/db';
-import { cn } from '@/lib/utils';
+import { cn, formatTime } from '@/lib/utils';
+import {
+  CATEGORY_TARGETS,
+  RECOMMEND_MIN_PERCENT,
+  categoryFromText,
+  recordWatchProgressSignal,
+} from '@/lib/watch-cats';
+import { calcWatchPercent } from '@/lib/watch-progress';
 
 /**
  * 播放页（唯一入口，替代旧版 watch.html → player.html 跳转链）。
@@ -65,6 +72,12 @@ function WatchContent() {
   const [reversed, setReversed] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
   const [downloadRequest, setDownloadRequest] = useState<AddDownloadPayload | null>(null);
+  /** 当前集实时观看进度（用于展示已观看百分比进度条与触发按百分比推荐） */
+  const [watchProgress, setWatchProgress] = useState<{ position: number; duration: number; percent: number }>({
+    position: 0,
+    duration: 0,
+    percent: 0,
+  });
   // 下载 / 收藏 / 观看记录属于账号数据，未登录不提供入口
   const { verified } = useAuth();
 
@@ -93,7 +106,10 @@ function WatchContent() {
     return directUrl;
   }, [episodes, indexParam, directUrl]);
 
-  useEffect(() => setDownloadRequest(null), [currentUrl, sourceKey, vodId]);
+  useEffect(() => {
+    setDownloadRequest(null);
+    setWatchProgress({ position: 0, duration: 0, percent: 0 });
+  }, [currentUrl, sourceKey, vodId]);
 
   const currentIndex = useMemo(() => {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
@@ -111,12 +127,29 @@ function WatchContent() {
     [router, searchParams, episodes, directUrl]
   );
 
+  const detectedCategory = useMemo(
+    () =>
+      categoryFromText(
+        detailQuery.data?.videoInfo?.typeName,
+        videoTitle,
+        detailQuery.data?.videoInfo?.desc
+      ) ?? (episodes.length > 1 ? 'tv' : 'movie'),
+    [detailQuery.data?.videoInfo?.typeName, detailQuery.data?.videoInfo?.desc, videoTitle, episodes.length]
+  );
+
   // 进度恢复优先级：URL position 参数 > IndexedDB 记录
   const getRestorePosition = useCallback(async () => {
     const urlPos = parseInt(searchParams.get('position') || '0', 10) || 0;
     if (urlPos > 0) return urlPos;
     if (!vodId) return 0;
     const entry = await db.progress.get(progressKeyOf(sourceKey, vodId, currentIndex));
+    if (entry && entry.duration > 0) {
+      setWatchProgress({
+        position: entry.position,
+        duration: entry.duration,
+        percent: calcWatchPercent(entry.position, entry.duration),
+      });
+    }
     return entry?.position ?? 0;
   }, [searchParams, sourceKey, vodId, currentIndex]);
 
@@ -141,15 +174,27 @@ function WatchContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceKey, vodId, currentIndex, videoTitle, currentUrl]);
 
-  // 播放中与暂停时的进度落盘逻辑一致，共用同一回调
+  // 播放中与暂停时的进度落盘逻辑一致，共用同一回调；同时更新已观看百分比并记录类型偏好信号
   const handleProgress = useCallback(
     (position: number, duration: number) => {
+      const percent = calcWatchPercent(position, duration);
+      if (duration > 0) {
+        setWatchProgress({ position, duration, percent });
+      }
       if (vodId) {
         saveProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
         updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration).catch(() => {});
       }
+      if (percent >= RECOMMEND_MIN_PERCENT) {
+        recordWatchProgressSignal({
+          id: `${sourceKey}:${vodId || currentUrl}:${currentIndex}`,
+          title: videoTitle,
+          category: detectedCategory,
+          percent,
+        });
+      }
     },
-    [sourceKey, vodId, currentIndex, currentUrl]
+    [sourceKey, vodId, currentIndex, currentUrl, videoTitle, detectedCategory]
   );
 
   // 自动连播的 800ms 延迟切集要在卸载时取消，避免离开页面后跳转
@@ -159,11 +204,38 @@ function WatchContent() {
   }, []);
 
   const handleEnded = useCallback(() => {
-    if (vodId) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
+    setWatchProgress((prev) => ({
+      position: prev.duration || prev.position,
+      duration: prev.duration,
+      percent: 100,
+    }));
+    recordWatchProgressSignal({
+      id: `${sourceKey}:${vodId || currentUrl}:${currentIndex}`,
+      title: videoTitle,
+      category: detectedCategory,
+      percent: 100,
+    });
+    if (vodId) {
+      clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
+      if (watchProgress.duration > 0) {
+        updateHistoryProgress(sourceKey, vodId || currentUrl, watchProgress.duration, watchProgress.duration).catch(() => {});
+      }
+    }
     if (store.autoplayNext && currentIndex < episodes.length - 1) {
       autoNextTimer.current = setTimeout(() => goEpisode(currentIndex + 1), 800);
     }
-  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId]);
+  }, [
+    store.autoplayNext,
+    currentIndex,
+    episodes.length,
+    goEpisode,
+    sourceKey,
+    vodId,
+    currentUrl,
+    videoTitle,
+    detectedCategory,
+    watchProgress.duration,
+  ]);
 
   // Alt+←/→ 集数切换快捷键
   useEffect(() => {
@@ -420,6 +492,38 @@ function WatchContent() {
                 自动连播
               </label>
             </div>
+
+            {/* 已观看百分比进度条：超过 30%/50% 自动记入类型偏好并更新首页推荐 */}
+            {watchProgress.duration > 0 && (
+              <div className="mt-3 rounded-lg border border-line bg-surface-raised px-3 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-content font-medium">
+                    已观看 <span className="text-accent tabular-nums">{watchProgress.percent}%</span>
+                    <span className="ml-2 text-faint font-normal">
+                      {formatTime(watchProgress.position)} / {formatTime(watchProgress.duration)}
+                    </span>
+                  </span>
+                  <span className="text-[11px] text-faint">
+                    {watchProgress.percent >= RECOMMEND_MIN_PERCENT
+                      ? `已记录「${CATEGORY_TARGETS[detectedCategory].label}」偏好，首页将优先推荐同类影片`
+                      : `观看满 ${RECOMMEND_MIN_PERCENT}% 将自动为你推荐同类「${CATEGORY_TARGETS[detectedCategory].label}」影片`}
+                  </span>
+                </div>
+                <div
+                  role="progressbar"
+                  aria-label="当前影片已观看进度"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={watchProgress.percent}
+                  className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-chip"
+                >
+                  <div
+                    className="h-full rounded-full bg-accent transition-[width] duration-300"
+                    style={{ width: `${watchProgress.percent}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 剧集侧栏 */}
@@ -565,17 +669,19 @@ function HomeButton() {
  * 判断不出就给「热门」，保证那一栏永远有内容。
  */
 function pickGenre(
-  info: { typeName?: string; area?: string } | undefined,
+  info: { typeName?: string; area?: string; desc?: string } | undefined,
   title: string,
   episodeCount: number
 ): { type: 'movie' | 'tv'; tag: string } {
   const type: 'movie' | 'tv' = episodeCount > 1 ? 'tv' : 'movie';
+  const detected = categoryFromText(info?.typeName, title, info?.desc);
+  if (detected && detected !== 'movie' && detected !== 'tv') {
+    if (detected === 'anime') return { type, tag: type === 'tv' ? '日本动画' : '动画' };
+    return { type: CATEGORY_TARGETS[detected].type, tag: CATEGORY_TARGETS[detected].tag };
+  }
   const hay = `${info?.typeName ?? ''} ${info?.area ?? ''} ${title}`;
   const has = (...words: string[]) => words.some((w) => hay.includes(w));
 
-  if (has('动画', '动漫', '剧场版', '番')) return { type, tag: type === 'tv' ? '日本动画' : '动画' };
-  if (has('综艺', '真人秀', '脱口秀')) return { type: 'tv', tag: '综艺' };
-  if (has('纪录')) return { type: 'tv', tag: '纪录片' };
   if (has('日本', '日剧')) return { type, tag: type === 'tv' ? '日剧' : '日本' };
   if (has('韩国', '韩剧')) return { type, tag: type === 'tv' ? '韩剧' : '韩国' };
   if (has('美国', '欧美', '美剧')) return { type, tag: type === 'tv' ? '美剧' : '欧美' };

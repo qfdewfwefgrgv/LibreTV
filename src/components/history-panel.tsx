@@ -17,6 +17,7 @@ import {
   type HistoryEntry,
 } from '@/lib/db';
 import { buildWatchUrl, cn, formatRelativeTime, formatTime } from '@/lib/utils';
+import { calcWatchPercent } from '@/lib/watch-progress';
 import { useToast } from './toast';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { useHideCornerActions } from './hide-corner';
@@ -147,9 +148,8 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
   const [imgFailed, setImgFailed] = useState(false);
   const source = resolveSource({ customAPIs, envSources }, item.sourceKey);
 
-  const hasPercent =
-    item.playbackPosition > 10 && item.duration > 0 && item.playbackPosition < item.duration * 0.95;
-  const percent = hasPercent ? Math.round((item.playbackPosition / item.duration) * 100) : 0;
+  const percent = calcWatchPercent(item.playbackPosition, item.duration);
+  const hasPercent = item.duration > 0 && percent > 0;
 
   const href = buildWatchUrl({
     sourceKey: item.sourceKey,
@@ -216,12 +216,16 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
             <div className="text-sm font-medium text-content truncate">{item.title}</div>
             <div className="text-xs text-faint mt-0.5 flex items-center gap-1.5 flex-wrap">
               {item.totalEpisodes > 0 && <span>第 {item.episodeIndex + 1}/{item.totalEpisodes} 集</span>}
-              {hasPercent && <span>· {formatTime(item.playbackPosition)}</span>}
+              {hasPercent && (
+                <span className="text-accent font-medium">
+                  · {percent >= 100 ? '已看完 100%' : `已看 ${percent}%`}（{formatTime(item.playbackPosition)}）
+                </span>
+              )}
               <span>· {formatRelativeTime(item.timestamp)}</span>
             </div>
             {hasPercent && (
-              <div className="mt-1.5 h-1 bg-hover rounded-full overflow-hidden">
-                <div className="h-full bg-accent" style={{ width: `${percent}%` }} />
+              <div className="mt-1.5 h-1.5 bg-hover rounded-full overflow-hidden">
+                <div className="h-full bg-accent rounded-full" style={{ width: `${percent}%` }} />
               </div>
             )}
           </div>
