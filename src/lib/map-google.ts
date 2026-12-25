@@ -18,6 +18,8 @@ export function inChina(lat: number, lng: number): boolean {
 }
 
 export function sameSite(req: Request): boolean {
+  // 隐私浏览器或 WebView 可能剥离 Referer，优先信任浏览器同源标记 Sec-Fetch-Site: same-origin
+  if (req.headers.get('sec-fetch-site') === 'same-origin') return true;
   const host = (req.headers.get('x-forwarded-host') || req.headers.get('host') || '').toLowerCase();
   const normalize = (h: string) => h.replace(/^www\./, '').replace(/:\d+$/, '');
   const expected = normalize(host);

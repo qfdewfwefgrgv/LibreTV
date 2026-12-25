@@ -17,7 +17,7 @@ services:
       - ./client-dist:/app/client-dist:ro
     environment:
       - 'DEFAULT_SOURCES=[{"name":"红牛资源","url":"https://www.hongniuzy2.com/api.php/provide/vod"},{"name":"光速资源","url":"https://api.guangsuapi.com/api.php/provide/vod"},{"name":"非凡资源","url":"https://api.ffzyapi.com/api.php/provide/vod"}]'
-      - 'DEFAULT_LIVE_SOURCES=[{"name":"精选频道（20）","url":"https://www.dianying.online/live/cn-verified.m3u"},{"name":"本地影院轮播（9）","url":"https://www.dianying.online/live/local-cinema.m3u"}]'
+      - 'DEFAULT_LIVE_SOURCES=[{"name":"精选频道（16）","url":"https://www.dianying.online/live/cn-verified.m3u"},{"name":"本地影院轮播（6）","url":"https://www.dianying.online/live/local-cinema.m3u"}]'
       - 'DEFAULT_SUBSCRIPTIONS=["https://www.dianying.online/sources.json"]'
       # 必填：访问密码（在 .env 中设置，缺失时 compose 启动即报错提醒）
       - PASSWORD=${PASSWORD:?请在 .env 中设置 PASSWORD}

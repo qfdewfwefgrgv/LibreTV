@@ -72,12 +72,20 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
     return finish({ sourceKey: source.key, ok: false, list: [], error: verdict.reason });
   }
 
-  // 死线到点中断该源所有在途分页请求，避免后台继续空耗
+  // 死线到点中断该源所有在途分页请求，避免后台继续空耗；
+  // 如果第 1 页（或前几页）已经成功返回结果，死线到点时保留已拿到的结果，
+  // 绝不因为第 2~5 页偏慢就把首页 20 条结果全部丢弃并误报整源超时。
   const controller = new AbortController();
+  const partialList: SearchResponse['list'] = [];
+  let hasFirstPage = false;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<SourceSearchOutcome>((resolve) => {
     deadlineTimer = setTimeout(() => {
       controller.abort(new DOMException('源搜索超时', 'TimeoutError'));
+      if (hasFirstPage && partialList.length > 0) {
+        resolve(finish({ sourceKey: source.key, ok: true, list: partialList }));
+        return;
+      }
       resolve(
         finish({
           sourceKey: source.key,
@@ -104,23 +112,25 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
 
   const run = async (): Promise<SourceSearchOutcome> => {
     const first = await fetchPage(1);
-    const list = parseSearchList(first, source);
+    const firstItems = parseSearchList(first, source);
+    partialList.push(...firstItems);
+    hasFirstPage = true;
     // 源站真实总页数与配置上限取较小者；pagecount 缺失或非法时视为 1 页
     const rawPageCount = parseInt(String((first as { pagecount?: unknown }).pagecount ?? '1'), 10);
     const pageCount = Math.min(Number.isFinite(rawPageCount) ? Math.max(1, rawPageCount) : 1, SEARCH_MAX_PAGES);
     if (pageCount > 1) {
-      const extraPages = await Promise.all(
+      await Promise.all(
         Array.from({ length: pageCount - 1 }, (_, i) => i + 2).map(async (page) => {
           try {
-            return parseSearchList(await fetchPage(page), source);
+            const pageItems = parseSearchList(await fetchPage(page), source);
+            partialList.push(...pageItems);
           } catch {
-            return [];
+            // 单页失败不影响已拿到的结果
           }
         })
       );
-      list.push(...extraPages.flat());
     }
-    return { sourceKey: source.key, ok: true, list };
+    return { sourceKey: source.key, ok: true, list: partialList };
   };
 
   try {
