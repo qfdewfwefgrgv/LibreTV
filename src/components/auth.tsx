@@ -716,7 +716,14 @@ function LoginModal({
                     />
                   </label>
                 )}
-                <a href={scan.url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-accent hover:underline">
+                <a
+                  href={scan.url}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    window.location.assign(scan.url);
+                  }}
+                  className="mt-2 inline-block text-xs text-accent hover:underline"
+                >
                   {scan.provider === 'qq' ? '在本机打开并跳到 QQ' : '在本机打开确认页'}
                 </a>
                 {error && <p role="alert" className="text-sm text-danger mt-3">{error}</p>}

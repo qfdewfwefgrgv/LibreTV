@@ -108,10 +108,10 @@ export function readOAuthClient(req: Request): OAuthClient {
 /**
  * 官方授权地址。
  * 微信：在微信里打开时走网页授权，用当前登录的微信确认；电脑上走开放平台扫码。
- * QQ：手机浏览器带 display=mobile，由 QQ 拉起已登录的账号确认。
- *     应用内 WebView 改走 /oauth2.0/show 的手机网页登录，避免跳 wtloginmqq 后提示网页无法打开。
+ * QQ：手机浏览器和 LibreTV 客户端统一走 /oauth2.0/authorize?display=mobile，
+ *     由 QQ 直接拉起本机已登录 QQ 授权（客户端通过原生 on_navigation 拦截 wtloginmqq/intent 协议）；
  *     电脑扫码走官方电脑扫码页。手机上再出示电脑二维码时，确认后页面不会跳回本站，
- *     所以手机扫码改走官方手机确认页，确认完成后回到网站。
+ *     所以手机扫码同样走官方手机确认页，确认完成后回到网站。
  */
 export function oauthStartUrl(
   provider: OAuthProvider,
@@ -138,18 +138,17 @@ export function oauthStartUrl(
     return `${url.toString()}#wechat_redirect`;
   }
   const desktopQr = Boolean(client.qr && !client.mobile && !client.inApp);
-  const inAppPassword = Boolean(client.inApp && !client.qr);
   const url = new URL(
-    desktopQr || inAppPassword ? 'https://graph.qq.com/oauth2.0/show' : 'https://graph.qq.com/oauth2.0/authorize'
+    desktopQr ? 'https://graph.qq.com/oauth2.0/show' : 'https://graph.qq.com/oauth2.0/authorize'
   );
-  if (desktopQr || inAppPassword) url.searchParams.set('which', 'Login');
+  if (desktopQr) url.searchParams.set('which', 'Login');
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', process.env.QQ_APP_ID || '');
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('state', state);
   url.searchParams.set('scope', 'get_user_info');
   if (desktopQr) url.searchParams.set('display', 'pc');
-  else if (inAppPassword || client.mobile) url.searchParams.set('display', 'mobile');
+  else if (client.mobile || client.inApp) url.searchParams.set('display', 'mobile');
   return url.toString();
 }
 

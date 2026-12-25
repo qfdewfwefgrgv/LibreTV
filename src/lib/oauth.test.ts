@@ -145,7 +145,7 @@ describe('oauthStartUrl', () => {
     ).toEqual({ mobile: true, inWechat: true, inApp: false });
   });
 
-  it('LibreTV 应用内 QQ 授权走网页密码登录页，避免 WebView 打开 wtloginmqq 失败', () => {
+  it('LibreTV 应用内 QQ 授权也走官方跳转授权页，拉起本机 QQ 确认而非输密码', () => {
     process.env.QQ_APP_ID = 'qq-app';
     const url = new URL(
       oauthStartUrl('qq', 'https://dianying.online/api/auth/oauth/qq/callback', 'state-app', {
@@ -154,8 +154,8 @@ describe('oauthStartUrl', () => {
         inApp: true,
       })
     );
-    expect(url.origin + url.pathname).toBe('https://graph.qq.com/oauth2.0/show');
-    expect(url.searchParams.get('which')).toBe('Login');
+    expect(url.origin + url.pathname).toBe('https://graph.qq.com/oauth2.0/authorize');
+    expect(url.searchParams.get('which')).toBeNull();
     expect(url.searchParams.get('display')).toBe('mobile');
     expect(url.searchParams.get('client_id')).toBe('qq-app');
     expect(url.searchParams.get('redirect_uri')).toBe('https://dianying.online/api/auth/oauth/qq/callback');

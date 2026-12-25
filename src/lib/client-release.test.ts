@@ -28,17 +28,17 @@ describe('client release', () => {
 
   it('已安装的旧客户端需要更新，普通浏览器不提示', () => {
     expect(isLibreTVClient('Mozilla/5.0 LibreTV/0.1.0')).toBe(true);
-    expect(clientNeedsUpdate({ ua: 'Mozilla/5.0 LibreTV/0.1.2', inClient: true })).toBe(true);
-    expect(clientNeedsUpdate({ ua: 'Mozilla/5.0 LibreTV/0.1.3', inClient: true })).toBe(false);
+    expect(clientNeedsUpdate({ ua: 'Mozilla/5.0 LibreTV/0.1.3', inClient: true })).toBe(true);
+    expect(clientNeedsUpdate({ ua: 'Mozilla/5.0 LibreTV/0.1.4', inClient: true })).toBe(false);
     expect(clientNeedsUpdate({ ua: 'Mozilla/5.0 (Windows NT 10.0)', inClient: false })).toBe(false);
     expect(clientNeedsUpdate({ ua: 'Mozilla/5.0 (Linux; Android 13; wv)', inClient: true })).toBe(true);
-    expect(CLIENT_LATEST_VERSION).toBe('0.1.3');
+    expect(CLIENT_LATEST_VERSION).toBe('0.1.4');
   });
 
   it('0.1.3 及以上支持原生应用内直装，旧版不误判', () => {
     expect(supportsNativeClientUpdater('Mozilla/5.0 LibreTV/0.1.2')).toBe(false);
     expect(supportsNativeClientUpdater('Mozilla/5.0 LibreTV/0.1.3')).toBe(true);
-    expect(supportsNativeClientUpdater('Mozilla/5.0 LibreTV/0.2.0')).toBe(true);
+    expect(supportsNativeClientUpdater('Mozilla/5.0 LibreTV/0.1.4')).toBe(true);
     expect(supportsNativeClientUpdater('Mozilla/5.0 Chrome/120')).toBe(false);
   });
 
@@ -54,9 +54,9 @@ describe('client release', () => {
   it('按平台挑选默认安装包，并拒绝路径穿越文件名', () => {
     expect(preferredClientPackage('Mozilla/5.0 (Linux; Android 14) LibreTV/0.1.0')).toBe('android-apk');
     expect(preferredClientPackage('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')).toBe('windows-exe');
-    expect(isAllowedClientFile('LibreTV_0.1.3_x64-setup.exe')).toBe(true);
-    expect(isAllowedClientFile('LibreTV_0.1.3_arm64.apk')).toBe(true);
+    expect(isAllowedClientFile('LibreTV_0.1.4_x64-setup.exe')).toBe(true);
+    expect(isAllowedClientFile('LibreTV_0.1.4_arm64.apk')).toBe(true);
     expect(isAllowedClientFile('../.env')).toBe(false);
-    expect(isAllowedClientFile('LibreTV_0.1.3_x64-setup.exe.exe')).toBe(false);
+    expect(isAllowedClientFile('LibreTV_0.1.4_x64-setup.exe.exe')).toBe(false);
   });
 });

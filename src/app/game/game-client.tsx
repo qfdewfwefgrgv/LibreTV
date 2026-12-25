@@ -6,6 +6,7 @@ import dynamic from 'next/dynamic';
 import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
 import { useHideCornerActions } from '@/components/hide-corner';
+import { isSfxMuted, subscribeSfxMuted, toggleSfxMuted } from '@/lib/game-sfx';
 import { GameCover, type CoverKind } from './game-cover';
 
 /** 江湖风云录 dynamic 加载骨架：拳剑刀氛围 + 进度提示 */
@@ -51,7 +52,6 @@ const Xiangqi     = dynamic(() => import('@/components/xiangqi').then((m) => m.X
 const Carrot      = dynamic(() => import('@/components/carrot').then((m) => m.CarrotGame),        { ssr: false, loading: () => <div className="text-center text-faint text-sm py-8">加载保卫萝卜…</div> });
 const AutoChess   = dynamic(() => import('@/components/autochess').then((m) => m.AutoChessGame),  { ssr: false, loading: () => <div className="text-center text-faint text-sm py-8">加载自走棋…</div> });
 const Jianghu     = dynamic(() => import('@/components/jianghu').then((m) => m.JianghuGame),      { ssr: false, loading: () => <JianghuLoading /> });
-const Naiwa       = dynamic(() => import('@/games/naiwa').then((m) => m.NaiwaGame),              { ssr: false, loading: () => <div className="text-center text-faint text-sm py-8">加载奶娃闯关…</div> });
 
 /** 外链 H5 小游戏：内嵌 iframe 播放，可原地全屏或跳到原站 */
 function ExternalGame({ src, title }: { src: string; title: string }) {
@@ -113,7 +113,7 @@ const BRAND_GRADIENT = 'linear-gradient(90deg, #FF7A18 0%, #E6352B 100%)';
 /** 游戏封面插画为手绘 SVG，见 game-cover.tsx */
 type GameComp = ComponentType;
 type GameStatus = 'live' | 'coming';
-type CategoryId = 'card' | 'casual' | 'parkour' | 'tower' | 'auto' | 'story' | 'action';
+type CategoryId = 'card' | 'casual' | 'parkour' | 'tower' | 'auto' | 'story';
 
 interface GameDef {
   id: CoverKind;
@@ -142,12 +142,11 @@ interface Category {
 
 const CATEGORIES: Category[] = [
   { id: 'card',    name: '牌类',       emoji: '🃏', desc: '策略卡牌 · 身份推理 · AI 对战' },
-  { id: 'casual',  name: '休闲益智',   emoji: '🧩', desc: '三消、扫雷、五子棋 · 即开即玩' },
-  { id: 'parkour', name: '跑酷',       emoji: '🏃', desc: '无尽跑酷 · 速度递增 · 挑战极限' },
-  { id: 'tower',   name: '塔防',       emoji: '🏰', desc: '保卫萝卜 · 放塔升级 · 波次守卫' },
+  { id: 'casual',  name: '休闲益智',   emoji: '🧩', desc: '三消、扫雷、棋类 · 即开即玩' },
+  { id: 'parkour', name: '跑酷',       emoji: '🏃', desc: '无尽跑酷 · 二段跳滑铲 · 道具冲刺' },
+  { id: 'tower',   name: '塔防',       emoji: '🏰', desc: '保卫萝卜 · 三大地图 · 拆障藏塔' },
   { id: 'auto',    name: '自走棋',     emoji: '♟️', desc: '摆阵对战 · 自动战斗 · 吃鸡' },
   { id: 'story',   name: '剧情 RPG',   emoji: '📖', desc: '江湖风云录 · 文字冒险 · 分支选择' },
-  { id: 'action',  name: '横版动作',   emoji: '🍼', desc: '奶娃闯关 · 攻击时序 · 闪避无敌' },
 ];
 
 const GAMES: GameDef[] = [
@@ -155,28 +154,24 @@ const GAMES: GameDef[] = [
   { id: 'sanguosha', name: '三国杀（简化版）', emoji: '⚔️', desc: '身份局 5 人，主公 + 忠臣 + 内奸 + 反贼 × 2，其余 4 人机', accent: '#C62828', category: 'card', status: 'live', Renderer: Sanguosha, tags: ['卡牌', '身份局', '单机'], rating: 8.9, heat: 186000 },
 
   // —— 休闲益智 ——
-  { id: 'match3',    name: '开心消消乐', emoji: '🍎', desc: '8×8 棋盘，限时 90 秒，连锁消除加成', accent: '#8B5CF6', category: 'casual', status: 'live', Renderer: Match3, tags: ['三消', '限时', '休闲'], rating: 8.2, heat: 96000 },
-  { id: 'minesweeper', name: '扫雷',     emoji: '💣', desc: '经典三档难度，第一击安全', accent: '#DC2626', category: 'casual', status: 'live', Renderer: Minesweeper, tags: ['扫雷', '经典', '益智'], rating: 8.0, heat: 73000 },
-  { id: 'gomoku',     name: '五子棋',    emoji: '⚫', desc: '双人同屏 / 单人 vs AI', accent: '#D4A574', category: 'casual', status: 'live', Renderer: Gomoku, tags: ['棋类', '双人', 'AI'], rating: 8.5, heat: 88000 },
-  { id: 'beanprincess', name: '豆公主', emoji: '👸', desc: '外链 H5 小游戏，内嵌即玩，可全屏', accent: '#EC4899', category: 'casual', status: 'live', Renderer: () => <ExternalGame src="https://h5.metaapp.cn/online/h5/BUsvkkbBiAq2pF2Ttx4j/1.0.2/6/index.html" title="豆公主" />, tags: ['换装', '童话', 'H5'], rating: 7.8, heat: 64000 },
-  { id: 'chess',      name: '国际象棋',  emoji: '♟️', desc: '完整走法 + 将军将死判定，2 层 Alpha-Beta AI', accent: '#B45309', category: 'casual', status: 'live', Renderer: Chess, tags: ['国际象棋', 'AI', '策略'], rating: 8.3, heat: 71000 },
-  { id: 'xiangqi',    name: '中国象棋',  emoji: '🀄', desc: '车马炮象士将卒全规则，含蹩马腿 / 塞象眼 / 将帅照面', accent: '#B3261E', category: 'casual', status: 'live', Renderer: Xiangqi, tags: ['中国象棋', '残局', 'AI'], rating: 8.6, heat: 102000 },
+  { id: 'match3',    name: '开心消消乐', emoji: '💎', desc: '手绘晶体宝石 · 四连直线/L型炸弹/五连魔力鸟 · 5 关破冰闯关 + 限时模式', accent: '#8B5CF6', category: 'casual', status: 'live', Renderer: Match3, tags: ['三消', '特效合成', '闯关'], rating: 8.8, heat: 112000 },
+  { id: 'minesweeper', name: '扫雷',     emoji: '💣', desc: '三档经典难度 · 数字和弦快排 · 挖雷/插旗一键切换 + 最佳用时纪录', accent: '#DC2626', category: 'casual', status: 'live', Renderer: Minesweeper, tags: ['扫雷', '快排', '益智'], rating: 8.4, heat: 82000 },
+  { id: 'gomoku',     name: '五子棋',    emoji: '⚫', desc: '榧木棋盘 · 三档 AI（跳活三/双三识别）· 手数显示 + 防误触落子', accent: '#D4A574', category: 'casual', status: 'live', Renderer: Gomoku, tags: ['棋类', '双人', 'AI'], rating: 8.8, heat: 98000 },
+  { id: 'beanprincess', name: '豆公主', emoji: '👸', desc: '外链 H5 小游戏，内嵌即玩，可全屏', accent: '#EC4899', category: 'casual', status: 'live', Renderer: () => <ExternalGame src="https://h5.metaapp.cn/online/h5/BUsvkkbBiAq2pF2Ttx4j/1.0.2/6/index.html" title="豆公主" />, tags: ['换装', '童话', 'H5'], rating: 8.6, heat: 84000 },
+  { id: 'chess',      name: '国际象棋',  emoji: '♟️', desc: '完整走法 + 将军将死判定，Alpha-Beta AI 对弈', accent: '#B45309', category: 'casual', status: 'live', Renderer: Chess, tags: ['国际象棋', 'AI', '策略'], rating: 8.3, heat: 71000 },
+  { id: 'xiangqi',    name: '中国象棋',  emoji: '🀄', desc: '雕木交叉点棋盘 · 三档 AI + 提示悔棋 · 内置 6 局经典残局闯关', accent: '#B3261E', category: 'casual', status: 'live', Renderer: Xiangqi, tags: ['中国象棋', '残局闯关', 'AI'], rating: 9.0, heat: 126000 },
 
   // —— 跑酷 ——
-  { id: 'runner',     name: '奶龙快跑', emoji: '🐲', desc: '类 Chrome Dino，空格跳跃，速度递增', accent: '#4ADE80', category: 'parkour', status: 'live', Renderer: Runner, tags: ['跑酷', '无尽', '跳跃'], rating: 8.4, heat: 118000 },
-  { id: 'subway',     name: '地铁跑酷', emoji: '🚇', desc: '三轨道切换，跳跃 / 滑行', accent: '#38BDF8', category: 'parkour', status: 'coming', comingSoon: '下一轮迭代，计划加轨道切换和护盾道具', tags: ['跑酷', '三轨道', '即将上线'], rating: 8.1, heat: 54000 },
+  { id: 'runner',     name: '奶龙快跑', emoji: '🐲', desc: '晴昼/黄昏/星空三段视差场景 · 二段跳与滑铲 · 护盾/磁铁/彩虹冲刺', accent: '#4ADE80', category: 'parkour', status: 'live', Renderer: Runner, tags: ['跑酷', '道具', '视差'], rating: 8.7, heat: 132000 },
 
   // —— 塔防 ——
-  { id: 'carrot',     name: '保卫萝卜', emoji: '🥕', desc: '放塔守卫，升级塔，波次推进', accent: '#EA580C', category: 'tower', status: 'live', Renderer: Carrot, tags: ['塔防', '守卫', '升级'], rating: 8.7, heat: 134000 },
+  { id: 'carrot',     name: '保卫萝卜', emoji: '🥕', desc: '草地/沙漠/雪原三张地图 · 5 种升级炮塔 · 拆障碍爆隐藏炮塔 + 二倍速', accent: '#EA580C', category: 'tower', status: 'live', Renderer: Carrot, tags: ['塔防', '三地图', '隐藏塔'], rating: 9.1, heat: 158000 },
 
   // —— 自走棋 ——
-  { id: 'autochess',  name: '云顶自走棋', emoji: '♟️', desc: '8 人竞技场 · 羁绊装备 · 云顶玩法', accent: '#8B5CF6', category: 'auto', status: 'live', Renderer: AutoChess, tags: ['自走棋', '策略', '摆阵'], rating: 8.5, heat: 121000 },
+  { id: 'autochess',  name: '云顶自走棋', emoji: '♟️', desc: '8 人竞技场 · 羁绊装备 · 云顶玩法', accent: '#8B5CF6', category: 'auto', status: 'live', Renderer: AutoChess, tags: ['自走棋', '策略', '摆阵'], rating: 8.9, heat: 145000 },
 
   // —— 剧情 RPG ——
   { id: 'jianghu',    name: '江湖风云录', emoji: '🗡️', desc: '第四章·余烬 · 经脉锻造 · 连招 Boss · 拳剑刀入世', accent: '#B91C1C', category: 'story', status: 'live', Renderer: Jianghu, tags: ['武侠', '剧情', '回合制', 'RPG', '养成'], rating: 9.2, heat: 356000 },
-
-  // —— 横版动作 ——
-  { id: 'naiwa',      name: '奶娃闯关', emoji: '🍼', desc: '横版动作灰盒原型：两段攻击、闪避无敌帧、敌人状态机', accent: '#F472B6', category: 'action', status: 'live', Renderer: Naiwa, tags: ['横版', '动作', '闯关'], rating: 8.8, heat: 143000 },
 ];
 
 /* —— 专区内容 —— */
@@ -346,9 +341,7 @@ function defaultZone(g: GameDef): ZoneContent {
         body: `先稳住节奏，再追求极限分。观察反馈、控制失误，比盲目加速更有效。站内即可对照练习。`,
       },
     ],
-    gifts: [
-      { id: `${g.id}-gift-0`, name: `${g.name}新手礼包`, items: '金币 ×500 · 体力 ×2 · 复活币 ×1', remain: '剩余 92%' },
-    ],
+    gifts: [],
   };
 }
 
@@ -490,38 +483,7 @@ const ZONE_CONTENT: Partial<Record<CoverKind, ZoneContent>> = {
         body: '内奸前期装忠，中期平衡双方血线，后期再翻盘。切忌过早暴露，也勿让反贼团灭过快。',
       },
     ],
-    gifts: [
-      { id: 'sanguosha-gift-0', name: '三国杀新手礼包', items: '武将体验卡 ×3 · 银两 ×1000', remain: '剩余 78%' },
-      { id: 'sanguosha-gift-1', name: '身份局助力礼包', items: '手气卡 ×2 · 换将卡 ×1', remain: '剩余 52%' },
-    ],
-  },
-
-  // —— 奶娃闯关：动作专区 ——
-  naiwa: {
-    slogan: '横版动作闯关：两段攻击、闪避无敌帧、敌人状态机，手感清脆的灰盒原型。',
-    publisher: 'Libre 动作组',
-    platform: '网页 / 桌面浏览器',
-    features: ['两段连击与闪避无敌帧', '敌人巡逻、追击、攻击三态切换', '横版关卡推进，血量与能量管理'],
-    controls: ['A / D 或方向键左右移动', 'J 攻击，K 闪避（有无敌帧）', '空格跳跃，Esc 返回大厅'],
-    guides: [
-      {
-        title: '奶娃闯关操作入门与连招',
-        date: '2026-11-19',
-        views: '1.9万',
-        tag: '新手指南',
-        body: 'J 轻击可二段连招，K 闪避有无敌帧。先学会取消后摇再追击，比硬刚更稳。',
-      },
-      {
-        title: '闪避无敌帧的判定与用法',
-        date: '2026-11-14',
-        views: '1.1万',
-        tag: '高手进阶',
-        body: '敌人抬手瞬间闪避可穿过攻击。连续闪避有冷却，留一次应对终结技。',
-      },
-    ],
-    gifts: [
-      { id: 'naiwa-gift-0', name: '奶娃新手礼包', items: '生命药水 ×3 · 能量饮料 ×2', remain: '剩余 88%' },
-    ],
+    gifts: [],
   },
 };
 
@@ -711,6 +673,8 @@ export default function GameClient() {
   const [query, setQuery] = useState('');
   const [claimed, setClaimed] = useState<Record<string, boolean>>({});
   const [favorites, setFavorites] = useState<Record<string, boolean>>({});
+  const [recentIds, setRecentIds] = useState<string[]>([]);
+  const [sfxMuted, setSfxMutedState] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [jhSave, setJhSave] = useState<JianghuSaveSummary | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
@@ -735,14 +699,15 @@ export default function GameClient() {
     .sort((a, b) => b.item.date.localeCompare(a.item.date))
     .slice(0, 5);
 
-  const giftSpotlight = ['jianghu', 'sanguosha', 'naiwa', 'carrot']
-    .map((id) => GAMES.find((g) => g.id === id))
-    .filter((g): g is GameDef => Boolean(g))
-    .flatMap((g) => zoneOf(g).gifts.slice(0, 1).map((gift) => ({ gift, game: g })))
+  const giftSpotlight = GAMES
+    .flatMap((g) => zoneOf(g).gifts.map((gift) => ({ gift, game: g })))
     .slice(0, 4);
 
   const heroGame = GAMES.find((g) => g.id === 'jianghu');
-  const sideFeatured = ['sanguosha', 'naiwa']
+  const sideFeatured = ['autochess', 'carrot']
+    .map((id) => GAMES.find((g) => g.id === id))
+    .filter((g): g is GameDef => Boolean(g));
+  const recentGames = recentIds
     .map((id) => GAMES.find((g) => g.id === id))
     .filter((g): g is GameDef => Boolean(g));
 
@@ -763,6 +728,11 @@ export default function GameClient() {
     if (g.status !== 'live') return;
     setOpenId(g.id);
     setZoomed(false);
+    setRecentIds((prev) => {
+      const next = [g.id, ...prev.filter((id) => id !== g.id)].slice(0, 5);
+      try { window.localStorage.setItem('libretv:recent-games:v1', JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
   };
 
   const claim = (gift: GiftPack) => {
@@ -889,7 +859,7 @@ export default function GameClient() {
       active ? 'border-[#FF5A00]/50 bg-[#FF5A00]/10 text-[#FF5A00]' : 'border-line text-muted hover:text-content'
     }`;
 
-  // 恢复江湖礼包领取状态；进入江湖专区时刷新存档摘要
+  // 恢复江湖礼包领取状态、最近游玩记录与音效开关
   useEffect(() => {
     const store = readJianghuGiftStore();
     if (store.claimedIds.length) {
@@ -899,6 +869,15 @@ export default function GameClient() {
         return next;
       });
     }
+    try {
+      const raw = window.localStorage.getItem('libretv:recent-games:v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) setRecentIds(parsed.filter((x): x is string => typeof x === 'string'));
+      }
+    } catch { /* ignore */ }
+    setSfxMutedState(isSfxMuted());
+    return subscribeSfxMuted(() => setSfxMutedState(isSfxMuted()));
   }, []);
 
   useEffect(() => {
@@ -951,6 +930,25 @@ export default function GameClient() {
 
   const renderPortal = () => (
     <div className="mx-auto w-full max-w-7xl px-4 py-5">
+      {/* 最近游玩快捷栏 */}
+      {recentGames.length > 0 && !searchTerm && (
+        <section className="mb-4 flex items-center gap-2 overflow-x-auto pb-1">
+          <span className="shrink-0 text-[11px] font-semibold text-muted">🕒 最近游玩：</span>
+          {recentGames.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              onClick={() => startGame(g)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1 text-xs text-content transition-colors hover:border-[#FF5A00]/60 hover:text-[#FF5A00]"
+            >
+              <span>{g.emoji}</span>
+              <span>{g.name}</span>
+              <span className="text-[10px] text-[#FF5A00]">▶</span>
+            </button>
+          ))}
+        </section>
+      )}
+
       {/* 焦点横幅 */}
       {heroGame && !searchTerm && (
         <section className="grid gap-3 lg:grid-cols-[1.65fr_1fr]">
@@ -1382,7 +1380,7 @@ export default function GameClient() {
 
       {/* 专区导航 */}
       <div className="mt-4 flex gap-1 overflow-x-auto border-b border-line">
-        {ZONE_TABS.map((tab) => (
+        {ZONE_TABS.filter((tab) => tab.id !== 'gift' || z.gifts.length > 0).map((tab) => (
           <button
             key={tab.id}
             type="button"
@@ -1508,20 +1506,22 @@ export default function GameClient() {
           </div>
 
           <aside className="space-y-4">
-            <section className="card p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <h2 className="flex items-center gap-2 text-sm font-bold text-content">
-                  <span className="h-4 w-1 rounded-full" style={{ background: BRAND_GRADIENT }} />
-                  🎁 礼包速递
-                </h2>
-                <button type="button" onClick={() => setZoneTab('gift')} className="text-[11px] text-muted hover:text-[#FF5A00]">
-                  更多 ›
-                </button>
-              </div>
-              <ul className="space-y-2">
-                {z.gifts.slice(0, 2).map((gift) => renderZoneGiftRow(gift))}
-              </ul>
-            </section>
+            {z.gifts.length > 0 && (
+              <section className="card p-4">
+                <div className="mb-2 flex items-center justify-between">
+                  <h2 className="flex items-center gap-2 text-sm font-bold text-content">
+                    <span className="h-4 w-1 rounded-full" style={{ background: BRAND_GRADIENT }} />
+                    🎁 礼包速递
+                  </h2>
+                  <button type="button" onClick={() => setZoneTab('gift')} className="text-[11px] text-muted hover:text-[#FF5A00]">
+                    更多 ›
+                  </button>
+                </div>
+                <ul className="space-y-2">
+                  {z.gifts.slice(0, 2).map((gift) => renderZoneGiftRow(gift))}
+                </ul>
+              </section>
+            )}
 
             <section className="card p-4">
               <h2 className="mb-2 flex items-center gap-2 text-sm font-bold text-content">
@@ -1634,15 +1634,17 @@ export default function GameClient() {
               </button>
             </section>
 
-            <section className="card p-4">
-              <h2 className="mb-2 flex items-center gap-2 text-sm font-bold text-content">
-                <span className="h-4 w-1 rounded-full" style={{ background: BRAND_GRADIENT }} />
-                🎁 礼包速递
-              </h2>
-              <ul className="space-y-2">
-                {z.gifts.slice(0, 2).map((gift) => renderZoneGiftRow(gift))}
-              </ul>
-            </section>
+            {z.gifts.length > 0 && (
+              <section className="card p-4">
+                <h2 className="mb-2 flex items-center gap-2 text-sm font-bold text-content">
+                  <span className="h-4 w-1 rounded-full" style={{ background: BRAND_GRADIENT }} />
+                  🎁 礼包速递
+                </h2>
+                <ul className="space-y-2">
+                  {z.gifts.slice(0, 2).map((gift) => renderZoneGiftRow(gift))}
+                </ul>
+              </section>
+            )}
           </aside>
         </div>
       )}
@@ -1798,6 +1800,14 @@ export default function GameClient() {
                 <h3 className="truncate text-sm font-semibold text-content">{playingGame.name}</h3>
                 <p className="hidden truncate text-[11px] text-faint sm:block">{playingGame.desc}</p>
               </div>
+              <button
+                type="button"
+                onClick={() => toggleSfxMuted()}
+                className="shrink-0 rounded-lg border border-line px-2.5 py-1 text-[11px] text-muted hover:border-accent/50 hover:text-content"
+                title={sfxMuted ? '开启游戏音效' : '关闭游戏音效'}
+              >
+                {sfxMuted ? '🔇 静音' : '🔊 音效'}
+              </button>
               <button
                 type="button"
                 onClick={() => setZoomed((v) => !v)}
