@@ -94,6 +94,12 @@ type CesiumViewer = {
     setView: (o: Record<string, unknown>) => void;
     flyTo: (o: Record<string, unknown>) => void;
     rotate: (axis: unknown, angle: number) => void;
+    rotateLeft: (angle?: number) => void;
+    rotateRight: (angle?: number) => void;
+    rotateUp: (angle?: number) => void;
+    rotateDown: (angle?: number) => void;
+    zoomIn: (amount?: number) => void;
+    zoomOut: (amount?: number) => void;
     pickEllipsoid: (windowPos: { x: number; y: number }) => unknown | undefined;
     getPickRay: (windowPos: { x: number; y: number }) => unknown | undefined;
     positionCartographic: { longitude: number; latitude: number; height: number };
@@ -413,7 +419,7 @@ export default function MapClient() {
   const [aroundOpen, setAroundOpen] = useState(false);
   const [aroundLoading, setAroundLoading] = useState(false);
   const [aroundData, setAroundData] = useState<StreetViewData | null>(null);
-  const [aroundPano, setAroundPano] = useState<{ id: string; yaw: number } | null>(null);
+  const [aroundPano, setAroundPano] = useState<{ id: string; yaw: number; seq?: number } | null>(null);
   // 街景覆盖（Google Maps 蓝线）与「点一下走进高清街景」
   const [svMode, setSvMode] = useState(false);
   const svModeRef = useRef(false);
@@ -424,6 +430,7 @@ export default function MapClient() {
   const immersiveRef = useRef(false);
   const [svPano, setSvPano] = useState<PanoInfo | null>(null);
   const [svYaw, setSvYaw] = useState(0);
+  const [svYawSeq, setSvYawSeq] = useState(0);
   const svYawRef = useRef(0);
   const [svPanoLoading, setSvPanoLoading] = useState(false);
   const svHistoryRef = useRef<Array<{ lat: number; lng: number; yaw: number }>>([]);
@@ -661,6 +668,8 @@ export default function MapClient() {
     return () => {
       cancelled = true;
       if (coverageRefreshRef.current) window.clearTimeout(coverageRefreshRef.current);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      document.getElementById('libretv-pano')?.remove();
       removeMoveEnd?.();
       handler?.destroy();
       tilesetRef.current = null;
@@ -692,7 +701,11 @@ export default function MapClient() {
     return () => window.clearInterval(id);
   }, [rotating, loading]);
 
-  /** 俯视地球时用方向键 / WASD 做 360° 环视（打开周围实景面板时把键盘让给全景查看器） */
+  /**
+   * 3D 地球键盘 360° 翻转观看（打开周围实景面板时把键盘让给全景查看器）：
+   * - 高空地球视角（> 50km）：WASD / 方向键绕地球 360° 轨道旋转翻转，Q/E 旋转朝向，+/- 缩放，避免俯仰把地球甩出屏幕；
+   * - 近地城市视角（<= 50km）：方向键 / WASD 做 360° 视角环视，Q/E 转向，+/- 缩放。
+   */
   useEffect(() => {
     if (groundMode || immersive || aroundOpen) return;
     const down = (e: KeyboardEvent) => {
@@ -702,17 +715,53 @@ export default function MapClient() {
       const Cesium = window.Cesium;
       if (!viewer || viewer.isDestroyed() || !Cesium) return;
       const key = e.key.toLowerCase();
-      const step = 0.08;
+      const p = viewer.camera.positionCartographic;
+      const orbitMode = p.height > 50_000;
+      const orbitStep = Math.max(0.015, Math.min(0.12, p.height / 180_000_000));
+      const lookStep = 0.08;
+
+      if (key === '+' || key === '=') {
+        e.preventDefault();
+        setRotating(false);
+        viewer.camera.zoomIn(Math.max(100, p.height * 0.2));
+        return;
+      }
+      if (key === '-' || key === '_') {
+        e.preventDefault();
+        setRotating(false);
+        viewer.camera.zoomOut(Math.max(100, p.height * 0.25));
+        return;
+      }
+
+      if (orbitMode) {
+        if (key === 'arrowleft' || key === 'a') viewer.camera.rotateRight(orbitStep);
+        else if (key === 'arrowright' || key === 'd') viewer.camera.rotateLeft(orbitStep);
+        else if (key === 'arrowup' || key === 'w') viewer.camera.rotateDown(orbitStep);
+        else if (key === 'arrowdown' || key === 's') viewer.camera.rotateUp(orbitStep);
+        else if (key === 'q' || key === 'e') {
+          viewer.camera.setView({
+            destination: Cesium.Cartesian3.fromRadians(p.longitude, p.latitude, p.height),
+            orientation: {
+              heading: viewer.camera.heading + (key === 'q' ? -lookStep : lookStep),
+              pitch: viewer.camera.pitch,
+              roll: 0,
+            },
+          });
+        } else return;
+        e.preventDefault();
+        setRotating(false);
+        return;
+      }
+
       let heading = viewer.camera.heading;
       let pitch = viewer.camera.pitch;
-      if (key === 'arrowleft' || key === 'a') heading -= step;
-      else if (key === 'arrowright' || key === 'd') heading += step;
-      else if (key === 'arrowup' || key === 'w') pitch = Math.min(1.45, pitch + step);
-      else if (key === 'arrowdown' || key === 's') pitch = Math.max(-1.45, pitch - step);
+      if (key === 'arrowleft' || key === 'a' || key === 'q') heading -= lookStep;
+      else if (key === 'arrowright' || key === 'd' || key === 'e') heading += lookStep;
+      else if (key === 'arrowup' || key === 'w') pitch = Math.min(1.45, pitch + lookStep);
+      else if (key === 'arrowdown' || key === 's') pitch = Math.max(-1.45, pitch - lookStep);
       else return;
       e.preventDefault();
       setRotating(false);
-      const p = viewer.camera.positionCartographic;
       viewer.camera.setView({
         destination: Cesium.Cartesian3.fromRadians(p.longitude, p.latitude, p.height),
         orientation: { heading, pitch, roll: 0 },
@@ -795,16 +844,19 @@ export default function MapClient() {
       keysRef.current.add(k);
     };
     const up = (e: KeyboardEvent) => keysRef.current.delete(e.key.toLowerCase());
+    const clearKeys = () => keysRef.current.clear();
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
+    window.addEventListener('blur', clearKeys);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', clearKeys);
       keysRef.current.clear();
     };
   }, [groundMode]);
 
-  /** 地面视角：连续移动与转向（WASD / 方向键 / Q E / Shift 加速） */
+  /** 地面视角：WASD 连续行走 + 方向键/Q/E 360° 自由环视（抬头/低头/转身）+ Shift 加速 */
   useEffect(() => {
     if (!groundMode) return;
     let raf = 0;
@@ -820,16 +872,20 @@ export default function MapClient() {
       }
       const keys = keysRef.current;
       let turn = 0;
-      if (keys.has('q')) turn -= 1.4 * dt;
-      if (keys.has('e')) turn += 1.4 * dt;
+      let tilt = 0;
+      if (keys.has('q') || keys.has('arrowleft')) turn -= 1.4 * dt;
+      if (keys.has('e') || keys.has('arrowright')) turn += 1.4 * dt;
+      if (keys.has('arrowup')) tilt += 1.0 * dt;
+      if (keys.has('arrowdown')) tilt -= 1.0 * dt;
       let forward = 0;
       let right = 0;
-      if (keys.has('w') || keys.has('arrowup')) forward += 1;
-      if (keys.has('s') || keys.has('arrowdown')) forward -= 1;
-      if (keys.has('d') || keys.has('arrowright')) right += 1;
-      if (keys.has('a') || keys.has('arrowleft')) right -= 1;
-      if (forward || right || turn) {
+      if (keys.has('w')) forward += 1;
+      if (keys.has('s')) forward -= 1;
+      if (keys.has('d')) right += 1;
+      if (keys.has('a')) right -= 1;
+      if (forward || right || turn || tilt) {
         headingRef.current += turn;
+        pitchRef.current = Math.min(1.45, Math.max(-1.45, pitchRef.current + tilt));
         const speed = (keys.has('shift') ? 45 : 10) * dt;
         const h = headingRef.current;
         const p = v.camera.positionCartographic;
@@ -2079,7 +2135,7 @@ export default function MapClient() {
                   <span>© Google · 中国及周边按合规要求使用天地图 / 百度街景</span>
                 </p>
                 <div className="h-56 overflow-hidden rounded-lg border border-line">
-                  <PanoViewer panoid={aroundPano.id} initialYaw={aroundPano.yaw} />
+                  <PanoViewer panoid={aroundPano.id} initialYaw={aroundPano.yaw} yawResetKey={aroundPano.seq ?? 0} />
                 </div>
                 <div className="flex items-center gap-1 text-[10px] text-faint">
                   <span className="mr-1">环视方向：</span>
@@ -2087,7 +2143,7 @@ export default function MapClient() {
                     <button
                       key={label}
                       className="rounded border border-line bg-card px-2 py-0.5 text-content hover:border-accent hover:text-accent"
-                      onClick={() => setAroundPano({ id: aroundPano.id, yaw: aroundHeading + offset })}
+                      onClick={() => setAroundPano((prev) => prev ? { id: prev.id, yaw: aroundHeading + offset, seq: (prev.seq ?? 0) + 1 } : prev)}
                     >
                       {label}
                     </button>
@@ -2153,6 +2209,7 @@ export default function MapClient() {
               <PanoViewer
                 panoid={svPano.id}
                 initialYaw={svYaw}
+                yawResetKey={svYawSeq}
                 quality="hd"
                 links={svPano.links}
                 onNavigate={navigatePano}
@@ -2183,7 +2240,11 @@ export default function MapClient() {
               <button
                 key={label}
                 className="rounded border border-white/25 px-2 py-1 hover:bg-white/10"
-                onClick={() => svPano && setSvYaw(svPano.heading + offset)}
+                onClick={() => {
+                  if (!svPano) return;
+                  setSvYaw(svPano.heading + offset);
+                  setSvYawSeq((s) => s + 1);
+                }}
                 disabled={!svPano}
               >
                 {label}
@@ -2246,8 +2307,8 @@ export default function MapClient() {
       )}
       {groundMode && (
         <>
-          <div className="pointer-events-none hidden sm:block absolute bottom-20 left-1/2 z-20 w-[min(30rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border border-accent/40 bg-surface/95 px-4 py-2 text-center text-[11px] text-content shadow-2xl backdrop-blur">
-            🚶 第一人称 · 离地 {eyeHeight} 米（[ / ] 调高度，R 重新贴地）· WASD/方向键移动 · 鼠标拖动环视 · Q/E 转向 · Shift 加速 · Esc 退出
+          <div className="pointer-events-none hidden sm:block absolute bottom-20 left-1/2 z-20 w-[min(34rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border border-accent/40 bg-surface/95 px-4 py-2 text-center text-[11px] text-content shadow-2xl backdrop-blur">
+            🚶 第一人称 · 离地 {eyeHeight} 米（[ / ] 调高度，R 重新贴地）· WASD 移动 · 方向键/鼠标拖动 360° 环视 · Q/E 转向 · Shift 加速 · Esc 退出
           </div>
           <div className="sm:hidden absolute bottom-16 right-3 z-20 flex flex-col items-center gap-1 rounded-xl border border-line bg-surface/90 p-2 shadow-xl backdrop-blur">
             <span className="text-[10px] text-muted">离地 {eyeHeight}m</span>

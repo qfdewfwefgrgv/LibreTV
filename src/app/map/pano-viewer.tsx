@@ -43,6 +43,8 @@ export type PanoLink = { id: string; lat: number; lng: number; yaw: number };
 type Props = {
   panoid: string;
   initialYaw?: number;
+  /** 每次点击快捷方向按钮递增，确保拖偏后再点同一方向也能立即回正 */
+  yawResetKey?: number;
   quality?: 'sd' | 'hd';
   links?: PanoLink[];
   onNavigate?: (link: PanoLink) => void;
@@ -69,6 +71,7 @@ function angleDiff(target: number, current: number) {
 export default function PanoViewer({
   panoid,
   initialYaw = 0,
+  yawResetKey = 0,
   quality = 'sd',
   links = [],
   onNavigate,
@@ -94,10 +97,11 @@ export default function PanoViewer({
 
   useEffect(() => {
     yawRef.current = initialYaw;
+    pitchRef.current = 0;
     setYaw(initialYaw);
     onYawChange?.(initialYaw);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialYaw]);
+  }, [initialYaw, yawResetKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -145,7 +149,8 @@ export default function PanoViewer({
       texture = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      // 水平 360° 首尾相接必须用 REPEAT，否则接缝处会出现明显竖线；垂直保持 CLAMP_TO_EDGE 防极点串色
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -213,23 +218,32 @@ export default function PanoViewer({
     const dx = e.clientX - last.x;
     const dy = e.clientY - last.y;
     dragRef.current = { x: e.clientX, y: e.clientY };
+    // 自然抓拖方向：向右拖景物右移（视线左转），向下拖景物下移（视线抬头）
     yawRef.current -= dx * 0.22;
-    pitchRef.current = Math.max(-89, Math.min(89, pitchRef.current - dy * 0.18));
+    pitchRef.current = Math.max(-89, Math.min(89, pitchRef.current + dy * 0.18));
     setYaw(yawRef.current);
     onYawChange?.(yawRef.current);
   };
   const onPointerUp = () => {
     dragRef.current = null;
   };
-  const onWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    fovRef.current = Math.max(35, Math.min(100, fovRef.current + e.deltaY * 0.035));
-    setZoom(Math.round(fovRef.current));
-  };
   const stepZoom = (delta: number) => {
     fovRef.current = Math.max(35, Math.min(100, fovRef.current + delta));
     setZoom(Math.round(fovRef.current));
   };
+
+  // 非 passive 滚轮监听，避免缩放全景时触发外层滚动或浏览器 passive 告警
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      fovRef.current = Math.max(35, Math.min(100, fovRef.current + e.deltaY * 0.035));
+      setZoom(Math.round(fovRef.current));
+    };
+    canvas.addEventListener('wheel', handleWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', handleWheel);
+  }, []);
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -273,7 +287,6 @@ export default function PanoViewer({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
-        onWheel={onWheel}
       />
       {status === 'loading' && (
         <div className="absolute inset-0 flex items-center justify-center text-xs text-white/80">
