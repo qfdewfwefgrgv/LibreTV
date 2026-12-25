@@ -42,4 +42,37 @@ describe('POST /api/auth/code', () => {
     expect(data.error).toContain('手机号格式不正确');
     expect(data.captcha).toBeUndefined();
   });
+
+  it('拒绝跨站发送验证码请求', async () => {
+    const res = await POST(
+      new Request('http://localhost/api/auth/code', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Sec-Fetch-Site': 'cross-site',
+          'x-real-ip': '203.0.113.10',
+        },
+        body: JSON.stringify({ channel: 'sms', target: '13800138088' }),
+      })
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it('同一 IP 短时间内连续轰炸验证码时触发 429 限流', async () => {
+    let lastStatus = 0;
+    for (let i = 0; i < 11; i++) {
+      const res = await POST(
+        new Request('http://localhost/api/auth/code', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-real-ip': '203.0.113.99',
+          },
+          body: JSON.stringify({ channel: 'sms', target: `138001381${String(i).padStart(2, '0')}` }),
+        })
+      );
+      lastStatus = res.status;
+    }
+    expect(lastStatus).toBe(429);
+  });
 });

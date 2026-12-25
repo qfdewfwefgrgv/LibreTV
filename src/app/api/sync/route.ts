@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { sessionIdentityFromRequest } from '@/lib/auth';
+import { isCrossSiteWrite } from '@/lib/session-attach';
 import { listUserSync, mergeUserSync } from '@/lib/account-db';
 import { isSyncKind, type SyncChange } from '@/lib/sync-types';
 
@@ -7,6 +8,10 @@ export const runtime = 'nodejs';
 
 /** 单次提交的变更上限：正常同步最多几百条，超出视为异常请求直接截断 */
 const MAX_CHANGES = 2000;
+/** 单次同步请求体上限（2MB），防止超大载荷撑爆 SQLite/磁盘 */
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+/** 单条同步记录 data 字段上限（64KB） */
+const MAX_ITEM_DATA_CHARS = 64 * 1024;
 
 function authError(identity: ReturnType<typeof sessionIdentityFromRequest>): NextResponse | null {
   if (!identity) return NextResponse.json({ success: false, error: '请先登录' }, { status: 401 });
@@ -27,10 +32,12 @@ function validChanges(raw: unknown): SyncChange[] {
     const itemId = String(c.itemId ?? '').trim().slice(0, 200);
     const updatedAt = Math.floor(Number(c.updatedAt));
     if (!itemId || !Number.isFinite(updatedAt) || updatedAt <= 0) continue;
+    const data = typeof c.data === 'string' ? c.data : '';
+    if (data.length > MAX_ITEM_DATA_CHARS) continue;
     out.push({
       kind: c.kind,
       itemId,
-      data: typeof c.data === 'string' ? c.data : '',
+      data,
       updatedAt,
       deleted: Boolean(c.deleted),
     });
@@ -55,12 +62,24 @@ export async function GET(req: Request) {
 
 /** POST：提交本地变更（全量快照），服务端 LWW 合并后返回合并结果 */
 export async function POST(req: Request) {
+  if (isCrossSiteWrite(req)) {
+    return NextResponse.json({ success: false, error: '拒绝跨站请求' }, { status: 403 });
+  }
   const identity = sessionIdentityFromRequest(req);
   const denied = authError(identity);
   if (denied) return denied;
+  let rawText: string;
+  try {
+    rawText = await req.text();
+  } catch {
+    return NextResponse.json({ success: false, error: '读取请求失败' }, { status: 400 });
+  }
+  if (Buffer.byteLength(rawText, 'utf8') > MAX_BODY_BYTES) {
+    return NextResponse.json({ success: false, error: '同步数据过大，单次提交上限 2MB' }, { status: 413 });
+  }
   let body: { changes?: unknown };
   try {
-    body = (await req.json()) as { changes?: unknown };
+    body = JSON.parse(rawText) as { changes?: unknown };
   } catch {
     return NextResponse.json({ success: false, error: '请求格式不正确' }, { status: 400 });
   }

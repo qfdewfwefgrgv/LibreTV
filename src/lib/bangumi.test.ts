@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupCalendarByWeekday, normalizeWeekday, subjectToItem } from './bangumi';
+import { distributeItemsByWeekday, groupCalendarByWeekday, normalizeWeekday, subjectToItem } from './bangumi';
 
 describe('normalizeWeekday', () => {
   it('1-7 原样保留，非法值丢弃', () => {
@@ -62,5 +62,22 @@ describe('groupCalendarByWeekday', () => {
     expect(Object.keys(days).sort()).toEqual(['1', '7']);
     expect(days[1]).toEqual([{ id: '10', title: '甲', cover: 'c1', rating: '7.0', isTv: true }]);
     expect(days[7]).toEqual([]);
+  });
+});
+
+describe('distributeItemsByWeekday', () => {
+  it('把降级动画均匀分配到周一至周日并标记 isTv', () => {
+    const items = Array.from({ length: 14 }, (_, i) => ({
+      id: `d-${i + 1}`,
+      title: `番剧 ${i + 1}`,
+      cover: `https://img.example.com/${i + 1}.jpg`,
+      rating: '8.5',
+    }));
+    const days = distributeItemsByWeekday(items);
+    expect(Object.keys(days).sort()).toEqual(['1', '2', '3', '4', '5', '6', '7']);
+    for (let w = 1; w <= 7; w++) {
+      expect(days[w]).toHaveLength(2);
+      expect(days[w].every((it) => it.isTv === true)).toBe(true);
+    }
   });
 });

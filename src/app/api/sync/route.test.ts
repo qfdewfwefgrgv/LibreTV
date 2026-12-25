@@ -52,6 +52,25 @@ describe('/api/sync', () => {
     expect(res.status).toBe(400);
   });
 
+  it('拒绝跨站 POST 与超过 2MB 的超大同步请求', async () => {
+    const cookie = cookieFor('user');
+    const crossSite = await POST(
+      new Request('http://localhost/api/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Sec-Fetch-Site': 'cross-site',
+          cookie,
+        },
+        body: JSON.stringify({ changes: [] }),
+      })
+    );
+    expect(crossSite.status).toBe(403);
+
+    const huge = await push({ changes: [{ kind: 'history', itemId: 'big', data: 'x'.repeat(2 * 1024 * 1024 + 100), updatedAt: Date.now() }] }, cookie);
+    expect(huge.status).toBe(413);
+  });
+
   it('POST 提交记录后 GET 能读回，且忽略非法字段', async () => {
     const cookie = cookieFor('user');
     const now = Date.now();

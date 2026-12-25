@@ -179,7 +179,7 @@ export async function handleProxyRequest(
       headers: {
         'Content-Type': 'application/vnd.apple.mpegurl',
         'Cache-Control': 'no-store',
-        'Access-Control-Allow-Origin': '*',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   }
@@ -204,7 +204,6 @@ export async function handleProxyRequest(
     'Cache-Control',
     contentType.startsWith('image/') ? 'public, max-age=2592000' : 'public, max-age=3600'
   );
-  outHeaders.set('Access-Control-Allow-Origin', '*');
   outHeaders.set('X-Content-Type-Options', 'nosniff');
 
   // 显式下载（?dl=1）：强制 attachment，让浏览器原生接管。

@@ -1048,7 +1048,7 @@ function LoginModal({
               </button>
             </form>
 
-            {!adminMode && (
+            {!adminMode && (capabilities?.wechat === true || capabilities?.qq !== false) && (
             <>
             <div className="flex items-center gap-2 my-3">
               <span className="h-px flex-1 bg-line" />
@@ -1058,22 +1058,32 @@ function LoginModal({
 
             <div className="space-y-2">
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={() => startProvider('wechat', 'direct')} disabled={loading} className="btn-ghost w-full">
-                  微信授权登录
-                </button>
-                <button type="button" onClick={() => startProvider('qq', 'direct')} disabled={loading} className="btn-ghost w-full">
-                  QQ 授权登录
-                </button>
-                <button type="button" onClick={() => startProvider('wechat', 'qr')} disabled={loading} className="btn-ghost w-full">
-                  微信扫码登录
-                </button>
-                <button type="button" onClick={() => startProvider('qq', 'qr')} disabled={loading} className="btn-ghost w-full">
-                  QQ 扫码登录
-                </button>
+                {capabilities?.wechat === true && (
+                  <button type="button" onClick={() => startProvider('wechat', 'direct')} disabled={loading} className="btn-ghost w-full">
+                    微信授权登录
+                  </button>
+                )}
+                {capabilities?.qq !== false && (
+                  <button type="button" onClick={() => startProvider('qq', 'direct')} disabled={loading} className="btn-ghost w-full">
+                    QQ 授权登录
+                  </button>
+                )}
+                {capabilities?.wechat === true && (
+                  <button type="button" onClick={() => startProvider('wechat', 'qr')} disabled={loading} className="btn-ghost w-full">
+                    微信扫码登录
+                  </button>
+                )}
+                {capabilities?.qq !== false && (
+                  <button type="button" onClick={() => startProvider('qq', 'qr')} disabled={loading} className="btn-ghost w-full">
+                    QQ 扫码登录
+                  </button>
+                )}
               </div>
-              <p className="text-[11px] leading-relaxed text-faint">
-                QQ 扫码会显示可截屏的二维码。用 QQ 扫一扫或识别截屏后，会跳到 QQ 并用已登录账号确认。没有完成授权不会登录成功。
-              </p>
+              {capabilities?.qq !== false && (
+                <p className="text-[11px] leading-relaxed text-faint">
+                  QQ 扫码会显示可截屏的二维码。用 QQ 扫一扫或识别截屏后，会跳到 QQ 并用已登录账号确认。没有完成授权不会登录成功。
+                </p>
+              )}
             </div>
             </>
             )}

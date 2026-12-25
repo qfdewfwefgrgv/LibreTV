@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { jsonError } from '@/lib/api-guard';
+import { checkBucketRateLimit } from '@/lib/auth';
 import { fetchUpstreamWithMeta } from '@/lib/fetch-utils';
 import { withHostLimit } from '@/lib/host-gate';
+import { clientIp, isCrossSiteWrite } from '@/lib/session-attach';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -488,6 +490,12 @@ function cacheSet(url: string, outcome: ProbeOutcome): void {
 }
 
 export async function POST(req: Request) {
+  if (isCrossSiteWrite(req)) {
+    return jsonError('拒绝跨站请求', 403);
+  }
+  if (!checkBucketRateLimit(`live-probe:${clientIp(req)}`, 60, 10 * 60 * 1000)) {
+    return jsonError('测活请求过于频繁，请稍后再试', 429);
+  }
   let body: { urls?: unknown };
   try {
     body = (await req.json()) as { urls?: unknown };

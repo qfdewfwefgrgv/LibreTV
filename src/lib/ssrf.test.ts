@@ -16,6 +16,10 @@ describe('isPrivateIP', () => {
     ['172.32.0.1', false],
     ['169.254.169.254', true],
     ['100.64.0.1', true],
+    ['100.100.100.200', true],
+    ['100.127.255.254', true],
+    ['100.128.0.1', false],
+    ['0.1.2.3', true],
     ['::1', true],
     ['fe80::1', true],
     ['fd00::1', true],
@@ -53,6 +57,7 @@ describe('isValidProxyUrl', () => {
     expect(isValidProxyUrl('http://127.0.0.1/x')).toBe(false);
     expect(isValidProxyUrl('http://192.168.1.1/x')).toBe(false);
     expect(isValidProxyUrl('http://169.254.169.254/latest/meta-data')).toBe(false);
+    expect(isValidProxyUrl('http://100.100.100.200/latest/meta-data/')).toBe(false);
   });
 
   it('拦截带方括号的 IPv6 与 IPv4-mapped 写法', () => {

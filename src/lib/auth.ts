@@ -231,21 +231,39 @@ export function readDeviceIdentity(cookieHeader: string | null): SessionIdentity
 const attemptMap = new Map<string, { count: number; resetAt: number }>();
 const MAX_ATTEMPTS = 10;
 const WINDOW_MS = 10 * 60 * 1000;
+const MAX_BUCKET_ENTRIES = 10_000;
 
-export function checkRateLimit(ip: string): boolean {
+export function checkBucketRateLimit(key: string, max: number, windowMs: number): boolean {
   const now = Date.now();
-  const entry = attemptMap.get(ip);
+  const entry = attemptMap.get(key);
   if (!entry || now > entry.resetAt) {
-    attemptMap.set(ip, { count: 1, resetAt: now + WINDOW_MS });
+    if (attemptMap.size >= MAX_BUCKET_ENTRIES) {
+      for (const [k, v] of attemptMap) {
+        if (now > v.resetAt) attemptMap.delete(k);
+      }
+      if (attemptMap.size >= MAX_BUCKET_ENTRIES) {
+        const oldest = attemptMap.keys().next().value;
+        if (oldest !== undefined) attemptMap.delete(oldest);
+      }
+    }
+    attemptMap.set(key, { count: 1, resetAt: now + windowMs });
     return true;
   }
-  if (entry.count >= MAX_ATTEMPTS) return false;
+  if (entry.count >= max) return false;
   entry.count += 1;
   return true;
 }
 
+export function clearBucketRateLimit(key: string): void {
+  attemptMap.delete(key);
+}
+
+export function checkRateLimit(ip: string): boolean {
+  return checkBucketRateLimit(ip, MAX_ATTEMPTS, WINDOW_MS);
+}
+
 export function clearRateLimit(ip: string): void {
-  attemptMap.delete(ip);
+  clearBucketRateLimit(ip);
 }
 
 // 定期清理过期限流记录，避免长期运行下 Map 膨胀
