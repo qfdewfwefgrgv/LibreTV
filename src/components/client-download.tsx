@@ -81,14 +81,14 @@ function ProgressBar({ progress }: { progress: ClientDownloadProgress }) {
 
 function resultSummary(result: ClientDownloadResult | null): string {
   if (!result) return '';
-  if (result.mode === 'native') return '安装包已下载并通过校验，已拉起系统安装程序，请按提示覆盖安装。';
+  if (result.mode === 'native') return '安装包已下载并通过校验，已直接拉起系统安装程序，请按提示完成安装。';
   if (result.mode === 'native-permission') {
     return '安装包已下载并通过校验。请在系统设置中开启「允许安装未知应用」，返回后会自动弹出安装界面。';
   }
   if (result.mode === 'external') {
-    return '当前旧版客户端已交由系统下载安装包，下载完成后打开覆盖安装即可（升级至 0.1.3 后支持应用内直接下载并拉起安装）。';
+    return '当前为旧版客户端（不支持应用内自动安装），已调起系统浏览器下载新版；请在浏览器下载完成后手动点击安装包升级（装上 0.1.3 后，以后更新到 100% 会自动弹出安装）。';
   }
-  return '已触发浏览器下载，请查看浏览器下载记录或通知栏，下载完成后打开安装包即可安装。';
+  return '已交给浏览器开始下载。受浏览器安全限制，网页无法自动运行安装包；请在浏览器「下载记录」或通知栏等待下载完成后，点击安装包进行安装。';
 }
 
 export function requestShowClientDownload(): void {
@@ -153,17 +153,23 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
     setLastResult(null);
     setLastItem(item);
     setActiveId(item.id);
-    setProgress({ received: 0, total: item.size, percent: 0, text: '准备下载…' });
+    const nativeCapable = inClient && supportsNativeClientUpdater(ua);
+    // 仅 0.1.3+ 原生客户端才展示应用内实时进度条；浏览器和旧版客户端由系统下载管理器接管，绝不显示虚假进度条
+    setProgress(nativeCapable ? { received: 0, total: item.size, percent: 0, text: '正在准备下载…' } : null);
     try {
       if (!item.url.startsWith('/api/client/download/')) throw new Error('安装包地址无效');
       const result = await downloadClientFile(item.url, item.filename, setProgress, item.sha256);
       setLastResult(result);
+      if (result.mode === 'browser' || result.mode === 'external') {
+        setProgress(null);
+      }
     } catch (err) {
+      setProgress(null);
       setError(err instanceof Error ? err.message : '下载失败');
     } finally {
       setActiveId(null);
     }
-  }, [activeId]);
+  }, [activeId, inClient, ua]);
 
   const packages = latest?.packages || [];
   const preferredItem = packages.find((item) => item.id === preferred);
@@ -181,9 +187,9 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
         <p className="text-xs text-muted">
           {inClient
             ? supportsNativeClientUpdater(ua)
-              ? '更新进度会显示在应用内，校验完成后直接拉起系统覆盖安装。'
-              : '当前为旧版客户端，点更新后会交由系统下载新包；升级到 0.1.3 后支持应用内直接下载并拉起安装。'
-            : '点击下载会直接交给浏览器原生下载，可在浏览器「下载记录」查看进度并安装。'}
+              ? '更新进度会显示在应用内，下载到 100% 并校验通过后会自动拉起系统安装界面。'
+              : '当前为旧版客户端，点更新后会调起系统浏览器下载新版；装上 0.1.3 后以后即可在应用内自动安装。'
+            : '网页端受浏览器安全限制无法自动执行安装程序：点击下载后请在浏览器「下载记录」或通知栏查看进度，下完点击安装即可。'}
         </p>
       </div>
 
@@ -235,14 +241,30 @@ export function ClientDownloadBody({ updateMode = false }: { updateMode?: boolea
                 {!item.available ? ' · 暂未上架' : ''}
               </p>
             </div>
-            <button
-              type="button"
-              className="shrink-0 rounded-lg bg-chip px-3 py-1.5 text-xs text-content hover:bg-hover disabled:opacity-50"
-              disabled={!item.available || Boolean(activeId)}
-              onClick={() => void startDownload(item)}
-            >
-              {activeId === item.id ? '下载中' : '下载'}
-            </button>
+            {!inClient && item.available ? (
+              <a
+                href={item.url}
+                download={item.filename}
+                onClick={() => {
+                  setError('');
+                  setProgress(null);
+                  setLastItem(item);
+                  setLastResult({ mode: 'browser' });
+                }}
+                className="shrink-0 rounded-lg bg-chip px-3 py-1.5 text-xs text-content hover:bg-hover"
+              >
+                下载
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="shrink-0 rounded-lg bg-chip px-3 py-1.5 text-xs text-content hover:bg-hover disabled:opacity-50"
+                disabled={!item.available || Boolean(activeId)}
+                onClick={() => void startDownload(item)}
+              >
+                {activeId === item.id ? '下载中' : '下载'}
+              </button>
+            )}
           </div>
         ))}
       </div>
@@ -329,17 +351,22 @@ export function ClientUpdateBanner() {
     setError('');
     setResult(null);
     setActive(true);
-    setProgress({ received: 0, total: preferredItem.size, percent: 0, text: '准备更新…' });
+    const nativeCapable = supportsNativeClientUpdater(ua);
+    setProgress(nativeCapable ? { received: 0, total: preferredItem.size, percent: 0, text: '正在准备更新…' } : null);
     try {
       if (!preferredItem.url.startsWith('/api/client/download/')) throw new Error('安装包地址无效');
       const res = await downloadClientFile(preferredItem.url, preferredItem.filename, setProgress, preferredItem.sha256);
       setResult(res);
+      if (res.mode === 'browser' || res.mode === 'external') {
+        setProgress(null);
+      }
     } catch (err) {
+      setProgress(null);
       setError(err instanceof Error ? err.message : '更新失败');
     } finally {
       setActive(false);
     }
-  }, [active, preferredItem]);
+  }, [active, preferredItem, ua]);
 
   if (!visible || !inClient || dismissed) return null;
   const nativeCapable = supportsNativeClientUpdater(ua);

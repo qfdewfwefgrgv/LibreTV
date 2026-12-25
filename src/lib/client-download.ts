@@ -279,24 +279,18 @@ export function downloadClientFile(
     return runDesktopNativeUpdate(absolute, filename, expected, onProgress);
   }
 
-  // 3. 旧版客户端（<= 0.1.2）：不再先把 18MB 读进内存再扔掉重下，直接交由系统下载一次即可
+  // 3. 旧版客户端（<= 0.1.2）：无法应用内拉起安装，直接交由系统浏览器下载一次（不再伪造 100% 进度条）
   if (shouldOpenInstallerExternally(inNativeClient())) {
     return openInstallerExternally(absolute).then((opened) => {
       if (opened) {
-        onProgress({
-          received: 1,
-          total: 1,
-          percent: 100,
-          text: '已交由系统下载安装包',
-        });
         return { mode: 'external' as const };
       }
-      return downloadInBrowser(url, filename, expected, onProgress);
+      return downloadInBrowser(url, filename);
     });
   }
 
-  // 4. 普通浏览器：XHR 显示进度 -> SHA-256 校验 -> 保存文件
-  return downloadInBrowser(url, filename, expected, onProgress);
+  // 4. 普通浏览器：同步触发原生下载（不伪造 100% 进度条，浏览器安全沙箱无法由网页自动执行安装包）
+  return downloadInBrowser(url, filename);
 }
 
 function triggerDirectBrowserDownload(url: string, filename: string): void {
@@ -309,12 +303,7 @@ function triggerDirectBrowserDownload(url: string, filename: string): void {
   link.remove();
 }
 
-function downloadInBrowser(
-  url: string,
-  filename: string,
-  _expected: string,
-  onProgress: (progress: ClientDownloadProgress) => void
-): Promise<ClientDownloadResult> {
+function downloadInBrowser(url: string, filename: string): Promise<ClientDownloadResult> {
   // 直接交给浏览器原生下载（服务端 /api/client/download/* 已返回 Content-Disposition: attachment
   // 与 Content-Length）：同步在点击手势内触发，手机/电脑浏览器都会立刻弹出系统下载条并记录到
   // 浏览器「下载管理」，避免 XHR+Blob 异步校验后丢失用户手势被浏览器静默拦截。
@@ -323,11 +312,5 @@ function downloadInBrowser(
   } catch {
     window.location.assign(url);
   }
-  onProgress({
-    received: 1,
-    total: 1,
-    percent: 100,
-    text: '已交由浏览器下载（请在浏览器下载记录中查看进度）',
-  });
   return Promise.resolve({ mode: 'browser' });
 }
