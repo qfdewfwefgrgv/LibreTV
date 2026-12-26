@@ -2,10 +2,11 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { db, type HistoryEntry } from '@/lib/db';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from '@/lib/db';
 import { useAppStore } from '@/lib/store';
-import { calcWatchPercent } from '@/lib/watch-progress';
-import { formatRelativeTime, formatTime } from '@/lib/utils';
+import { getWatchContinuation } from '@/lib/watch-progress';
+import { buildWatchUrl, formatRelativeTime, formatTime } from '@/lib/utils';
 import {
   USER_MEMORY_CHANGED_EVENT,
   readMemories,
@@ -22,30 +23,27 @@ import { SmartImage } from './smart-image';
 export function ResumeStrip({ onOpenPicker }: { onOpenPicker?: () => void }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [lastGame, setLastGame] = useState<MemoryEvent | null>(null);
+  const history = useLiveQuery(async () => {
+    try {
+      const entries = await db.history.orderBy('timestamp').reverse().toArray();
+      return entries.flatMap((entry) => {
+        const continuation = getWatchContinuation(entry);
+        return continuation ? [{ entry, continuation }] : [];
+      }).slice(0, 4);
+    } catch {
+      return [];
+    }
+  }, [], []);
 
   useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const list = await db.history.orderBy('timestamp').reverse().limit(4).toArray();
-        if (alive) setHistory(list);
-      } catch {
-        /* IndexedDB 不可用时静默 */
-      }
-      const memories = readMemories();
-      const game = memories.find((m) => m.kind === 'game') ?? null;
-      if (alive) setLastGame(game);
-    };
-    void load();
     const onMemChange = () => {
       const game = readMemories().find((m) => m.kind === 'game') ?? null;
       setLastGame(game);
     };
+    onMemChange();
     window.addEventListener(USER_MEMORY_CHANGED_EVENT, onMemChange);
     return () => {
-      alive = false;
       window.removeEventListener(USER_MEMORY_CHANGED_EVENT, onMemChange);
     };
   }, []);
@@ -94,22 +92,20 @@ export function ResumeStrip({ onOpenPicker }: { onOpenPicker?: () => void }) {
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {history.map((h) => {
-          const percent = calcWatchPercent(h.playbackPosition, h.duration);
-          const params = new URLSearchParams({
-            source: h.sourceKey,
-            id: h.vodId,
-            index: String(h.episodeIndex || 0),
+        {history.map(({ entry: h, continuation }) => {
+          const { percent, index, position, nextEpisode } = continuation;
+          const href = buildWatchUrl({
+            sourceKey: h.sourceKey,
+            vodId: h.vodId,
+            index,
             title: h.title,
+            sourceUrl: h.sourceUrl,
+            position: position > 10 ? Math.floor(position) : undefined,
           });
-          if (h.sourceUrl) params.set('sourceUrl', h.sourceUrl);
-          if (h.playbackPosition > 5 && percent < 98) {
-            params.set('position', String(Math.floor(h.playbackPosition)));
-          }
           return (
             <Link
               key={h.id}
-              href={`/watch?${params.toString()}`}
+              href={href}
               className="group card flex gap-3 p-2.5 hover:border-accent/50 transition-all overflow-hidden"
             >
               <div className="relative w-14 h-20 rounded-md overflow-hidden bg-chip shrink-0">
@@ -136,19 +132,19 @@ export function ResumeStrip({ onOpenPicker }: { onOpenPicker?: () => void }) {
                     {h.title}
                   </p>
                   <p className="text-[11px] text-faint mt-0.5 truncate">
-                    {h.totalEpisodes > 1 ? `第 ${h.episodeIndex + 1}/${h.totalEpisodes} 集` : '正片'}
-                    {h.playbackPosition > 0 ? ` · ${formatTime(h.playbackPosition)}` : ''}
+                    {h.totalEpisodes > 1 ? `第 ${index + 1}/${h.totalEpisodes} 集` : '正片'}
+                    {position > 0 ? ` · ${formatTime(position)}` : ''}
                   </p>
                 </div>
                 <div className="space-y-1">
                   <div className="h-1.5 w-full rounded-full bg-chip overflow-hidden">
                     <div
                       className="h-full rounded-full bg-accent transition-[width]"
-                      style={{ width: `${Math.max(percent, 4)}%` }}
+                      style={{ width: `${percent}%` }}
                     />
                   </div>
                   <div className="flex items-center justify-between text-[10px] text-faint">
-                    <span>{percent >= 98 ? '已看完' : '点此继续'}</span>
+                    <span>{nextEpisode ? '看下一集' : '点此继续'}</span>
                     <span>{formatRelativeTime(h.timestamp)}</span>
                   </div>
                 </div>

@@ -152,15 +152,14 @@ function WatchContent() {
     [seriesSkipKey]
   );
 
-  useEffect(() => {
-    setDownloadRequest(null);
-    setWatchProgress({ position: 0, duration: 0, percent: 0 });
-  }, [currentUrl, sourceKey, vodId]);
-
   const currentIndex = useMemo(() => {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
     return indexParam;
   }, [episodes, indexParam]);
+  useEffect(() => {
+    setDownloadRequest(null);
+    setWatchProgress({ position: 0, duration: 0, percent: 0 });
+  }, [currentUrl, sourceKey, vodId, currentIndex]);
   const bookmarkOwner = verified && user?.role !== 'guest' ? user?.sub : undefined;
   const bookmarkKey = bookmarkOwner && sourceKey && vodId && episodes[currentIndex]
     ? watchBookmarkKey(bookmarkOwner, sourceKey, vodId, currentIndex) : null;
@@ -193,13 +192,6 @@ function WatchContent() {
     if (urlPos > 0) return urlPos;
     if (!vodId) return 0;
     const entry = await db.progress.get(progressKeyOf(sourceKey, vodId, currentIndex));
-    if (entry && entry.duration > 0) {
-      setWatchProgress({
-        position: entry.position,
-        duration: entry.duration,
-        percent: calcWatchPercent(entry.position, entry.duration),
-      });
-    }
     return entry?.position ?? 0;
   }, [searchParams, sourceKey, vodId, currentIndex]);
 
@@ -241,7 +233,7 @@ function WatchContent() {
       }
       if (vodId) {
         saveProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
-        updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration).catch(() => {});
+        updateHistoryProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
       }
       if (percent >= RECOMMEND_MIN_PERCENT) {
         recordWatchProgressSignal({
@@ -305,7 +297,7 @@ function WatchContent() {
     if (vodId) {
       clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
       if (watchProgress.duration > 0) {
-        updateHistoryProgress(sourceKey, vodId || currentUrl, watchProgress.duration, watchProgress.duration).catch(() => {});
+        updateHistoryProgress(sourceKey, vodId, currentIndex, watchProgress.duration, watchProgress.duration).catch(() => {});
       }
     }
     if (sleepTimer.mode === 'end_of_episode') {

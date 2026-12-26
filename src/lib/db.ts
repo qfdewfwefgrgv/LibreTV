@@ -271,41 +271,47 @@ export const MAX_SEARCH_HISTORY = 10;
 
 export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>): Promise<void> {
   const id = `${entry.sourceKey}_${entry.vodId}`;
-  const existing = await db.history.get(id);
-  const merged: HistoryEntry = {
-    ...existing,
-    ...entry,
-    id,
-    playbackPosition: entry.playbackPosition > 10 ? entry.playbackPosition : existing?.playbackPosition ?? 0,
-    duration: entry.duration || existing?.duration || 0,
-    timestamp: Date.now(),
-  };
-  await db.history.put(merged);
-  // 淘汰最旧记录
-  const count = await db.history.count();
-  if (count > MAX_HISTORY) {
-    const oldest = await db.history.orderBy('timestamp').limit(count - MAX_HISTORY).toArray();
-    await db.history.bulkDelete(oldest.map((o) => o.id));
-  }
+  await db.transaction('rw', db.history, async () => {
+    const existing = await db.history.get(id);
+    const sameEpisode = existing?.episodeIndex === entry.episodeIndex ? existing : undefined;
+    const hasProgress = entry.duration > 0 || entry.playbackPosition > 10;
+    await db.history.put({
+      ...existing,
+      ...entry,
+      id,
+      playbackPosition: hasProgress ? entry.playbackPosition : (sameEpisode?.playbackPosition ?? entry.playbackPosition),
+      duration: entry.duration || sameEpisode?.duration || 0,
+      timestamp: Date.now(),
+    });
+    const count = await db.history.count();
+    if (count > MAX_HISTORY) {
+      const oldest = await db.history.orderBy('timestamp').limit(count - MAX_HISTORY).primaryKeys();
+      await db.history.bulkDelete(oldest);
+    }
+  });
   notifyLocalDataChanged();
 }
 
 export async function updateHistoryProgress(
   sourceKey: string,
   vodId: string,
+  episodeIndex: number,
   position: number,
   duration: number
 ): Promise<void> {
   const id = `${sourceKey}_${vodId}`;
-  const existing = await db.history.get(id);
-  if (!existing) return;
-  if (Math.abs(existing.playbackPosition - position) < 2 && Math.abs(existing.duration - duration) < 2) return;
-  await db.history.update(id, {
-    playbackPosition: position,
-    duration,
-    timestamp: Date.now(),
+  const updated = await db.transaction('rw', db.history, async () => {
+    const existing = await db.history.get(id);
+    if (!existing || existing.episodeIndex !== episodeIndex) return false;
+    if (Math.abs(existing.playbackPosition - position) < 2 && Math.abs(existing.duration - duration) < 2) return false;
+    await db.history.update(id, {
+      playbackPosition: position,
+      duration,
+      timestamp: Date.now(),
+    });
+    return true;
   });
-  notifyLocalDataChanged();
+  if (updated) notifyLocalDataChanged();
 }
 
 export async function removeHistory(sourceKey: string, vodId: string): Promise<void> {

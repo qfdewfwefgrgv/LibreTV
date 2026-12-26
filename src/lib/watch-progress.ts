@@ -27,6 +27,24 @@ export function calcWatchPercent(position: number, duration: number): number {
   return Math.max(0, Math.min(99, Math.round(raw)));
 }
 
+export function getWatchContinuation({
+  episodeIndex, totalEpisodes, playbackPosition, duration,
+}: {
+  episodeIndex: number;
+  totalEpisodes: number;
+  playbackPosition: number;
+  duration: number;
+}): { index: number; position: number; percent: number; nextEpisode: boolean } | null {
+  const percent = calcWatchPercent(playbackPosition, duration);
+  const index = Number.isSafeInteger(episodeIndex) && episodeIndex >= 0 ? episodeIndex : 0;
+  if (percent < 100) {
+    const position = Number.isFinite(playbackPosition) ? Math.max(0, playbackPosition) : 0;
+    return { index, position, percent, nextEpisode: false };
+  }
+  if (index + 1 >= totalEpisodes) return null;
+  return { index: index + 1, position: 0, percent: 0, nextEpisode: true };
+}
+
 /** 读取某个离线已下载影片的观看进度（兼容旧版纯秒数格式） */
 export function readOfflineFileProgress(id: string): OfflineFileProgress {
   if (typeof window === 'undefined' || !id) return { position: 0, duration: 0, percent: 0 };
