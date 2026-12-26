@@ -161,7 +161,7 @@ const GAMES: GameDef[] = [
   { id: 'minesweeper', name: '扫雷',     emoji: '💣', desc: '三档经典难度 · 数字和弦快排 · 挖雷/插旗一键切换 + 最佳用时纪录', accent: '#DC2626', category: 'casual', status: 'live', Renderer: Minesweeper, tags: ['扫雷', '快排', '益智'], rating: 8.4, heat: 82000 },
   { id: 'gomoku',     name: '五子棋',    emoji: '⚫', desc: '榧木棋盘 · 三档 AI（跳活三/双三识别）· 手数显示 + 防误触落子', accent: '#D4A574', category: 'casual', status: 'live', Renderer: Gomoku, tags: ['棋类', '双人', 'AI'], rating: 8.8, heat: 98000 },
   { id: 'beanprincess', name: '豆公主', emoji: '👸', desc: '外链 H5 小游戏，内嵌即玩，可全屏', accent: '#EC4899', category: 'casual', status: 'live', Renderer: () => <ExternalGame src="https://h5.metaapp.cn/online/h5/BUsvkkbBiAq2pF2Ttx4j/1.0.2/6/index.html" title="豆公主" />, tags: ['换装', '童话', 'H5'], rating: 8.6, heat: 84000 },
-  { id: 'chess',      name: '国际象棋',  emoji: '♟️', desc: '完整走法 + 将军将死判定，Alpha-Beta AI 对弈', accent: '#B45309', category: 'casual', status: 'live', Renderer: Chess, tags: ['国际象棋', 'AI', '策略'], rating: 8.3, heat: 71000 },
+  { id: 'chess',      name: '国际象棋',  emoji: '♟️', desc: '胡桃木锦标赛棋盘 · 完整王车易位/吃过路兵/自选升变 · 三档 AI + 4 道经典战术将杀题', accent: '#B45309', category: 'casual', status: 'live', Renderer: Chess, tags: ['国际象棋', '战术题', '三档AI'], rating: 8.9, heat: 96000 },
   { id: 'xiangqi',    name: '中国象棋',  emoji: '🀄', desc: '雕木交叉点棋盘 · 三档 AI + 提示悔棋 · 内置 6 局经典残局闯关', accent: '#B3261E', category: 'casual', status: 'live', Renderer: Xiangqi, tags: ['中国象棋', '残局闯关', 'AI'], rating: 9.0, heat: 126000 },
 
   // —— 跑酷 ——
