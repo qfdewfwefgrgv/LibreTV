@@ -3,7 +3,7 @@ import type { SourceConfig } from './types';
 // 仅类型引入：store.ts 运行时会引用本模块，反向只取类型不会形成运行时循环
 import type { LiveProbeEntry } from './store';
 import { PERSIST_KEY, flushPendingPersist } from './persist-storage';
-import type { WatchBookmarkGroup } from './watch-bookmarks';
+import { makeBookmarkItem, parseLegacyBookmarkKey, type WatchBookmarkGroup, type WatchBookmarkItem } from './watch-bookmarks';
 
 /**
  * IndexedDB 持久化（替代旧版 localStorage 数据库）：
@@ -182,7 +182,7 @@ export const db = new Dexie('libretv') as Dexie & {
   downloadChunks: EntityTable<DownloadChunkEntry, 'key'>;
   favorites: EntityTable<FavoriteEntry, 'id'>;
   syncTombstones: EntityTable<SyncTombstoneEntry, 'key'>;
-  watchBookmarks: EntityTable<WatchBookmarkGroup, 'key'>;
+  watchBookmarkItems: EntityTable<WatchBookmarkItem, 'key'>;
 };
 
 db.version(1).stores({
@@ -231,6 +231,20 @@ db.version(8).stores({
 });
 db.version(9).stores({
   watchBookmarks: 'key',
+});
+db.version(10).stores({
+  watchBookmarkItems: 'key, ownerId, episodeKey',
+}).upgrade(async (tx) => {
+  const legacy = tx.table<WatchBookmarkGroup>('watchBookmarks');
+  for (const group of await legacy.toArray()) {
+    const target = parseLegacyBookmarkKey(group.key);
+    if (!target || !Array.isArray(group.bookmarks)) continue;
+    // 旧版无写入时间，迁移记录优先级低于云端已存在的书签和删除记录。
+    await tx.table<WatchBookmarkItem>('watchBookmarkItems').bulkPut(
+      group.bookmarks.map((bookmark) => makeBookmarkItem(target.ownerId, target, bookmark, '', 1, true)),
+    );
+  }
+  await legacy.clear();
 });
 
 /** 本地账号数据变更事件：cloud-sync 监听后防抖推送（db.ts 不反向依赖云同步模块） */

@@ -248,11 +248,11 @@ export const api = {
   syncPull: () => request<{ success: boolean; rows: SyncRow[] }>('/api/sync'),
 
   /** 账号云同步：提交本地全量快照，服务端 LWW 合并后返回合并结果 */
-  syncPush: (changes: SyncChange[]) =>
-    request<{ success: boolean; rows: SyncRow[]; error?: string }>('/api/sync', {
+  syncPush: (changes: SyncChange[], userId: string) =>
+    request<{ success: boolean; rows: SyncRow[]; bookmarkSync?: boolean; error?: string }>('/api/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ changes }),
+      body: JSON.stringify({ changes, userId }),
     }),
 
   /** 用户管理（仅管理员/开发者） */

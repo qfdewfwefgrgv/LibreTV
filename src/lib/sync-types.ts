@@ -7,9 +7,9 @@
  * 冲突用最后写入者胜（LWW）：比较 updatedAt，删除以 deleted 墓碑表示。
  */
 
-export type SyncKind = 'history' | 'favorite' | 'progress' | 'search' | 'settings' | 'game';
+export type SyncKind = 'history' | 'favorite' | 'progress' | 'search' | 'settings' | 'game' | 'bookmark';
 
-export const SYNC_KINDS: SyncKind[] = ['history', 'favorite', 'progress', 'search', 'settings', 'game'];
+export const SYNC_KINDS: SyncKind[] = ['history', 'favorite', 'progress', 'search', 'settings', 'game', 'bookmark'];
 
 export interface SyncChange {
   kind: SyncKind;
@@ -38,6 +38,7 @@ export const SYNC_LIMITS: Record<SyncKind, number> = {
   search: 10,
   settings: 1,
   game: 20,
+  bookmark: 500,
 };
 
 /** 墓碑保留期：超过后服务端清理，避免删除记录无限增长 */

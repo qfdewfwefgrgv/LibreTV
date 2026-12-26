@@ -88,6 +88,9 @@ function WatchContent() {
   const vodId = searchParams.get('id') || '';
   const directUrl = searchParams.get('url') || '';
   const titleParam = searchParams.get('title') || '';
+  const bookmarkParam = searchParams.get('bookmark');
+  const parsedBookmark = bookmarkParam && /^\d+$/.test(bookmarkParam) ? Number(bookmarkParam) : null;
+  const bookmarkStart = parsedBookmark !== null && Number.isSafeInteger(parsedBookmark) ? parsedBookmark : undefined;
   const indexParam = parseInt(searchParams.get('index') || '0', 10) || 0;
 
   const [reversed, setReversed] = useState(false);
@@ -158,9 +161,9 @@ function WatchContent() {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
     return indexParam;
   }, [episodes, indexParam]);
-  const bookmarkKey = verified && user?.sub && user.role !== 'guest' && sourceKey && vodId && episodes[currentIndex]
-    ? watchBookmarkKey(user.sub, sourceKey, vodId, currentIndex)
-    : null;
+  const bookmarkOwner = verified && user?.role !== 'guest' ? user?.sub : undefined;
+  const bookmarkKey = bookmarkOwner && sourceKey && vodId && episodes[currentIndex]
+    ? watchBookmarkKey(bookmarkOwner, sourceKey, vodId, currentIndex) : null;
 
   const goEpisode = useCallback(
     (index: number) => {
@@ -168,6 +171,7 @@ function WatchContent() {
       sp.set('index', String(index));
       sp.set('url', episodes[index] || directUrl);
       sp.delete('position');
+      sp.delete('bookmark');
       router.replace(`/watch?${sp.toString()}`, { scroll: false });
     },
     [router, searchParams, episodes, directUrl]
@@ -504,6 +508,7 @@ function WatchContent() {
                   onTimeUpdate={handleProgress}
                   onPause={handleProgress}
                   positionControlsRef={positionControlsRef}
+                  bookmarkStart={bookmarkStart}
                   onEnded={handleEnded}
                   onQuality={(height) => {
                     // 播放实测是最权威的画质来源，回写后搜索列表里该「源 + 影片」直接显示
@@ -646,8 +651,15 @@ function WatchContent() {
               </label>
             </div>
 
-            {bookmarkKey && (
-              <WatchBookmarks key={bookmarkKey} bookmarkKey={bookmarkKey} positionControlsRef={positionControlsRef} />
+            {bookmarkKey && bookmarkOwner && (
+              <WatchBookmarks
+                key={bookmarkKey}
+                bookmarkKey={bookmarkKey}
+                ownerId={bookmarkOwner}
+                target={{ sourceKey, vodId, index: currentIndex }}
+                title={videoTitle}
+                positionControlsRef={positionControlsRef}
+              />
             )}
 
             {sleepPanelOpen && (

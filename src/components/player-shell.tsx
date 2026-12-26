@@ -65,6 +65,7 @@ interface PlayerShellProps {
   onEnded?: () => void;
   onPause?: (position: number, duration: number) => void;
   positionControlsRef?: RefObject<PlayerPositionControls | null>;
+  bookmarkStart?: number;
   /**
    * 实测画质（视频高度，像素）。
    * 单码率 m3u8 / 直链的分辨率只能等解码后才知道，播放一次后回写缓存，
@@ -90,6 +91,7 @@ export function PlayerShell({
   onEnded,
   onPause,
   positionControlsRef,
+  bookmarkStart,
   onQuality,
   onRequestSwitchSource,
 }: PlayerShellProps) {
@@ -109,12 +111,12 @@ export function PlayerShell({
   // 始终持有最新 props/回调，避免重建播放器
   const propsRef = useRef({
     url, title, adFilter, autoplayNext, episodeKey, nextUrl, nextEpisodeKey,
-    introSkipSec, outroSkipSec,
+    introSkipSec, outroSkipSec, bookmarkStart,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
   });
   propsRef.current = {
     url, title, adFilter, autoplayNext, episodeKey, nextUrl, nextEpisodeKey,
-    introSkipSec, outroSkipSec,
+    introSkipSec, outroSkipSec, bookmarkStart,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
   };
 
@@ -199,6 +201,18 @@ export function PlayerShell({
     });
   };
 
+  const seekToBookmark = (video: HTMLVideoElement, seconds: number | undefined) => {
+    if (seconds === undefined || !Number.isFinite(video.duration)
+      || !Number.isFinite(seconds) || seconds < 0 || seconds >= video.duration) return false;
+    video.currentTime = seconds;
+    const p = propsRef.current;
+    if (shouldTriggerOutroSkip({
+      currentTime: seconds, duration: video.duration, outroSkipSec: p.outroSkipSec,
+      autoplayNext: p.autoplayNext, hasNextEpisode: Boolean(p.nextUrl),
+    })) outroSkippedRef.current = true;
+    return true;
+  };
+
   /**
    * 初始化/切换 HLS。allowProxyFallback：直连致命网络错误（CORS/防盗链/分片被拒）时，
    * 自动改走同源 cookie 鉴权的 /api/proxy 重试一次。
@@ -223,23 +237,27 @@ export function PlayerShell({
 
       restoreInFlight = true;
       try {
-        const saved = (await propsRef.current.getRestorePosition?.()) ?? 0;
-        if (restoredRef.current || hlsRef.current !== hls) return;
-        const currentDuration = artRef.current?.duration || video.duration || duration;
         let prefetchAnchor = video.currentTime;
-        const startDecision = resolveStartPositionWithIntroSkip({
-          savedPosition: saved,
-          introSkipSec: propsRef.current.introSkipSec ?? 0,
-          duration: currentDuration,
-        });
-        if (startDecision.position > 0) {
-          if (artRef.current) artRef.current.currentTime = startDecision.position;
-          prefetchAnchor = startDecision.position;
-          showHint(
-            startDecision.reason === 'intro_skip'
-              ? `已自动跳过片头 ${formatTime(startDecision.position)}`
-              : `已从 ${formatTime(startDecision.position)} 继续播放`
-          );
+        if (seekToBookmark(video, propsRef.current.bookmarkStart)) {
+          prefetchAnchor = video.currentTime;
+        } else {
+          const saved = (await propsRef.current.getRestorePosition?.()) ?? 0;
+          if (restoredRef.current || hlsRef.current !== hls) return;
+          const currentDuration = artRef.current?.duration || video.duration || duration;
+          const startDecision = resolveStartPositionWithIntroSkip({
+            savedPosition: saved,
+            introSkipSec: propsRef.current.introSkipSec ?? 0,
+            duration: currentDuration,
+          });
+          if (startDecision.position > 0) {
+            if (artRef.current) artRef.current.currentTime = startDecision.position;
+            prefetchAnchor = startDecision.position;
+            showHint(
+              startDecision.reason === 'intro_skip'
+                ? `已自动跳过片头 ${formatTime(startDecision.position)}`
+                : `已从 ${formatTime(startDecision.position)} 继续播放`
+            );
+          }
         }
         restoredRef.current = true;
         restoreCleanupRef.current?.();
@@ -423,10 +441,7 @@ export function PlayerShell({
       positionControlsRef.current = {
         getPosition: () => videoIsReady() ? art.video.currentTime : null,
         seek: (seconds) => {
-          if (!videoIsReady() || !Number.isFinite(seconds) || seconds < 0 || seconds >= art.video.duration) {
-            return false;
-          }
-          art.currentTime = seconds;
+          if (!videoIsReady() || !seekToBookmark(art.video, seconds)) return false;
           restoredRef.current = true;
           restoreCleanupRef.current?.();
           restoreCleanupRef.current = null;
@@ -452,6 +467,9 @@ export function PlayerShell({
     art.video?.addEventListener('resize', reportVideoHeight);
 
     art.on('video:loadedmetadata', () => {
+      if (!hlsRef.current && !restoredRef.current && seekToBookmark(art.video, propsRef.current.bookmarkStart)) {
+        restoredRef.current = true;
+      }
       // ArtPlayer 运行时支持 title 选项（类型定义未覆盖），用于界面标题展示
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any

@@ -4,15 +4,22 @@ import { useId, useState, type FormEvent, type RefObject } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '@/lib/db';
 import { formatTime } from '@/lib/utils';
-import { upsertWatchBookmark, WATCH_BOOKMARK_LIMIT, WATCH_BOOKMARK_NOTE_LIMIT } from '@/lib/watch-bookmarks';
+import { WATCH_BOOKMARK_LIMIT, WATCH_BOOKMARK_NOTE_LIMIT, type WatchBookmarkTarget } from '@/lib/watch-bookmarks';
+import { deleteWatchBookmark, saveWatchBookmark } from '@/lib/watch-bookmark-store';
 import type { PlayerPositionControls } from './player-shell';
 import { useToast } from './toast';
 
 export function WatchBookmarks({
   bookmarkKey,
+  ownerId,
+  target,
+  title,
   positionControlsRef,
 }: {
   bookmarkKey: string;
+  ownerId: string;
+  target: WatchBookmarkTarget;
+  title: string;
   positionControlsRef: RefObject<PlayerPositionControls | null>;
 }) {
   const { toast } = useToast();
@@ -21,7 +28,8 @@ export function WatchBookmarks({
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const bookmarks = useLiveQuery(
-    () => db.watchBookmarks.get(bookmarkKey).then((group) => group?.bookmarks ?? []).catch(() => null),
+    () => db.watchBookmarkItems.where('episodeKey').equals(bookmarkKey).filter((item) => !item.deleted)
+      .sortBy('seconds').catch(() => null),
     [bookmarkKey],
   );
 
@@ -36,18 +44,14 @@ export function WatchBookmarks({
 
     setSaving(true);
     try {
-      const saved = await db.transaction('rw', db.watchBookmarks, async () => {
-        const group = await db.watchBookmarks.get(bookmarkKey);
-        const next = upsertWatchBookmark(group?.bookmarks ?? [], position, note);
-        if (!next) return false;
-        await db.watchBookmarks.put({ key: bookmarkKey, bookmarks: next });
-        return true;
-      });
-      if (saved) {
+      const result = await saveWatchBookmark(ownerId, target, position, note, title);
+      if (result === 'saved') {
         setNote('');
         toast(`已记录 ${formatTime(position)}`, 'success');
-      } else {
+      } else if (result === 'limit') {
         toast(`每集最多保留 ${WATCH_BOOKMARK_LIMIT} 个书签，请先删除一个`, 'info');
+      } else {
+        toast('当前点播源无法记录此书签', 'error');
       }
     } catch {
       toast('当前设备无法保存书签', 'error');
@@ -56,15 +60,9 @@ export function WatchBookmarks({
     }
   }
 
-  async function remove(seconds: number) {
+  async function remove(key: string) {
     try {
-      await db.transaction('rw', db.watchBookmarks, async () => {
-        const group = await db.watchBookmarks.get(bookmarkKey);
-        if (!group) return;
-        const remaining = group.bookmarks.filter((bookmark) => bookmark.seconds !== seconds);
-        if (remaining.length) await db.watchBookmarks.put({ key: bookmarkKey, bookmarks: remaining });
-        else await db.watchBookmarks.delete(bookmarkKey);
-      });
+      await deleteWatchBookmark(ownerId, key);
     } catch {
       toast('书签删除失败，请重试', 'error');
     }
@@ -100,11 +98,11 @@ export function WatchBookmarks({
               </button>
             </form>
             {bookmarks?.length === 0 && (
-              <p className="mt-2 text-xs text-muted">书签仅保存在当前设备，点击时间即可跳转。</p>
+              <p className="mt-2 text-xs text-muted">书签随账号同步，点击时间即可跳转。</p>
             )}
             {bookmarks && bookmarks.length > 0 && (
               <ul className="mt-2 max-h-56 divide-y divide-line overflow-y-auto">
-                {bookmarks.map(({ seconds, note: savedNote }) => (
+                {bookmarks.map(({ key, seconds, note: savedNote }) => (
                   <li key={seconds} className="flex items-center gap-2 py-1">
                     <button
                       type="button"
@@ -122,7 +120,7 @@ export function WatchBookmarks({
                       type="button"
                       className="btn-ghost btn-sm shrink-0 text-muted"
                       aria-label={`删除 ${formatTime(seconds)} 的书签`}
-                      onClick={() => void remove(seconds)}
+                      onClick={() => void remove(key)}
                     >
                       删除
                     </button>

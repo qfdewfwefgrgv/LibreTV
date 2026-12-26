@@ -7,6 +7,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
 import { Icon } from '@/components/icon';
+import { BookmarkLibrary } from '@/components/bookmark-library';
 import { SmartImage } from '@/components/smart-image';
 import { EmptyState, LoadingState } from '@/components/states';
 import { useAuth } from '@/components/auth';
@@ -54,12 +55,13 @@ import { recordMemory } from '@/lib/user-memory';
  * 与既有口径一致：下载 / 收藏 / 历史属账号数据，未登录不展示内容只给登录入口。
  */
 
-type TabKey = 'files' | 'favorites' | 'history';
+type TabKey = 'files' | 'favorites' | 'history' | 'bookmarks';
 
-const TABS: { key: TabKey; label: string; icon: 'download' | 'film' | 'clock' }[] = [
+const TABS: { key: TabKey; label: string; icon: 'download' | 'film' | 'clock' | 'book' }[] = [
   { key: 'files', label: '已下载', icon: 'download' },
   { key: 'favorites', label: '收藏', icon: 'film' },
   { key: 'history', label: '观看历史', icon: 'clock' },
+  { key: 'bookmarks', label: '片段书签', icon: 'book' },
 ];
 
 function formatBytes(bytes: number): string {
@@ -87,7 +89,8 @@ export default function DownloadsPage() {
 function DownloadsContent() {
   const { checked, verified, user, openLogin } = useAuth();
   const ownerId = downloadAccountId(verified, user);
-  const [tab, setTab] = useState<TabKey>('files');
+  const [selectedTab, setTab] = useState<TabKey>('files');
+  const tab = selectedTab === 'bookmarks' && !ownerId ? 'files' : selectedTab;
 
   const favorites = useLiveQuery(() => db.favorites.orderBy('addedAt').reverse().toArray(), []);
   const history = useLiveQuery(() => db.history.orderBy('timestamp').reverse().limit(100).toArray(), []);
@@ -117,7 +120,7 @@ function DownloadsContent() {
               aria-label="片库分区"
               className="flex items-center gap-1 rounded-xl border border-line bg-card p-1 mb-4"
             >
-              {TABS.map((t) => {
+              {TABS.filter((t) => t.key !== 'bookmarks' || ownerId).map((t) => {
                 const active = tab === t.key;
                 return (
                   <button
@@ -131,7 +134,7 @@ function DownloadsContent() {
                       active ? 'bg-chip text-accent font-medium' : 'text-muted hover:text-content'
                     )}
                   >
-                    <Icon name={t.icon} className="h-4 w-4 shrink-0" />
+                    <Icon name={t.icon} className="hidden h-4 w-4 shrink-0 sm:block" />
                     <span className="whitespace-nowrap">{t.label}</span>
                   </button>
                 );
@@ -148,6 +151,7 @@ function DownloadsContent() {
             )}
             {tab === 'favorites' && <FavoritesTab favorites={favorites} />}
             {tab === 'history' && <HistoryTab history={history} />}
+            {tab === 'bookmarks' && ownerId && <BookmarkLibrary key={ownerId} ownerId={ownerId} />}
           </>
         )}
       </main>

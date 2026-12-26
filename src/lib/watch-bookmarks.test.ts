@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { upsertWatchBookmark, WATCH_BOOKMARK_LIMIT, WATCH_BOOKMARK_NOTE_LIMIT, watchBookmarkKey } from './watch-bookmarks';
+import { parseBookmarkItemId, parseLegacyBookmarkKey, upsertWatchBookmark, WATCH_BOOKMARK_LIMIT, WATCH_BOOKMARK_NOTE_LIMIT, watchBookmarkKey } from './watch-bookmarks';
 
 describe('watch bookmarks', () => {
   it('isolates accounts, sources and episodes, including IDs with separators', () => {
@@ -7,6 +7,16 @@ describe('watch bookmarks', () => {
     expect(key).not.toBe(watchBookmarkKey('two', 'a:b', 'c', 0));
     expect(key).not.toBe(watchBookmarkKey('one', 'a', 'b:c', 0));
     expect(key).not.toBe(watchBookmarkKey('one', 'a:b', 'c', 1));
+  });
+
+  it('retains the owner when migrating local keys and validates sync item identities', () => {
+    const key = watchBookmarkKey('owner', 'source:1', 'vod:2', 3);
+    const target = { sourceKey: 'source:1', vodId: 'vod:2', index: 3 };
+    expect(parseLegacyBookmarkKey(key)).toEqual({ ownerId: 'owner', ...target });
+    expect(parseLegacyBookmarkKey('broken index')).toBeNull();
+    expect(parseBookmarkItemId('["source:1","vod:2",3,0]')).toEqual({ ...target, seconds: 0 });
+    expect(parseBookmarkItemId('["source:1","vod:2",3,-1]')).toBeNull();
+    expect(parseBookmarkItemId('["source:1", "vod:2",3,0]')).toBeNull();
   });
 
   it('sorts bookmarks and preserves an existing note when saving the same second without one', () => {

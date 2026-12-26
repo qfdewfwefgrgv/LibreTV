@@ -94,4 +94,49 @@ describe('/api/sync', () => {
     const getBody = (await getRes.json()) as { success: boolean; rows: { kind: string; itemId: string }[] };
     expect(getBody.rows).toHaveLength(2);
   });
+
+  it('两台设备分别添加书签，离线删除同步后较旧的记录不会复活', async () => {
+    const userId = 'bookmarks-two-devices';
+    const firstDevice = cookieFor('user', userId);
+    const secondDevice = cookieFor('user', userId);
+    const now = Date.now();
+    const first = {
+      kind: 'bookmark', itemId: JSON.stringify(['catalog', 'series', 0, 0]),
+      data: JSON.stringify({ title: '剧集', note: '开场' }), updatedAt: now,
+    };
+    const second = { ...first, itemId: JSON.stringify(['catalog', 'series', 0, 25]), updatedAt: now + 1 };
+    expect((await push({ userId, changes: [first] }, firstDevice)).status).toBe(200);
+    const merged = await (await push({ userId, changes: [second] }, secondDevice)).json();
+    expect(merged.bookmarkSync).toBe(true);
+    expect(merged.rows.map((row: { itemId: string }) => row.itemId)).toEqual([second.itemId, first.itemId]);
+
+    const removed = { ...first, deleted: true, data: '', updatedAt: now + 2 };
+    expect((await push({ userId, changes: [removed] }, firstDevice)).status).toBe(200);
+    const restored = await (await push({ userId, changes: [first] }, secondDevice)).json();
+    expect(restored.rows.find((row: { itemId: string }) => row.itemId === first.itemId)).toMatchObject({
+      deleted: true, updatedAt: now + 2,
+    });
+    expect(restored.rows.find((row: { itemId: string }) => row.itemId === second.itemId)?.deleted).toBe(false);
+  });
+
+  it('写入时校验当前账号，长片源 ID 按原值保存，错误书签不会进入同步', async () => {
+    const userId = 'bookmark-owner';
+    const cookie = cookieFor('user', userId);
+    const bookmark = {
+      kind: 'bookmark', itemId: JSON.stringify(['source', 'id'.repeat(110), 2, 60]),
+      data: JSON.stringify({ title: '影片', note: '片段' }), updatedAt: Date.now(),
+    };
+    const changes = [bookmark, { ...bookmark, itemId: 'invalid' }];
+    expect((await push({ userId: 'another-account', changes }, cookie)).status).toBe(409);
+    expect((await push({ changes }, cookie)).status).toBe(400);
+    const result = await (await push({ userId, changes }, cookie)).json();
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]).toMatchObject({
+      kind: bookmark.kind, itemId: bookmark.itemId, updatedAt: bookmark.updatedAt,
+    });
+    expect(JSON.parse(result.rows[0].data)).toEqual(JSON.parse(bookmark.data));
+
+    const other = await (await push({ userId: 'another-account', changes: [] }, cookieFor('user', 'another-account'))).json();
+    expect(other.rows).toEqual([]);
+  });
 });

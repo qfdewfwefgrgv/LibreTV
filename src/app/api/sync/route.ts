@@ -3,6 +3,7 @@ import { sessionIdentityFromRequest } from '@/lib/auth';
 import { isCrossSiteWrite } from '@/lib/session-attach';
 import { listUserSync, mergeUserSync } from '@/lib/account-db';
 import { isSyncKind, type SyncChange } from '@/lib/sync-types';
+import { parseBookmarkDetails, parseBookmarkItemId } from '@/lib/watch-bookmarks';
 
 export const runtime = 'nodejs';
 
@@ -29,11 +30,19 @@ function validChanges(raw: unknown): SyncChange[] {
     if (!item || typeof item !== 'object') continue;
     const c = item as Record<string, unknown>;
     if (!isSyncKind(c.kind)) continue;
-    const itemId = String(c.itemId ?? '').trim().slice(0, 200);
+    const itemId = c.kind === 'bookmark' && typeof c.itemId === 'string'
+      ? c.itemId
+      : String(c.itemId ?? '').trim().slice(0, 200);
     const updatedAt = Math.floor(Number(c.updatedAt));
     if (!itemId || !Number.isFinite(updatedAt) || updatedAt <= 0) continue;
-    const data = typeof c.data === 'string' ? c.data : '';
+    let data = typeof c.data === 'string' ? c.data : '';
     if (data.length > MAX_ITEM_DATA_CHARS) continue;
+    if (c.kind === 'bookmark') {
+      if (!parseBookmarkItemId(itemId)) continue;
+      const details = c.deleted ? null : parseBookmarkDetails(data);
+      if (!c.deleted && !details) continue;
+      data = details ? JSON.stringify(details) : '';
+    }
     out.push({
       kind: c.kind,
       itemId,
@@ -77,16 +86,23 @@ export async function POST(req: Request) {
   if (Buffer.byteLength(rawText, 'utf8') > MAX_BODY_BYTES) {
     return NextResponse.json({ success: false, error: '同步数据过大，单次提交上限 2MB' }, { status: 413 });
   }
-  let body: { changes?: unknown };
+  let body: { changes?: unknown; userId?: unknown };
   try {
-    body = JSON.parse(rawText) as { changes?: unknown };
+    body = JSON.parse(rawText) as typeof body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('invalid body');
   } catch {
     return NextResponse.json({ success: false, error: '请求格式不正确' }, { status: 400 });
   }
+  if (body.userId !== undefined && body.userId !== identity!.sub) {
+    return NextResponse.json({ success: false, error: '登录账号已切换，请重新同步' }, { status: 409 });
+  }
   try {
     const changes = validChanges(body.changes);
+    if (body.userId === undefined && changes.some((change) => change.kind === 'bookmark')) {
+      return NextResponse.json({ success: false, error: '书签同步需要当前账号标识' }, { status: 400 });
+    }
     const rows = mergeUserSync(identity!.sub, changes);
-    return NextResponse.json({ success: true, rows });
+    return NextResponse.json({ success: true, rows, bookmarkSync: true });
   } catch (err) {
     return NextResponse.json(
       { success: false, error: err instanceof Error ? err.message : '同步失败' },

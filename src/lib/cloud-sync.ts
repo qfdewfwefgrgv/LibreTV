@@ -15,6 +15,7 @@ import { useAppStore } from './store';
 import { SYNC_TOMBSTONE_TTL_MS, type SyncChange, type SyncKind, type SyncRow } from './sync-types';
 import { WATCH_SKIP_CHANGED_EVENT, WATCH_SKIP_STORAGE_KEY } from './watch-skip';
 import { USER_MEMORY_CHANGED_EVENT, USER_MEMORY_STORAGE_KEY } from './user-memory';
+import { applyBookmarkRows, BOOKMARK_CHANGED_EVENT, BOOKMARK_SYNC_BATCH, collectBookmarkSnapshot } from './watch-bookmark-store';
 
 /**
  * 账号云同步引擎：
@@ -477,27 +478,38 @@ export async function syncNow(): Promise<boolean> {
     pendingPush = true;
     return false;
   }
+  const userId = identity.userId;
   syncing = true;
   pendingPush = false;
   useSyncStore.getState().patch({ state: 'syncing', error: null });
   try {
     // 换账号：先清空本机账号数据，避免上一位用户的收藏/历史混入当前账号
     const lastUser = lsGet(SYNC_USER_KEY);
-    if (lastUser && lastUser !== identity.userId) {
+    if (lastUser && lastUser !== userId) {
       await resetLocalUserData();
     }
-    lsSet(SYNC_USER_KEY, identity.userId);
+    if (identity?.userId !== userId) return false;
+    lsSet(SYNC_USER_KEY, userId);
 
     // 采样时间在读取本地快照之前：之后新写入的记录不会被本次服务端快照误删
     const snapshotAt = Date.now();
-    const changes = await collectLocalChanges();
-    const res = await api.syncPush(changes);
+    const [localChanges, bookmarks] = await Promise.all([collectLocalChanges(), collectBookmarkSnapshot(userId)]);
+    if (identity?.userId !== userId) return false;
+    const changes = [...bookmarks.changes, ...localChanges];
+    const res = await api.syncPush(changes, userId);
+    if (identity?.userId !== userId) return false;
     if (!res?.success || !Array.isArray(res.rows)) throw new Error(res?.error || '同步失败');
     // 提交了数据却收到空结果，说明服务端异常：宁可报错也不能按空结果清空本地
-    if (res.rows.length === 0 && changes.length > 0) throw new Error('服务端未返回同步结果');
+    if (res.rows.length === 0 && (localChanges.some((change) => !change.deleted)
+      || (!res.bookmarkSync && bookmarks.changes.length > 0))) throw new Error('服务端未返回同步结果');
 
     applyingRemote = true;
     try {
+      if (res.bookmarkSync) {
+        await applyBookmarkRows(userId, res.rows, bookmarks);
+        if (bookmarks.changes.length === BOOKMARK_SYNC_BATCH) pendingPush = true;
+      }
+      if (identity?.userId !== userId) return false;
       await applyServerRows(res.rows, snapshotAt);
     } finally {
       applyingRemote = false;
@@ -508,6 +520,7 @@ export async function syncNow(): Promise<boolean> {
     useSyncStore.getState().patch({ state: 'synced', lastSyncAt: now, error: null });
     return true;
   } catch (err) {
+    if (identity?.userId !== userId) return false;
     const message = err instanceof Error ? err.message : '同步失败';
     useSyncStore.getState().patch({ state: 'error', error: message });
     return false;
@@ -573,6 +586,7 @@ export function startCloudSyncWatchers(): void {
     if (applyingRemote) return;
     requestSync();
   });
+  window.addEventListener(BOOKMARK_CHANGED_EVENT, () => requestSync());
 
   window.addEventListener(WATCH_SKIP_CHANGED_EVENT, () => {
     if (applyingRemote) return;
@@ -611,6 +625,7 @@ export function startCloudSyncWatchers(): void {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') void pullIfStale();
   });
+  window.addEventListener('online', () => requestSync());
 }
 
 /** 供调试 / 测试：重置模块内状态（生产代码不调用） */
