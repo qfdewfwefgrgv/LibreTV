@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { cmsRequestHeaders, parseDetail, parseDetailPageHtml } from '@/lib/cms-parser';
+import { guardAntiHotlink } from '@/lib/anti-hotlink';
 import { enforceDosGuard } from '@/lib/dos-guard';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
@@ -26,6 +27,8 @@ function parseSource(raw: string | null): SourceConfig | null {
  * 拿不到播放地址时（部分源需要爬详情页）降级到 detail 页 HTML 提取。
  */
 export async function GET(req: Request) {
+  const hotlinkDenied = guardAntiHotlink(req);
+  if (hotlinkDenied) return hotlinkDenied;
   const dosDenied = enforceDosGuard(req, 'search');
   if (dosDenied) return dosDenied;
 

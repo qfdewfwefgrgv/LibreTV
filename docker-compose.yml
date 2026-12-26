@@ -16,7 +16,7 @@ services:
       # 客户端安装包：放到宿主机 ./client-dist，容器内只读提供下载
       - ./client-dist:/app/client-dist:ro
     environment:
-      - 'DEFAULT_SOURCES=[{"name":"百度资源","url":"https://api.apibdzy.com/api.php/provide/vod"},{"name":"红牛资源","url":"https://www.hongniuzy2.com/api.php/provide/vod"},{"name":"光速资源","url":"https://api.guangsuapi.com/api.php/provide/vod"},{"name":"虎牙资源","url":"https://www.huyaapi.com/api.php/provide/vod"},{"name":"淘片资源","url":"https://taopianapi.com/cjapi/mc10/vod/json.html"},{"name":"奇艺资源","url":"https://www.iqiyizyapi.com/api.php/provide/vod"},{"name":"火狐资源","url":"https://hhzyapi.com/api.php/provide/vod"},{"name":"金鹰资源","url":"https://jinyingzy.com/api.php/provide/vod"}]'
+      - 'DEFAULT_SOURCES=[{"name":"百度资源","url":"https://api.apibdzy.com/api.php/provide/vod"},{"name":"红牛资源","url":"https://www.hongniuzy2.com/api.php/provide/vod"},{"name":"光速资源","url":"https://api.guangsuapi.com/api.php/provide/vod"},{"name":"虎牙资源","url":"https://www.huyaapi.com/api.php/provide/vod"},{"name":"淘片资源","url":"https://taopianapi.com/cjapi/mc10/vod/json.html"},{"name":"奇艺资源","url":"https://www.iqiyizyapi.com/api.php/provide/vod"},{"name":"火狐资源","url":"https://hhzyapi.com/api.php/provide/vod"},{"name":"金鹰资源","url":"https://jinyingzy.com/api.php/provide/vod"},{"name":"U酷资源","url":"https://api.ukuapi88.com/api.php/provide/vod"}]'
       - 'DEFAULT_LIVE_SOURCES=[{"name":"精选频道（16）","url":"https://www.dianying.online/live/cn-verified.m3u"},{"name":"本地影院轮播（6）","url":"https://www.dianying.online/live/local-cinema.m3u"}]'
       - 'DEFAULT_SUBSCRIPTIONS=["https://www.dianying.online/sources.json"]'
       # 必填：访问密码（在 .env 中设置，缺失时 compose 启动即报错提醒）

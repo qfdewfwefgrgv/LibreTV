@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { handleProxyRequest } from '@/lib/proxy-handlers';
 import { guardRequest, jsonError } from '@/lib/api-guard';
+import { guardAntiHotlink } from '@/lib/anti-hotlink';
 import { sessionIdentityFromRequest } from '@/lib/auth';
-import { enforceDosGuard } from '@/lib/dos-guard';
 
 export const runtime = 'nodejs';
 
@@ -30,8 +30,8 @@ function attachmentName(sp: URLSearchParams, target: string): string {
 }
 
 export async function GET(req: Request) {
-  const dosDenied = enforceDosGuard(req, 'media');
-  if (dosDenied) return dosDenied;
+  const hotlinkDenied = guardAntiHotlink(req);
+  if (hotlinkDenied) return hotlinkDenied;
 
   const sp = new URL(req.url).searchParams;
   const targetUrl = sp.get('url');

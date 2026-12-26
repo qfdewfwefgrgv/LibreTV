@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { jsonError } from '@/lib/api-guard';
+import { guardAntiHotlink } from '@/lib/anti-hotlink';
+import { enforceDosGuard } from '@/lib/dos-guard';
 import { isUnsafeProxyContentType, looksLikeActiveContent, shouldSniffProxyBody } from '@/lib/proxy-content';
 
 async function guardProxyBody(response: Response): Promise<Response | NextResponse> {
@@ -102,6 +104,12 @@ export async function handleProxyRequest(
   targetUrl: string,
   opts?: { attachment?: string | null },
 ): Promise<Response> {
+  // 防外站盗链白嫖带宽 + 分级限流（覆盖 /api/proxy 与 /api/proxy/[url] 两条路由）
+  const hotlinkDenied = guardAntiHotlink(req);
+  if (hotlinkDenied) return hotlinkDenied;
+  const dosDenied = enforceDosGuard(req, 'media');
+  if (dosDenied) return dosDenied;
+
   // 与采集站共用同一套校验：部署者显式开启 SOURCE_ALLOW_PRIVATE=1 时放行回环/内网地址，
   // 让自建影库的封面与影片能经本站代理转发（对外只保留一个端口）。
   const verdict = await checkUpstreamAllowed(targetUrl);
@@ -235,6 +243,12 @@ export async function handleProxyRequest(
  * - 部署者可设 LIVE_ALLOW_PRIVATE=1 显式放行内网自建源（默认拒绝）。
  */
 export async function handleLiveStreamRequest(req: Request, targetUrl: string): Promise<Response> {
+  // 防外站盗链直播代理 + 分级限流（覆盖 /api/live/stream 与 /api/live/stream/[url]）
+  const hotlinkDenied = guardAntiHotlink(req);
+  if (hotlinkDenied) return hotlinkDenied;
+  const dosDenied = enforceDosGuard(req, 'media');
+  if (dosDenied) return dosDenied;
+
   const verdict = await checkLiveUrlAllowed(targetUrl);
   if (!verdict.ok) return jsonError(verdict.reason, 403);
 

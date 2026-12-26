@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { cmsRequestHeaders, filterAdultResults, filterRelevantResults, parseSearchList } from '@/lib/cms-parser';
+import { guardAntiHotlink } from '@/lib/anti-hotlink';
 import { enforceDosGuard } from '@/lib/dos-guard';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { rankSearchResults } from '@/lib/search-rank';
@@ -192,6 +193,8 @@ function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, filterAd
  *   最终推送聚合后的 done 事件并写入短缓存。
  */
 export async function POST(req: Request) {
+  const hotlinkDenied = guardAntiHotlink(req);
+  if (hotlinkDenied) return hotlinkDenied;
   const dosDenied = enforceDosGuard(req, 'search');
   if (dosDenied) return dosDenied;
 

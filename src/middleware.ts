@@ -89,7 +89,14 @@ export function middleware(req: NextRequest) {
     }
   }
 
-  return NextResponse.next();
+  const res = NextResponse.next();
+  // 防隐私泄露安全头：禁止向外站泄露来源页路径，禁用非必需硬件权限
+  res.headers.set('X-Content-Type-Options', 'nosniff');
+  res.headers.set('Permissions-Policy', 'camera=(), microphone=(), payment=()');
+  if (pathname.startsWith('/api/')) {
+    res.headers.set('Referrer-Policy', 'no-referrer');
+  }
+  return res;
 }
 
 export const config = {
