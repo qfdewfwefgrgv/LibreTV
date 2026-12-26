@@ -50,6 +50,7 @@ import {
   watchSkipSeriesKey,
   type WatchSkipPref,
 } from '@/lib/watch-skip';
+import { recordMemory } from '@/lib/user-memory';
 
 /**
  * 播放页（唯一入口，替代旧版 watch.html → player.html 跳转链）。
@@ -192,6 +193,14 @@ function WatchContent() {
         duration: 0,
         timestamp: Date.now(),
       }).catch(() => {});
+      recordMemory({
+        id: `watch:${sourceKey}:${vodId || currentUrl}`,
+        kind: 'watch',
+        title: videoTitle,
+        detail: episodes.length > 1 ? `第 ${currentIndex + 1} / ${episodes.length} 集` : '在线观看',
+        tag: CATEGORY_TARGETS[detectedCategory].label,
+        href: `/watch?${searchParams.toString()}`,
+      });
     }, 2000);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -216,8 +225,20 @@ function WatchContent() {
           percent,
         });
       }
+      if (duration > 0 && percent >= 5) {
+        recordMemory({
+          id: `watch:${sourceKey}:${vodId || currentUrl}`,
+          kind: 'watch',
+          title: videoTitle,
+          detail: `${episodes.length > 1 ? `第 ${currentIndex + 1} 集 · ` : ''}已看 ${percent}%`,
+          tag: CATEGORY_TARGETS[detectedCategory].label,
+          href: `/watch?${searchParams.toString()}`,
+          percent,
+          incrementCount: false,
+        });
+      }
     },
-    [sourceKey, vodId, currentIndex, currentUrl, videoTitle, detectedCategory]
+    [sourceKey, vodId, currentIndex, currentUrl, videoTitle, detectedCategory, episodes.length, searchParams]
   );
 
   // 自动连播的 800ms 延迟切集要在卸载时取消，避免离开页面后跳转

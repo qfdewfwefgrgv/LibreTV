@@ -43,6 +43,7 @@ import {
 } from '@/lib/download-saver';
 import { Switch } from './settings-shared';
 import { useHideCornerActions } from './hide-corner';
+import { recordMemory } from '@/lib/user-memory';
 
 /**
  * 全局下载管理器（UI 采用本站 Drawer 模式）：
@@ -242,6 +243,13 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       }
       void clearDownloadChunks(entry.id);
       const where = handedOff ? '已交给浏览器下载' : isLibraryDirect ? '已存入「我的影库」' : '已保存';
+      recordMemory({
+        id: `download:${entry.title}`,
+        kind: 'download',
+        title: entry.title,
+        detail: `${entry.format.toUpperCase()} · ${where}`,
+        href: '/downloads',
+      });
       toast(`《${entry.title}》${where}`, 'success');
     } catch (err) {
       if (!abort.signal.aborted) {

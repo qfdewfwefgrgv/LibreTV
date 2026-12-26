@@ -233,6 +233,7 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
               onClick={close}
             />
           )}
+          <Row icon="clock" label="我的记忆" href="/memory" onClick={close} />
           <Row
             icon="gear"
             label="设置"

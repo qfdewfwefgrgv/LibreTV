@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Header } from '@/components/header';
 import PanoViewer, { type PanoLink } from './pano-viewer';
 import { COUNTRIES } from './countries';
+import { recordMemory } from '@/lib/user-memory';
 
 type StreetViewPoint = { id: string; lat: number; lng: number; dist: number; bearing: number; date: string };
 type PanoInfo = {
@@ -1681,6 +1682,14 @@ export default function MapClient() {
     flyTo(c.lon, c.lat, c.h);
     setSearch(c.n);
     setSearchOpen(false);
+    recordMemory({
+      id: `map:${c.n}`,
+      kind: 'map',
+      title: c.n,
+      detail: `世界实景地图探索（${c.lat.toFixed(2)}, ${c.lon.toFixed(2)}）`,
+      tag: '世界地图',
+      href: '/map',
+    });
   };
 
   /** 一键放大到当前视野中心的村庄级视角 */

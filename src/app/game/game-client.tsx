@@ -7,6 +7,7 @@ import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
 import { useHideCornerActions } from '@/components/hide-corner';
 import { isSfxMuted, subscribeSfxMuted, toggleSfxMuted } from '@/lib/game-sfx';
+import { recordMemory } from '@/lib/user-memory';
 import { GameCover, type CoverKind } from './game-cover';
 
 /** 江湖风云录 dynamic 加载骨架：拳剑刀氛围 + 进度提示 */
@@ -767,6 +768,15 @@ export default function GameClient() {
     if (g.status !== 'live') return;
     setOpenId(g.id);
     setZoomed(false);
+    const catName = (CATEGORIES.find((c) => c.id === g.category) || CATEGORIES[0]).name;
+    recordMemory({
+      id: `game:${g.id}`,
+      kind: 'game',
+      title: g.name,
+      detail: `${catName} · 站内游玩`,
+      tag: catName,
+      href: `/game?play=${encodeURIComponent(g.id)}`,
+    });
     setRecentIds((prev) => {
       const next = [g.id, ...prev.filter((id) => id !== g.id)].slice(0, 5);
       try { window.localStorage.setItem('libretv:recent-games:v1', JSON.stringify(next)); } catch { /* ignore */ }
@@ -916,6 +926,15 @@ export default function GameClient() {
       }
     } catch { /* ignore */ }
     setSfxMutedState(isSfxMuted());
+    // 支持从「我的记忆」等处通过 /game?play=id 直达开局
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const targetId = sp.get('play');
+      if (targetId) {
+        const found = GAMES.find((g) => g.id === targetId && g.status === 'live');
+        if (found) setOpenId(found.id);
+      }
+    } catch { /* ignore */ }
     return subscribeSfxMuted(() => setSfxMutedState(isSfxMuted()));
   }, []);
 

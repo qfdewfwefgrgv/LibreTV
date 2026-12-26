@@ -14,6 +14,7 @@ import {
 import { useAppStore } from './store';
 import { SYNC_TOMBSTONE_TTL_MS, type SyncChange, type SyncKind, type SyncRow } from './sync-types';
 import { WATCH_SKIP_CHANGED_EVENT, WATCH_SKIP_STORAGE_KEY } from './watch-skip';
+import { USER_MEMORY_CHANGED_EVENT, USER_MEMORY_STORAGE_KEY } from './user-memory';
 
 /**
  * 账号云同步引擎：
@@ -39,6 +40,7 @@ const SYNCED_LS_KEYS = [
   'libretv:survivor:best:v1',
   'libretv:recent-games:v1',
   WATCH_SKIP_STORAGE_KEY,
+  USER_MEMORY_STORAGE_KEY,
 ] as const;
 
 type SyncedLsMeta = Record<string, { ts: number; hash: string }>;
@@ -539,6 +541,11 @@ export function startCloudSyncWatchers(): void {
   });
 
   window.addEventListener(WATCH_SKIP_CHANGED_EVENT, () => {
+    if (applyingRemote) return;
+    requestSync();
+  });
+
+  window.addEventListener(USER_MEMORY_CHANGED_EVENT, () => {
     if (applyingRemote) return;
     requestSync();
   });

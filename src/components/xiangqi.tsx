@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { gameSfx } from '@/lib/game-sfx';
+import { recordMemory } from '@/lib/user-memory';
 
 /**
  * 中国象棋 Pro
@@ -637,6 +638,15 @@ export function XiangqiGame() {
       if (prev.includes(id)) return prev;
       const next = [...prev, id];
       try { window.localStorage.setItem(PUZZLE_SAVE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+      recordMemory({
+        id: 'game:xiangqi',
+        kind: 'game',
+        title: '中国象棋',
+        detail: `残局闯关已通关 ${next.length}/${PUZZLES.length} 局`,
+        tag: '棋类',
+        href: '/game?play=xiangqi',
+        incrementCount: false,
+      });
       return next;
     });
   }, []);

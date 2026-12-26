@@ -86,6 +86,14 @@ export function UserMenu() {
           >
             我的影库
           </Link>
+          <Link
+            href="/memory"
+            role="menuitem"
+            onClick={() => setOpen(false)}
+            className="block px-2 py-1.5 rounded-md text-sm text-muted hover:text-accent hover:bg-hover"
+          >
+            我的记忆
+          </Link>
           <button
             type="button"
             role="menuitem"

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { gameSfx } from '@/lib/game-sfx';
+import { recordMemory } from '@/lib/user-memory';
 
 /**
  * 星火突围（轻肉鸽动作生存）
@@ -191,6 +192,15 @@ function saveBest(kills: number, sec: number): BestRecord {
   try {
     window.localStorage.setItem(BEST_KEY, JSON.stringify(next));
   } catch { /* ignore */ }
+  recordMemory({
+    id: 'game:survivor',
+    kind: 'game',
+    title: '星火突围',
+    detail: `最高击杀 ${next.bestKills} · 最长存活 ${fmtClock(next.bestSec)}`,
+    tag: '肉鸽动作',
+    href: '/game?play=survivor',
+    incrementCount: false,
+  });
   return next;
 }
 

@@ -44,6 +44,7 @@ import {
   readOfflineFileProgress,
   writeOfflineFileProgress,
 } from '@/lib/watch-progress';
+import { recordMemory } from '@/lib/user-memory';
 
 /**
  * /downloads 「我的片库」：把散落各处的本机数据收拢到一页——
@@ -201,13 +202,24 @@ function FilesTab({ ownerId }: { ownerId: string }) {
   const syncOfflineSignal = useCallback((file: PlayingFile, position: number, duration: number) => {
     const saved = writeOfflineFileProgress(file.id, position, duration);
     setPlayingProgress({ position: saved.position, duration: saved.duration, percent: saved.percent });
+    const cat = categoryFromText(undefined, file.episode?.title ?? file.title) ?? (file.episode ? 'tv' : 'movie');
     if (saved.percent >= RECOMMEND_MIN_PERCENT) {
-      const cat = categoryFromText(undefined, file.episode?.title ?? file.title) ?? (file.episode ? 'tv' : 'movie');
       recordWatchProgressSignal({
         id: `offline:${file.id}`,
         title: file.episode?.title ?? file.title,
         category: cat,
         percent: saved.percent,
+      });
+    }
+    if (saved.percent >= 5) {
+      recordMemory({
+        id: `watch:offline:${file.episode?.id ?? file.id}`,
+        kind: 'watch',
+        title: file.episode?.title ?? file.title,
+        detail: `${file.episode ? `离线第 ${file.episode.index + 1} 集 · ` : '离线片库 · '}已看 ${saved.percent}%`,
+        href: `/downloads?play=${encodeURIComponent(file.id)}`,
+        percent: saved.percent,
+        incrementCount: false,
       });
     }
   }, []);
