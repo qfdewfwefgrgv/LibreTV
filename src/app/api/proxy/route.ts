@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { handleProxyRequest } from '@/lib/proxy-handlers';
 import { guardRequest, jsonError } from '@/lib/api-guard';
 import { sessionIdentityFromRequest } from '@/lib/auth';
+import { enforceDosGuard } from '@/lib/dos-guard';
 
 export const runtime = 'nodejs';
 
@@ -29,6 +30,9 @@ function attachmentName(sp: URLSearchParams, target: string): string {
 }
 
 export async function GET(req: Request) {
+  const dosDenied = enforceDosGuard(req, 'media');
+  if (dosDenied) return dosDenied;
+
   const sp = new URL(req.url).searchParams;
   const targetUrl = sp.get('url');
   if (!targetUrl) return new NextResponse('缺少 url 参数', { status: 400 });

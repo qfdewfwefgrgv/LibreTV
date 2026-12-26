@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { jsonError } from '@/lib/api-guard';
 import { checkBucketRateLimit } from '@/lib/auth';
+import { enforceDosGuard } from '@/lib/dos-guard';
 import { fetchUpstreamWithMeta } from '@/lib/fetch-utils';
 import { withHostLimit } from '@/lib/host-gate';
 import { clientIp, isCrossSiteWrite } from '@/lib/session-attach';
@@ -493,6 +494,8 @@ export async function POST(req: Request) {
   if (isCrossSiteWrite(req)) {
     return jsonError('拒绝跨站请求', 403);
   }
+  const dosDenied = enforceDosGuard(req, 'probe');
+  if (dosDenied) return dosDenied;
   if (!checkBucketRateLimit(`live-probe:${clientIp(req)}`, 60, 10 * 60 * 1000)) {
     return jsonError('测活请求过于频繁，请稍后再试', 429);
   }

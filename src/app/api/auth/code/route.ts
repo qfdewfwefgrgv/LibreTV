@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { checkBucketRateLimit } from '@/lib/auth';
+import { enforceDosGuard } from '@/lib/dos-guard';
 import { clientIp, isCrossSiteWrite } from '@/lib/session-attach';
 import {
   cancelOtp,
@@ -103,6 +104,8 @@ export async function POST(req: Request) {
   if (isCrossSiteWrite(req)) {
     return NextResponse.json({ success: false, error: '拒绝跨站请求' }, { status: 403 });
   }
+  const dosDenied = enforceDosGuard(req, 'auth');
+  if (dosDenied) return dosDenied;
   if (!checkBucketRateLimit(`otp:${clientIp(req)}`, 10, 10 * 60 * 1000)) {
     return NextResponse.json(
       { success: false, error: '发送验证码过于频繁，请 10 分钟后再试' },

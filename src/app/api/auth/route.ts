@@ -9,6 +9,7 @@ import {
   type SessionIdentity,
 } from '@/lib/auth';
 import { verifyCaptcha } from '@/lib/captcha';
+import { enforceDosGuard } from '@/lib/dos-guard';
 import { clearSessionCookies, clientIp, createSession, isCrossSiteWrite, writeSessionCookies } from '@/lib/session-attach';
 import { normalizeTarget, verifyOtp } from '@/lib/otp';
 import { consumeSignupTicket, issueSignupTicket, peekSignupTicket } from '@/lib/signup-ticket';
@@ -79,6 +80,8 @@ export async function POST(req: Request) {
   if (isCrossSiteWrite(req)) {
     return NextResponse.json({ success: false, error: '拒绝跨站请求' }, { status: 403 });
   }
+  const dosDenied = enforceDosGuard(req, 'auth');
+  if (dosDenied) return dosDenied;
   const ip = clientIp(req);
   if (!checkRateLimit(ip)) {
     return NextResponse.json({ success: false, error: '尝试次数过多，请 10 分钟后再试' }, { status: 429 });
@@ -245,6 +248,8 @@ export async function DELETE(req: Request) {
   if (isCrossSiteWrite(req)) {
     return NextResponse.json({ success: false, error: '拒绝跨站请求' }, { status: 403 });
   }
+  const dosDenied = enforceDosGuard(req, 'auth');
+  if (dosDenied) return dosDenied;
   const res = NextResponse.json({ success: true }, { headers: NO_STORE_HEADERS });
   clearSessionCookies(res, req);
   return res;
