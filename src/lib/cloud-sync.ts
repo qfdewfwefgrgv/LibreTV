@@ -90,6 +90,7 @@ export const useSyncStore = create<SyncStoreState>((set) => ({
 const SYNCED_SETTING_KEYS = [
   'customAPIs',
   'selectedKeys',
+  'envKeysSeen',
   'subscriptions',
   'liveSubscriptions',
   'liveSelectedUrls',
@@ -161,6 +162,7 @@ function collectSettings(): SettingsSnapshot {
   return {
     customAPIs: s.customAPIs,
     selectedKeys: s.selectedKeys,
+    envKeysSeen: s.envKeysSeen,
     subscriptions: s.subscriptions,
     liveSubscriptions: s.liveSubscriptions,
     liveSelectedUrls: s.liveSelectedUrls,
@@ -207,7 +209,39 @@ function applySettingsSnapshot(snap: Partial<SettingsSnapshot>): void {
       (x) => x && typeof x === 'object' && typeof x.key === 'string' && typeof x.url === 'string'
     );
   }
-  if (Array.isArray(snap.selectedKeys)) patch.selectedKeys = snap.selectedKeys.filter((x): x is string => typeof x === 'string');
+  if (Array.isArray(snap.selectedKeys)) {
+    const remoteSelected = snap.selectedKeys.filter((x): x is string => typeof x === 'string');
+    const cur = useAppStore.getState();
+    const yellow = typeof snap.yellowFilter === 'boolean' ? snap.yellowFilter : cur.yellowFilter;
+    const remoteSeen = Array.isArray(snap.envKeysSeen)
+      ? new Set(snap.envKeysSeen.filter((x): x is string => typeof x === 'string'))
+      : null;
+    // 旧版云端快照未记录 envKeysSeen 时，以快照中出现过的最大 env_<n> 下标为界，
+    // 之后服务端新追加的预置源视为未见过的新源自动勾选，不覆盖旧源的取消状态
+    let maxLegacyEnvIdx = -1;
+    if (!remoteSeen) {
+      for (const k of remoteSelected) {
+        const m = /^env_(\d+)$/.exec(k);
+        if (m) maxLegacyEnvIdx = Math.max(maxLegacyEnvIdx, Number(m[1]));
+      }
+    }
+    const freshEnvKeys: string[] = [];
+    for (const src of cur.envSources) {
+      if (src.isAdult && yellow) continue;
+      if (remoteSelected.includes(src.key)) continue;
+      const seenBefore = remoteSeen
+        ? remoteSeen.has(src.key)
+        : (() => {
+            const m = /^env_(\d+)$/.exec(src.key);
+            return m ? Number(m[1]) <= maxLegacyEnvIdx : false;
+          })();
+      if (!seenBefore) freshEnvKeys.push(src.key);
+    }
+    patch.selectedKeys = [...remoteSelected, ...freshEnvKeys];
+    if (remoteSeen) {
+      patch.envKeysSeen = [...new Set([...remoteSeen, ...cur.envSources.map((s) => s.key)])];
+    }
+  }
   if (Array.isArray(snap.subscriptions)) {
     patch.subscriptions = snap.subscriptions.filter((x) => x && typeof x === 'object' && typeof x.url === 'string');
   }
