@@ -187,6 +187,7 @@ function FilesTab({ ownerId }: { ownerId: string }) {
   const [, setProgressTick] = useState(0);
   const activeFile = useRef<PlayingFile | null>(null);
   const playRequest = useRef(0);
+  const handledPlayIdRef = useRef('');
   const mounted = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastSavedRef = useRef(0);
@@ -229,6 +230,11 @@ function FilesTab({ ownerId }: { ownerId: string }) {
     playRequest.current += 1;
     releaseFile();
     setPlaying(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('play=')) {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete('play');
+      window.history.replaceState(null, '', nextUrl.pathname + nextUrl.search);
+    }
   };
 
   useLayoutEffect(() => {
@@ -242,9 +248,13 @@ function FilesTab({ ownerId }: { ownerId: string }) {
 
   useEffect(() => {
     if (!playId || !files?.length) return;
+    if (handledPlayIdRef.current === playId) return;
     const target = files.find((file) => file.id === playId);
-    if (target) void onPlay(target);
-    // 只在片库列表就绪或 play 参数变化时自动开播，避免播放中被反复重开
+    if (target) {
+      handledPlayIdRef.current = playId;
+      void onPlay(target);
+    }
+    // 只在首次带 ?play= 参数进入时自动开播一次，关闭后不再重复弹出播放框
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playId, files]);
 

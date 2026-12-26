@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Header } from '@/components/header';
 import { LocalLibraryRow, RecommendSection } from '@/components/douban-section';
 import { ForYouRow } from '@/components/for-you';
+import { AnimeCalendarRow } from '@/components/anime-calendar-row';
 import { DetailModal } from '@/components/detail-modal';
 import { AggregatedCard, aggregateResults } from '@/components/video-card';
 import { HeroCarousel, type HeroItem } from '@/components/hero-carousel';
@@ -523,6 +524,15 @@ function HomeContent() {
                 runSearch(title);
               }}
             />
+            {/* 今日追番 · 每日放送：点新番直接搜索开播 */}
+            {doubanEnabled && (
+              <AnimeCalendarRow
+                onPick={(title) => {
+                  setInput(title);
+                  runSearch(title);
+                }}
+              />
+            )}
             <RecommendSection
               initialType={catType}
               initialTag={tagParam}

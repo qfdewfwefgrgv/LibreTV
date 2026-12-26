@@ -496,7 +496,7 @@ export function userSyncCounts(userId: string): Record<SyncKind, number> {
   const rows = getAccountDb()
     .prepare('SELECT kind, COUNT(*) AS n FROM user_sync WHERE user_id = ? AND deleted = 0 GROUP BY kind')
     .all(userId) as { kind: string; n: number }[];
-  const out = { history: 0, favorite: 0, progress: 0, search: 0, settings: 0 } as Record<SyncKind, number>;
+  const out = { history: 0, favorite: 0, progress: 0, search: 0, settings: 0, game: 0 } as Record<SyncKind, number>;
   for (const row of rows) {
     if (isSyncKind(row.kind)) out[row.kind] = Number(row.n);
   }

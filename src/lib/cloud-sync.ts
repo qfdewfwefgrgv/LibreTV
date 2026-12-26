@@ -13,6 +13,7 @@ import {
 } from './db';
 import { useAppStore } from './store';
 import { SYNC_TOMBSTONE_TTL_MS, type SyncChange, type SyncKind, type SyncRow } from './sync-types';
+import { WATCH_SKIP_CHANGED_EVENT, WATCH_SKIP_STORAGE_KEY } from './watch-skip';
 
 /**
  * 账号云同步引擎：
@@ -27,6 +28,39 @@ const SETTINGS_ITEM_ID = 'app';
 const SYNC_USER_KEY = 'libretv-sync-user';
 const SYNC_SETTINGS_TS_KEY = 'libretv-sync-settings-ts';
 const SYNC_LAST_AT_KEY = 'libretv-sync-last-at';
+const SYNC_GAME_META_KEY = 'libretv-sync-game-ts-v1';
+
+/** 同步到 kind='game' 的 localStorage 键（游戏存档 / 战绩 / 剧集跳过片头片尾设置） */
+const SYNCED_LS_KEYS = [
+  'jianghu.save.v1',
+  'jianghu.gifts.v1',
+  'libretv:xiangqi:puzzles:v1',
+  'libretv:minesweeper:best:v1',
+  'libretv:survivor:best:v1',
+  'libretv:recent-games:v1',
+  WATCH_SKIP_STORAGE_KEY,
+] as const;
+
+type SyncedLsMeta = Record<string, { ts: number; hash: string }>;
+
+function readLsSyncMeta(): SyncedLsMeta {
+  const raw = lsGet(SYNC_GAME_META_KEY);
+  if (!raw) return {};
+  return parseRecord<SyncedLsMeta>(raw) ?? {};
+}
+
+function writeLsSyncMeta(meta: SyncedLsMeta): void {
+  lsSet(SYNC_GAME_META_KEY, JSON.stringify(meta));
+}
+
+function simpleHash(str: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36) + ':' + str.length;
+}
 const MAX_PROGRESS_SYNC = 500;
 const PUSH_DEBOUNCE_MS = 8000;
 const PULL_MIN_INTERVAL_MS = 30_000;
@@ -238,6 +272,26 @@ async function collectLocalChanges(): Promise<SyncChange[]> {
   const settingsTs = getSettingsUpdatedAt();
   if (settingsTs > 0) pushActive('settings', SETTINGS_ITEM_ID, collectSettings(), settingsTs);
 
+  // 游戏存档 / 战绩 & 片头片尾跳过偏好（按内容哈希检测变更时间戳）
+  const meta = readLsSyncMeta();
+  let metaDirty = false;
+  const nowTs = Date.now();
+  for (const key of SYNCED_LS_KEYS) {
+    const raw = lsGet(key);
+    if (!raw || raw.length > 60_000) continue;
+    const h = simpleHash(raw);
+    let ts = meta[key]?.ts ?? 0;
+    if (!meta[key] || meta[key].hash !== h) {
+      ts = nowTs;
+      meta[key] = { ts, hash: h };
+      metaDirty = true;
+    }
+    if (ts > 0) {
+      changes.push({ kind: 'game', itemId: key, data: raw, updatedAt: ts, deleted: false });
+    }
+  }
+  if (metaDirty) writeLsSyncMeta(meta);
+
   for (const t of tombstones) {
     changes.push({ kind: t.kind as SyncKind, itemId: t.itemId, data: '', updatedAt: Math.max(1, t.deletedAt), deleted: true });
   }
@@ -352,6 +406,21 @@ async function applyServerRows(rows: SyncRow[], snapshotAt: number): Promise<voi
     }
   }
 
+  // —— 游戏存档 / 战绩 & 剧集片头片尾跳过偏好（每键独立 LWW） ——
+  const gameMeta = readLsSyncMeta();
+  let gameMetaDirty = false;
+  for (const key of SYNCED_LS_KEYS) {
+    const row = rowMap.get(`game:${key}`);
+    if (!row || row.deleted || !row.data) continue;
+    const localTs = gameMeta[key]?.ts ?? 0;
+    if (row.updatedAt > localTs) {
+      lsSet(key, row.data);
+      gameMeta[key] = { ts: row.updatedAt, hash: simpleHash(row.data) };
+      gameMetaDirty = true;
+    }
+  }
+  if (gameMetaDirty) writeLsSyncMeta(gameMeta);
+
   // —— 墓碑清理：服务端已确认（同时间或更新）或超过保留期的可以删掉 ——
   const now = Date.now();
   for (const t of await db.syncTombstones.toArray()) {
@@ -465,6 +534,11 @@ export function startCloudSyncWatchers(): void {
   watchersStarted = true;
 
   window.addEventListener(LOCAL_DATA_CHANGED_EVENT, () => {
+    if (applyingRemote) return;
+    requestSync();
+  });
+
+  window.addEventListener(WATCH_SKIP_CHANGED_EVENT, () => {
     if (applyingRemote) return;
     requestSync();
   });

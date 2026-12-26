@@ -52,6 +52,7 @@ const Xiangqi     = dynamic(() => import('@/components/xiangqi').then((m) => m.X
 const Carrot      = dynamic(() => import('@/components/carrot').then((m) => m.CarrotGame),        { ssr: false, loading: () => <div className="text-center text-faint text-sm py-8">加载保卫萝卜…</div> });
 const AutoChess   = dynamic(() => import('@/components/autochess').then((m) => m.AutoChessGame),  { ssr: false, loading: () => <div className="text-center text-faint text-sm py-8">加载自走棋…</div> });
 const Jianghu     = dynamic(() => import('@/components/jianghu').then((m) => m.JianghuGame),      { ssr: false, loading: () => <JianghuLoading /> });
+const Survivor    = dynamic(() => import('@/components/survivor').then((m) => m.SurvivorGame),    { ssr: false, loading: () => <div className="text-center text-faint text-sm py-8">加载星火突围…</div> });
 
 /** 外链 H5 小游戏：内嵌 iframe 播放，可原地全屏或跳到原站 */
 function ExternalGame({ src, title }: { src: string; title: string }) {
@@ -113,7 +114,7 @@ const BRAND_GRADIENT = 'linear-gradient(90deg, #FF7A18 0%, #E6352B 100%)';
 /** 游戏封面插画为手绘 SVG，见 game-cover.tsx */
 type GameComp = ComponentType;
 type GameStatus = 'live' | 'coming';
-type CategoryId = 'card' | 'casual' | 'parkour' | 'tower' | 'auto' | 'story';
+type CategoryId = 'card' | 'casual' | 'parkour' | 'tower' | 'auto' | 'story' | 'action';
 
 interface GameDef {
   id: CoverKind;
@@ -147,6 +148,7 @@ const CATEGORIES: Category[] = [
   { id: 'tower',   name: '塔防',       emoji: '🏰', desc: '保卫萝卜 · 三大地图 · 拆障藏塔' },
   { id: 'auto',    name: '自走棋',     emoji: '♟️', desc: '摆阵对战 · 自动战斗 · 吃鸡' },
   { id: 'story',   name: '剧情 RPG',   emoji: '📖', desc: '江湖风云录 · 文字冒险 · 分支选择' },
+  { id: 'action',  name: '肉鸽动作',   emoji: '🔥', desc: '星火突围 · 弹幕割草 · 三选一构筑' },
 ];
 
 const GAMES: GameDef[] = [
@@ -172,6 +174,9 @@ const GAMES: GameDef[] = [
 
   // —— 剧情 RPG ——
   { id: 'jianghu',    name: '江湖风云录', emoji: '🗡️', desc: '第四章·余烬 · 经脉锻造 · 连招 Boss · 拳剑刀入世', accent: '#B91C1C', category: 'story', status: 'live', Renderer: Jianghu, tags: ['武侠', '剧情', '回合制', 'RPG', '养成'], rating: 9.2, heat: 356000 },
+
+  // —— 肉鸽动作 ——
+  { id: 'survivor',   name: '星火突围', emoji: '🔥', desc: '暗夜古院轻肉鸽割草 · 5 种武学自动施放 · 升级三选一 + 统领 Boss', accent: '#EA580C', category: 'action', status: 'live', Renderer: Survivor, tags: ['肉鸽', '割草', '动作', '生存'], rating: 9.1, heat: 168000 },
 ];
 
 /* —— 专区内容 —— */
@@ -481,6 +486,40 @@ const ZONE_CONTENT: Partial<Record<CoverKind, ZoneContent>> = {
         views: '1.3万',
         tag: '身份攻略',
         body: '内奸前期装忠，中期平衡双方血线，后期再翻盘。切忌过早暴露，也勿让反贼团灭过快。',
+      },
+    ],
+    gifts: [],
+  },
+
+  survivor: {
+    slogan: '暗夜古院轻肉鸽割草：5 种自动武学（流火符 / 御剑阵 / 引雷诀 / 寒霜锥 / 赤焰环）+ 升级三选一构筑，抵御赤焰统领突围 3 分钟。',
+    publisher: 'Libre 动作组',
+    platform: '网页 / 手机触屏摇杆',
+    features: [
+      'WASD / 方向键走位，手机任意处拖拽呼出虚拟摇杆',
+      '5 种可升 5 级的主动武学 + 4 种被动法宝自由构筑流派',
+      '每 45 秒降临赤焰统领 Boss，击杀必掉全图聚灵与回血补给',
+      '3 分钟通关后可继续挑战无尽模式，自动记录历史最高击杀',
+    ],
+    controls: [
+      '桌面端用 WASD 或方向键走位，角色自动锁定最近敌人攻击',
+      '移动端在画面任意位置按住拖动即可控制移动',
+      '拾取蓝色/金色经验晶石升级，在 3 张技能卡中选 1 项强化',
+    ],
+    guides: [
+      {
+        title: '新手开局构筑推荐：御剑阵 + 寒霜锥稳过 3 分钟',
+        date: '2026-12-25',
+        views: '1.2万',
+        tag: '流派攻略',
+        body: '前期优先点出御剑阵保近身、寒霜锥减速敌群，再补引雷诀打群体爆发；45 秒首位 Boss 出现前尽量拿到 1 级疾行靴拉扯走位。',
+      },
+      {
+        title: '无尽模式高击杀思路：狂风诀 + 聚灵佩滚雪球',
+        date: '2026-12-25',
+        views: '8600',
+        tag: '高分技巧',
+        body: '冷却缩减（狂风诀）对流火符和赤焰环收益极高；聚灵佩可大幅加快升级节奏，留住地上绿色回血球到 Boss 战再吃。',
       },
     ],
     gifts: [],

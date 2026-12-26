@@ -44,6 +44,12 @@ import {
   recordWatchProgressSignal,
 } from '@/lib/watch-cats';
 import { calcWatchPercent } from '@/lib/watch-progress';
+import {
+  readSkipPref,
+  saveSkipPref,
+  watchSkipSeriesKey,
+  type WatchSkipPref,
+} from '@/lib/watch-skip';
 
 /**
  * 播放页（唯一入口，替代旧版 watch.html → player.html 跳转链）。
@@ -72,6 +78,8 @@ function WatchContent() {
   const [reversed, setReversed] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
   const [downloadRequest, setDownloadRequest] = useState<AddDownloadPayload | null>(null);
+  const [skipPanelOpen, setSkipPanelOpen] = useState(false);
+  const [skipPref, setSkipPref] = useState<WatchSkipPref>({ introSec: 0, outroSec: 0, updatedAt: 0 });
   /** 当前集实时观看进度（用于展示已观看百分比进度条与触发按百分比推荐） */
   const [watchProgress, setWatchProgress] = useState<{ position: number; duration: number; percent: number }>({
     position: 0,
@@ -105,6 +113,21 @@ function WatchContent() {
     }
     return directUrl;
   }, [episodes, indexParam, directUrl]);
+
+  const seriesSkipKey = useMemo(() => watchSkipSeriesKey(sourceKey, vodId), [sourceKey, vodId]);
+
+  useEffect(() => {
+    setSkipPref(readSkipPref(seriesSkipKey));
+    setSkipPanelOpen(false);
+  }, [seriesSkipKey]);
+
+  const updateSkip = useCallback(
+    (introSec: number, outroSec: number) => {
+      if (!seriesSkipKey) return;
+      setSkipPref(saveSkipPref(seriesSkipKey, introSec, outroSec));
+    },
+    [seriesSkipKey]
+  );
 
   useEffect(() => {
     setDownloadRequest(null);
@@ -408,6 +431,8 @@ function WatchContent() {
                   episodeKey={`${sourceKey}:${vodId}:${currentIndex}`}
                   nextUrl={currentIndex + 1 < episodes.length ? episodes[currentIndex + 1] : undefined}
                   nextEpisodeKey={currentIndex + 1 < episodes.length ? `${sourceKey}:${vodId}:${currentIndex + 1}` : undefined}
+                  introSkipSec={skipPref.introSec}
+                  outroSkipSec={skipPref.outroSec}
                   getRestorePosition={getRestorePosition}
                   onTimeUpdate={handleProgress}
                   onPause={handleProgress}
@@ -482,6 +507,21 @@ function WatchContent() {
               >
                 下一集
               </button>
+              {seriesSkipKey && (
+                <button
+                  type="button"
+                  className={cn(
+                    'btn-ghost btn-sm whitespace-nowrap',
+                    (skipPref.introSec > 0 || skipPref.outroSec > 0) && '!border-accent/50 !text-accent !bg-accent/10'
+                  )}
+                  onClick={() => setSkipPanelOpen((v) => !v)}
+                  title="为当前剧集设置自动跳过片头和片尾"
+                >
+                  {skipPref.introSec > 0 || skipPref.outroSec > 0
+                    ? `跳片头 ${formatTime(skipPref.introSec)} · 片尾 ${formatTime(skipPref.outroSec)}`
+                    : '跳过片头片尾'}
+                </button>
+              )}
               <label className="flex items-center gap-1.5 text-xs text-muted ml-auto cursor-pointer">
                 <input
                   type="checkbox"
@@ -492,6 +532,101 @@ function WatchContent() {
                 自动连播
               </label>
             </div>
+
+            {skipPanelOpen && seriesSkipKey && (
+              <div className="mt-2.5 rounded-lg border border-line bg-surface-raised p-3 text-xs space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-content">本剧片头 / 片尾自动跳过</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      className="rounded-md border border-line bg-card px-2 py-0.5 text-[11px] text-muted hover:text-accent hover:border-accent/40"
+                      onClick={() => updateSkip(90, 85)}
+                    >
+                      动漫常用 90s/85s
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded-md border border-line bg-card px-2 py-0.5 text-[11px] text-muted hover:text-accent hover:border-accent/40"
+                      onClick={() => updateSkip(120, 90)}
+                    >
+                      剧集常用 120s/90s
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded-md border border-line bg-card px-2 py-0.5 text-[11px] text-muted hover:text-danger"
+                      onClick={() => updateSkip(0, 0)}
+                    >
+                      关闭
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-line/70 bg-card px-2.5 py-2">
+                    <div>
+                      <div className="text-content font-medium">跳过片头：{formatTime(skipPref.introSec)}</div>
+                      <div className="text-[10px] text-faint">每集起播自动跳过</div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        className="rounded border border-line px-1.5 py-0.5 text-[11px] text-muted hover:text-content"
+                        onClick={() => updateSkip(Math.max(0, skipPref.introSec - 10), skipPref.outroSec)}
+                      >
+                        -10s
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded border border-line px-1.5 py-0.5 text-[11px] text-muted hover:text-content"
+                        onClick={() => updateSkip(skipPref.introSec + 10, skipPref.outroSec)}
+                      >
+                        +10s
+                      </button>
+                      {watchProgress.position > 5 && (
+                        <button
+                          type="button"
+                          className="rounded bg-accent/15 px-2 py-0.5 text-[11px] text-accent font-medium hover:bg-accent/25"
+                          onClick={() => updateSkip(Math.round(watchProgress.position), skipPref.outroSec)}
+                        >
+                          设当前点
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-line/70 bg-card px-2.5 py-2">
+                    <div>
+                      <div className="text-content font-medium">跳过片尾：{formatTime(skipPref.outroSec)}</div>
+                      <div className="text-[10px] text-faint">剩此时长自动切下一集</div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        className="rounded border border-line px-1.5 py-0.5 text-[11px] text-muted hover:text-content"
+                        onClick={() => updateSkip(skipPref.introSec, Math.max(0, skipPref.outroSec - 10))}
+                      >
+                        -10s
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded border border-line px-1.5 py-0.5 text-[11px] text-muted hover:text-content"
+                        onClick={() => updateSkip(skipPref.introSec, skipPref.outroSec + 10)}
+                      >
+                        +10s
+                      </button>
+                      {watchProgress.duration > 60 && watchProgress.duration - watchProgress.position > 5 && watchProgress.duration - watchProgress.position <= 600 && (
+                        <button
+                          type="button"
+                          className="rounded bg-accent/15 px-2 py-0.5 text-[11px] text-accent font-medium hover:bg-accent/25"
+                          onClick={() => updateSkip(skipPref.introSec, Math.round(watchProgress.duration - watchProgress.position))}
+                        >
+                          设当前点
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* 已观看百分比进度条：超过 30%/50% 自动记入类型偏好并更新首页推荐 */}
             {watchProgress.duration > 0 && (

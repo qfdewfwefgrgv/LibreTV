@@ -18,6 +18,12 @@ import {
   DESKTOP_CONTROL_HIDE_MS,
   TOUCH_CONTROL_HIDE_MS,
 } from '@/lib/control-hide';
+import {
+  readSavedPlaybackRate,
+  resolveStartPositionWithIntroSkip,
+  savePlaybackRate,
+  shouldTriggerOutroSkip,
+} from '@/lib/watch-skip';
 
 /**
  * 播放器外壳：ArtPlayer + hls.js（旧版 player.js 的 React 化）。
@@ -39,6 +45,10 @@ interface PlayerShellProps {
   /** 下一集 m3u8 地址：当前集预取完成后预热下一集前 7 分钟 */
   nextUrl?: string;
   nextEpisodeKey?: string;
+  /** 片头自动跳过秒数（0 表示关闭） */
+  introSkipSec?: number;
+  /** 片尾提前切下一集秒数（0 表示关闭） */
+  outroSkipSec?: number;
   /** 进度恢复：优先 URL position，其次查询该回调（返回 0 表示无记录） */
   getRestorePosition?: () => number | Promise<number>;
   onTimeUpdate?: (position: number, duration: number) => void;
@@ -62,6 +72,8 @@ export function PlayerShell({
   episodeKey,
   nextUrl,
   nextEpisodeKey,
+  introSkipSec = 0,
+  outroSkipSec = 0,
   getRestorePosition,
   onTimeUpdate,
   onEnded,
@@ -82,10 +94,12 @@ export function PlayerShell({
   // 始终持有最新 props/回调，避免重建播放器
   const propsRef = useRef({
     url, title, adFilter, autoplayNext, episodeKey, nextUrl, nextEpisodeKey,
+    introSkipSec, outroSkipSec,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
   });
   propsRef.current = {
     url, title, adFilter, autoplayNext, episodeKey, nextUrl, nextEpisodeKey,
+    introSkipSec, outroSkipSec,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
   };
 
@@ -113,6 +127,8 @@ export function PlayerShell({
   const recoveryRef = useRef<PlaybackRecovery | null>(null);
   // 自然播完标记，卸载时不回写进度（避免覆盖「已看完」记录）
   const endedRef = useRef(false);
+  // 片尾自动切集每集仅触发一次
+  const outroSkippedRef = useRef(false);
 
   const showHint = (text: string) => {
     setHint(text);
@@ -195,10 +211,19 @@ export function PlayerShell({
         const saved = (await propsRef.current.getRestorePosition?.()) ?? 0;
         const currentDuration = artRef.current?.duration || video.duration || duration;
         let prefetchAnchor = video.currentTime;
-        if (saved > 10 && Number.isFinite(currentDuration) && saved < currentDuration - 2) {
-          if (artRef.current) artRef.current.currentTime = saved;
-          prefetchAnchor = saved;
-          showHint(`已从 ${formatTime(saved)} 继续播放`);
+        const startDecision = resolveStartPositionWithIntroSkip({
+          savedPosition: saved,
+          introSkipSec: propsRef.current.introSkipSec ?? 0,
+          duration: currentDuration,
+        });
+        if (startDecision.position > 0) {
+          if (artRef.current) artRef.current.currentTime = startDecision.position;
+          prefetchAnchor = startDecision.position;
+          showHint(
+            startDecision.reason === 'intro_skip'
+              ? `已自动跳过片头 ${formatTime(startDecision.position)}`
+              : `已从 ${formatTime(startDecision.position)} 继续播放`
+          );
         }
         restoredRef.current = true;
         restoreCleanupRef.current?.();
@@ -301,6 +326,8 @@ export function PlayerShell({
     playbackStartedRef.current = false;
     videoErrorRetryUsedRef.current = false;
     restoredRef.current = false;
+    endedRef.current = false;
+    outroSkippedRef.current = false;
     lastPrefetchEnsureRef.current = 0;
     recoveryRef.current = new PlaybackRecovery();
     // 换集时清掉上一集的预取窗口，避免带宽被旧集占用
@@ -338,6 +365,7 @@ export function PlayerShell({
     restoredRef.current = false;
     recoveryRef.current = new PlaybackRecovery();
     endedRef.current = false;
+    outroSkippedRef.current = false;
 
     let lastSave = 0;
 
@@ -349,7 +377,7 @@ export function PlayerShell({
       volume: 0.8,
       autoplay: true,
       pip: true,
-      autoMini: true,
+      autoMini: false,
       screenshot: true,
       setting: true,
       playbackRate: true,
@@ -395,6 +423,19 @@ export function PlayerShell({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (art as any).title = propsRef.current.title;
       } catch { /* 忽略 */ }
+      // 恢复用户偏好的播放倍速（仅非 1x 时提示）
+      const preferredRate = readSavedPlaybackRate();
+      if (preferredRate !== 1 && art.video) {
+        art.playbackRate = preferredRate;
+      }
+    });
+
+    art.on('video:ratechange', () => {
+      const rate = art.video?.playbackRate;
+      // 长按 3x 临时倍速不写入持久化偏好
+      if (typeof rate === 'number' && rate >= 0.5 && rate <= 2.5) {
+        savePlaybackRate(rate);
+      }
     });
 
     art.on('video:playing', () => {
@@ -422,6 +463,23 @@ export function PlayerShell({
       if (now - lastSave > 5000) {
         lastSave = now;
         propsRef.current.onTimeUpdate?.(art.currentTime, art.duration);
+      }
+      // 片尾自动跳过并切下一集
+      if (
+        !outroSkippedRef.current &&
+        shouldTriggerOutroSkip({
+          currentTime: art.currentTime,
+          duration: art.duration,
+          outroSkipSec: propsRef.current.outroSkipSec ?? 0,
+          autoplayNext: propsRef.current.autoplayNext,
+          hasNextEpisode: Boolean(propsRef.current.nextUrl),
+        })
+      ) {
+        outroSkippedRef.current = true;
+        endedRef.current = true;
+        showHint('已跳过片尾，自动切换下一集…');
+        propsRef.current.onEnded?.();
+        return;
       }
       // 每 30s 续跑一次前向预取窗口（ensure 幂等，窗口未覆盖足够余量才会重建）
       if (now - lastPrefetchEnsureRef.current > 30_000) {
