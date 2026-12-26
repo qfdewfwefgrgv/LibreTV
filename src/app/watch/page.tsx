@@ -23,6 +23,9 @@ import { DownloadOptionsDialog } from '@/components/download-options-dialog';
 import { useAuth } from '@/components/auth';
 import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
+import type { PlayerPositionControls } from '@/components/player-shell';
+import { WatchBookmarks } from '@/components/watch-bookmarks';
+import { watchBookmarkKey } from '@/lib/watch-bookmarks';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
 import {
@@ -103,7 +106,8 @@ function WatchContent() {
     percent: 0,
   });
   // 下载 / 收藏 / 观看记录属于账号数据，未登录不提供入口
-  const { verified } = useAuth();
+  const { verified, user } = useAuth();
+  const positionControlsRef = useRef<PlayerPositionControls | null>(null);
 
   const source = resolveSource(store, sourceKey, {
     url: searchParams.get('sourceUrl') || undefined,
@@ -154,6 +158,9 @@ function WatchContent() {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
     return indexParam;
   }, [episodes, indexParam]);
+  const bookmarkKey = verified && user?.sub && user.role !== 'guest' && sourceKey && vodId && episodes[currentIndex]
+    ? watchBookmarkKey(user.sub, sourceKey, vodId, currentIndex)
+    : null;
 
   const goEpisode = useCallback(
     (index: number) => {
@@ -496,6 +503,7 @@ function WatchContent() {
                   getRestorePosition={getRestorePosition}
                   onTimeUpdate={handleProgress}
                   onPause={handleProgress}
+                  positionControlsRef={positionControlsRef}
                   onEnded={handleEnded}
                   onQuality={(height) => {
                     // 播放实测是最权威的画质来源，回写后搜索列表里该「源 + 影片」直接显示
@@ -637,6 +645,10 @@ function WatchContent() {
                 自动连播
               </label>
             </div>
+
+            {bookmarkKey && (
+              <WatchBookmarks key={bookmarkKey} bookmarkKey={bookmarkKey} positionControlsRef={positionControlsRef} />
+            )}
 
             {sleepPanelOpen && (
               <div className="mt-2.5 rounded-lg border border-line bg-surface-raised p-3 text-xs flex flex-wrap items-center justify-between gap-2">

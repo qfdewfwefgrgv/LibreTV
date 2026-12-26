@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import Artplayer from 'artplayer';
 import Hls, { type HlsConfig } from 'hls.js';
 
@@ -40,6 +40,11 @@ import {
  * 重建 <video> 元素，触发「黑屏有声」的渲染竞态。
  */
 
+export interface PlayerPositionControls {
+  getPosition: () => number | null;
+  seek: (seconds: number) => boolean;
+}
+
 interface PlayerShellProps {
   url: string;
   title: string;
@@ -59,6 +64,7 @@ interface PlayerShellProps {
   onTimeUpdate?: (position: number, duration: number) => void;
   onEnded?: () => void;
   onPause?: (position: number, duration: number) => void;
+  positionControlsRef?: RefObject<PlayerPositionControls | null>;
   /**
    * 实测画质（视频高度，像素）。
    * 单码率 m3u8 / 直链的分辨率只能等解码后才知道，播放一次后回写缓存，
@@ -83,6 +89,7 @@ export function PlayerShell({
   onTimeUpdate,
   onEnded,
   onPause,
+  positionControlsRef,
   onQuality,
   onRequestSwitchSource,
 }: PlayerShellProps) {
@@ -217,6 +224,7 @@ export function PlayerShell({
       restoreInFlight = true;
       try {
         const saved = (await propsRef.current.getRestorePosition?.()) ?? 0;
+        if (restoredRef.current || hlsRef.current !== hls) return;
         const currentDuration = artRef.current?.duration || video.duration || duration;
         let prefetchAnchor = video.currentTime;
         const startDecision = resolveStartPositionWithIntroSkip({
@@ -408,6 +416,24 @@ export function PlayerShell({
       },
     });
     artRef.current = art;
+
+    const videoIsReady = () => art.video.readyState >= 2
+      && Number.isFinite(art.video.duration) && art.video.duration > 0;
+    if (positionControlsRef) {
+      positionControlsRef.current = {
+        getPosition: () => videoIsReady() ? art.video.currentTime : null,
+        seek: (seconds) => {
+          if (!videoIsReady() || !Number.isFinite(seconds) || seconds < 0 || seconds >= art.video.duration) {
+            return false;
+          }
+          art.currentTime = seconds;
+          restoredRef.current = true;
+          restoreCleanupRef.current?.();
+          restoreCleanupRef.current = null;
+          return true;
+        },
+      };
+    }
 
     /**
      * 读解码后的真实分辨率。
@@ -762,6 +788,7 @@ export function PlayerShell({
     document.addEventListener('visibilitychange', saveOnHide);
 
     return () => {
+      if (positionControlsRef) positionControlsRef.current = null;
       // 卸载前刷一次最终进度，避免丢失最后几秒。
       // 已自然播完的集数不回写，避免覆盖 onEnded 里清除的「已看完」记录
       if (!endedRef.current) {
