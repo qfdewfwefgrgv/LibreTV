@@ -271,12 +271,34 @@ function wgs84ToBd09(lng: number, lat: number) {
 
 /** 动态加载百度 JSAPI 4.0（按需，不随首屏加载，不在代码里内置 key） */
 let baiduPromise: Promise<BMapApi> | null = null;
+let baiduLoadedAk = '';
 function loadBaidu(ak: string): Promise<BMapApi> {
-  if (window.BMap) return Promise.resolve(window.BMap);
-  if (baiduPromise) return baiduPromise;
+  if (window.BMap && baiduLoadedAk === ak) return Promise.resolve(window.BMap);
+  if (baiduPromise && baiduLoadedAk === ak) return baiduPromise;
+  // 更换 AK 时清除旧脚本与旧实例，避免错误 AK 永久锁死百度全景
+  if (baiduLoadedAk && baiduLoadedAk !== ak) {
+    document.querySelectorAll('script[data-libretv-baidu]').forEach((el) => el.remove());
+    try {
+      delete window.BMap;
+    } catch {
+      window.BMap = undefined;
+    }
+    baiduPromise = null;
+  }
+  baiduLoadedAk = ak;
   baiduPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      baiduPromise = null;
+      reject(new Error('百度地图脚本加载超时，请检查 AK 或网络'));
+    }, 12_000);
     const cbName = '__libretvBaiduReady';
     window[cbName] = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
       if (!window.BMap) {
         baiduPromise = null;
         reject(new Error('百度地图脚本已加载但未初始化'));
@@ -285,9 +307,13 @@ function loadBaidu(ak: string): Promise<BMapApi> {
       resolve(window.BMap);
     };
     const script = document.createElement('script');
+    script.dataset.libretvBaidu = '1';
     script.src = `https://api.map.baidu.com/api?v=4.0&ak=${encodeURIComponent(ak)}&callback=${cbName}`;
     script.async = true;
     script.onerror = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
       baiduPromise = null;
       reject(new Error('百度地图脚本加载失败'));
     };

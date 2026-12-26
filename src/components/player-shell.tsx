@@ -24,6 +24,11 @@ import {
   savePlaybackRate,
   shouldTriggerOutroSkip,
 } from '@/lib/watch-skip';
+import {
+  PLAYER_ACTION_EVENT,
+  stepPlaybackRate,
+  type PlayerActionEventDetail,
+} from '@/lib/sleep-timer';
 
 /**
  * 播放器外壳：ArtPlayer + hls.js（旧版 player.js 的 React 化）。
@@ -87,9 +92,12 @@ export function PlayerShell({
   const hlsRef = useRef<Hls | null>(null);
   const [error, setError] = useState('');
   const [hint, setHint] = useState('');
+  const [showHelp, setShowHelp] = useState(false);
   // 起播前的品牌占位图（沿用旧版 nomedia 素材），实际开始播放后隐藏
   const [showPoster, setShowPoster] = useState(true);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryRef = useRef<() => void>(() => {});
+  const tempFastForwardRef = useRef(false);
 
   // 始终持有最新 props/回调，避免重建播放器
   const propsRef = useRef({
@@ -432,8 +440,8 @@ export function PlayerShell({
 
     art.on('video:ratechange', () => {
       const rate = art.video?.playbackRate;
-      // 长按 3x 临时倍速不写入持久化偏好
-      if (typeof rate === 'number' && rate >= 0.5 && rate <= 2.5) {
+      // 移动端长按 3x / 桌面端长按右箭头临时倍速不写入持久化偏好
+      if (!tempFastForwardRef.current && typeof rate === 'number' && rate >= 0.5 && rate <= 2.5) {
         savePlaybackRate(rate);
       }
     });
@@ -511,21 +519,101 @@ export function PlayerShell({
       propsRef.current.onEnded?.();
     });
 
-    // —— 键盘快捷键（旧版 hotkey:false + 自定义逻辑的移植） ——
+    retryRef.current = () => {
+      setError('');
+      loadEpisode(currentMediaUrlRef.current || propsRef.current.url);
+    };
+
+    const captureFrame = () => {
+      const video = art.video;
+      if (!video || !video.videoWidth || !video.videoHeight) {
+        showHint('视频画面尚未就绪，稍后再试');
+        return;
+      }
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('no-ctx');
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/png');
+        const safeName = (propsRef.current.title || 'libretv').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40);
+        const stamp = formatTime(video.currentTime || 0).replace(/:/g, '-');
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = `${safeName}_${stamp}.png`;
+        a.click();
+        showHint(`已保存截图 (${canvas.width}×${canvas.height})`);
+      } catch {
+        showHint('当前源受跨域保护，暂不支持直接截图');
+      }
+    };
+
+    const togglePictureInPicture = async () => {
+      const video = art.video;
+      if (!video) return;
+      try {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+          showHint('已退出画中画');
+        } else if (typeof video.requestPictureInPicture === 'function' && document.pictureInPictureEnabled) {
+          await video.requestPictureInPicture();
+          showHint('画中画已开启');
+        } else {
+          showHint('当前浏览器不支持画中画');
+        }
+      } catch {
+        showHint('无法开启画中画，请先开始播放');
+      }
+    };
+
+    const onPlayerAction = (ev: Event) => {
+      const detail = (ev as CustomEvent<PlayerActionEventDetail>).detail;
+      if (!detail) return;
+      if (detail.type === 'screenshot') captureFrame();
+      else if (detail.type === 'pip') void togglePictureInPicture();
+      else if (detail.type === 'toggle-help') setShowHelp((v) => !v);
+      else if (detail.type === 'pause') {
+        art.pause();
+        if (detail.reason) showHint(detail.reason);
+      }
+    };
+    window.addEventListener(PLAYER_ACTION_EVENT, onPlayerAction);
+
+    // —— 键盘快捷键（支持影院级操作 + 桌面端长按 → 临时 2.5 倍速快进） ——
+    let rightHoldTimer: ReturnType<typeof setTimeout> | null = null;
+    let rightHoldActive = false;
+    let rightHoldOriginRate = 1.0;
+
     const shortcuts = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       // 输入框或按钮获得焦点时不劫持按键：否则空格会吞掉按钮的默认激活
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.closest('button')) return;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable || target.closest('button')) return;
       const current = artRef.current;
       if (!current) return;
       if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); return; } // 由父层处理集数切换
       if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); return; }
+      if (e.ctrlKey || e.metaKey) return;
       switch (e.key) {
         case 'ArrowLeft':
           if (current.currentTime > 5) { current.currentTime -= 5; showHint('快退 5s'); e.preventDefault(); }
           break;
         case 'ArrowRight':
-          if (current.duration - current.currentTime > 5) { current.currentTime += 5; showHint('快进 5s'); e.preventDefault(); }
+          e.preventDefault();
+          if (e.repeat) break;
+          if (!rightHoldTimer && !rightHoldActive) {
+            rightHoldOriginRate = current.video?.playbackRate || 1.0;
+            rightHoldTimer = setTimeout(() => {
+              rightHoldTimer = null;
+              if (current.video && !current.video.paused) {
+                rightHoldActive = true;
+                tempFastForwardRef.current = true;
+                current.video.playbackRate = 2.5;
+                showHint('▶▶ 2.5 倍速快进中');
+              }
+            }, 350);
+          }
           break;
         case 'ArrowUp':
           if (current.volume < 1) { current.volume = Math.min(1, current.volume + 0.1); showHint(`音量 ${Math.round(current.volume * 100)}%`); e.preventDefault(); }
@@ -534,14 +622,69 @@ export function PlayerShell({
           if (current.volume > 0) { current.volume = Math.max(0, current.volume - 0.1); showHint(`音量 ${Math.round(current.volume * 100)}%`); e.preventDefault(); }
           break;
         case ' ':
-          current.toggle(); showHint('播放/暂停'); e.preventDefault();
+          current.toggle(); showHint(current.playing ? '继续播放' : '已暂停'); e.preventDefault();
           break;
         case 'f': case 'F':
           current.fullscreen = !current.fullscreen; e.preventDefault();
           break;
+        case 'm': case 'M':
+          current.muted = !current.muted;
+          showHint(current.muted ? '已静音' : '已取消静音');
+          e.preventDefault();
+          break;
+        case 'p': case 'P':
+          void togglePictureInPicture();
+          e.preventDefault();
+          break;
+        case 's': case 'S':
+          captureFrame();
+          e.preventDefault();
+          break;
+        case '[': {
+          const next = stepPlaybackRate(current.video?.playbackRate || 1, -1);
+          current.playbackRate = next;
+          showHint(`倍速 ${next}x`);
+          e.preventDefault();
+          break;
+        }
+        case ']': {
+          const next = stepPlaybackRate(current.video?.playbackRate || 1, 1);
+          current.playbackRate = next;
+          showHint(`倍速 ${next}x`);
+          e.preventDefault();
+          break;
+        }
+        case '?':
+          setShowHelp((v) => !v);
+          e.preventDefault();
+          break;
+        case 'Escape':
+          setShowHelp(false);
+          break;
+      }
+    };
+    const shortcutsUp = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowRight') return;
+      const current = artRef.current;
+      if (rightHoldTimer) {
+        clearTimeout(rightHoldTimer);
+        rightHoldTimer = null;
+        // 短按右箭头：快进 5 秒
+        if (current && current.duration - current.currentTime > 5) {
+          current.currentTime += 5;
+          showHint('快进 5s');
+        }
+      } else if (rightHoldActive) {
+        rightHoldActive = false;
+        if (current?.video) {
+          current.video.playbackRate = rightHoldOriginRate;
+          showHint(`恢复 ${rightHoldOriginRate}x`);
+        }
+        tempFastForwardRef.current = false;
       }
     };
     document.addEventListener('keydown', shortcuts);
+    document.addEventListener('keyup', shortcutsUp);
 
     // —— 移动端长按 3 倍速 ——
     let longPressTimer: ReturnType<typeof setTimeout> | null = null;
@@ -583,6 +726,7 @@ export function PlayerShell({
       originalRate = art.video.playbackRate;
       longPressTimer = setTimeout(() => {
         if (art.video?.paused) return;
+        tempFastForwardRef.current = true;
         art.video.playbackRate = 3.0;
         isLongPress = true;
         showHint('3 倍速');
@@ -593,6 +737,7 @@ export function PlayerShell({
       if (isLongPress) {
         art.video.playbackRate = originalRate;
         isLongPress = false;
+        tempFastForwardRef.current = false;
         showHint(`${originalRate} 倍速`);
       }
     };
@@ -625,6 +770,9 @@ export function PlayerShell({
         } catch { /* 忽略 */ }
       }
       document.removeEventListener('keydown', shortcuts);
+      document.removeEventListener('keyup', shortcutsUp);
+      window.removeEventListener(PLAYER_ACTION_EVENT, onPlayerAction);
+      if (rightHoldTimer) clearTimeout(rightHoldTimer);
       document.removeEventListener('visibilitychange', saveOnHide);
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
       el?.removeEventListener('touchstart', onTouchStart);
@@ -684,11 +832,50 @@ export function PlayerShell({
         />
       )}
       {error && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80">
-          <p className="text-danger text-sm">{error}</p>
-          <button className="btn-ghost text-xs" onClick={() => location.reload()}>
-            重新加载
-          </button>
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/85 px-4 text-center">
+          <p className="text-danger text-sm font-medium">{error}</p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button className="btn-ghost text-xs !border-white/25 !text-white hover:!bg-white/10" onClick={() => retryRef.current()}>
+              ↻ 重试当前源
+            </button>
+            {onRequestSwitchSource && (
+              <button
+                className="btn-primary text-xs"
+                onClick={() => onRequestSwitchSource(error)}
+              >
+                一键切换其他高速源
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {showHelp && (
+        <div
+          className="absolute inset-0 z-30 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => setShowHelp(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl border border-white/15 bg-zinc-900/95 p-4 text-xs text-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <span className="font-semibold text-sm">⌨ 播放器快捷键</span>
+              <button className="text-white/60 hover:text-white" onClick={() => setShowHelp(false)}>✕</button>
+            </div>
+            <div className="grid grid-cols-2 gap-y-2 gap-x-3 text-[11px]">
+              <div className="flex justify-between gap-2"><span className="text-white/60">播放 / 暂停</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">Space</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">全屏切换</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">F</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">快进 / 快退</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">← / →</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">2.5x 快进</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">长按 →</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">调节音量</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">↑ / ↓</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">静音开关</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">M</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">调节倍速</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">[ / ]</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">高清截图</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">S</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">画中画</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">P</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">上 / 下一集</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">Alt+←/→</kbd></div>
+            </div>
+            <p className="mt-3 text-[10px] text-white/50 text-center">手机端长按画面可临时 3 倍速 · 按 ? 或点击空白关闭</p>
+          </div>
         </div>
       )}
       {hint && (

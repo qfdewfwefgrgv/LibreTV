@@ -21,6 +21,7 @@ import { SwitchSourceModal } from '@/components/switch-source';
 import { enqueueDownload, requestShowDownloadManager, type AddDownloadPayload } from '@/components/download-manager';
 import { DownloadOptionsDialog } from '@/components/download-options-dialog';
 import { useAuth } from '@/components/auth';
+import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
@@ -50,6 +51,16 @@ import {
   watchSkipSeriesKey,
   type WatchSkipPref,
 } from '@/lib/watch-skip';
+import {
+  SLEEP_PRESET_MINUTES,
+  SLEEP_TIMER_OFF,
+  createCountdownTimer,
+  createEndOfEpisodeTimer,
+  dispatchPlayerAction,
+  formatSleepBadge,
+  isSleepTimerExpired,
+  type SleepTimerState,
+} from '@/lib/sleep-timer';
 import { recordMemory } from '@/lib/user-memory';
 
 /**
@@ -81,6 +92,10 @@ function WatchContent() {
   const [downloadRequest, setDownloadRequest] = useState<AddDownloadPayload | null>(null);
   const [skipPanelOpen, setSkipPanelOpen] = useState(false);
   const [skipPref, setSkipPref] = useState<WatchSkipPref>({ introSec: 0, outroSec: 0, updatedAt: 0 });
+  const [sleepPanelOpen, setSleepPanelOpen] = useState(false);
+  const [sleepTimer, setSleepTimer] = useState<SleepTimerState>(SLEEP_TIMER_OFF);
+  const [sleepNow, setSleepNow] = useState(() => Date.now());
+  const { toast } = useToast();
   /** 当前集实时观看进度（用于展示已观看百分比进度条与触发按百分比推荐） */
   const [watchProgress, setWatchProgress] = useState<{ position: number; duration: number; percent: number }>({
     position: 0,
@@ -247,6 +262,23 @@ function WatchContent() {
     if (autoNextTimer.current) clearTimeout(autoNextTimer.current);
   }, []);
 
+  // 睡眠定时倒计时：每秒刷新剩余时间，到期自动暂停播放
+  useEffect(() => {
+    if (sleepTimer.mode !== 'countdown' || !sleepTimer.endsAt) return;
+    setSleepNow(Date.now());
+    const id = setInterval(() => {
+      const now = Date.now();
+      setSleepNow(now);
+      if (isSleepTimerExpired(sleepTimer, now)) {
+        clearInterval(id);
+        setSleepTimer(SLEEP_TIMER_OFF);
+        dispatchPlayerAction({ type: 'pause', reason: '🌙 睡眠定时时间到，已自动暂停' });
+        toast('睡眠定时时间到，已自动暂停播放', 'info');
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [sleepTimer, toast]);
+
   const handleEnded = useCallback(() => {
     setWatchProgress((prev) => ({
       position: prev.duration || prev.position,
@@ -265,6 +297,11 @@ function WatchContent() {
         updateHistoryProgress(sourceKey, vodId || currentUrl, watchProgress.duration, watchProgress.duration).catch(() => {});
       }
     }
+    if (sleepTimer.mode === 'end_of_episode') {
+      setSleepTimer(SLEEP_TIMER_OFF);
+      toast('本集已播完，睡眠定时已自动停止连播', 'info');
+      return;
+    }
     if (store.autoplayNext && currentIndex < episodes.length - 1) {
       autoNextTimer.current = setTimeout(() => goEpisode(currentIndex + 1), 800);
     }
@@ -279,6 +316,8 @@ function WatchContent() {
     videoTitle,
     detectedCategory,
     watchProgress.duration,
+    sleepTimer.mode,
+    toast,
   ]);
 
   // Alt+←/→ 集数切换快捷键
@@ -465,6 +504,10 @@ function WatchContent() {
                       [qualityKey(sourceKey, vodId)]: { height, from: 'play', timestamp: Date.now() },
                     });
                   }}
+                  onRequestSwitchSource={(reason) => {
+                    toast(reason || '当前线路播放异常，已为你打开换源列表', 'warning');
+                    setSwitchOpen(true);
+                  }}
                 />
               ) : (
                 <div className="w-full h-full flex items-center justify-center">
@@ -535,7 +578,10 @@ function WatchContent() {
                     'btn-ghost btn-sm whitespace-nowrap',
                     (skipPref.introSec > 0 || skipPref.outroSec > 0) && '!border-accent/50 !text-accent !bg-accent/10'
                   )}
-                  onClick={() => setSkipPanelOpen((v) => !v)}
+                  onClick={() => {
+                    setSkipPanelOpen((v) => !v);
+                    setSleepPanelOpen(false);
+                  }}
                   title="为当前剧集设置自动跳过片头和片尾"
                 >
                   {skipPref.introSec > 0 || skipPref.outroSec > 0
@@ -543,6 +589,44 @@ function WatchContent() {
                     : '跳过片头片尾'}
                 </button>
               )}
+              <button
+                type="button"
+                className={cn(
+                  'btn-ghost btn-sm whitespace-nowrap tabular-nums',
+                  sleepTimer.mode !== 'off' && '!border-accent/50 !text-accent !bg-accent/10'
+                )}
+                onClick={() => {
+                  setSleepPanelOpen((v) => !v);
+                  setSkipPanelOpen(false);
+                }}
+                title="设置睡前定时自动暂停播放"
+              >
+                {sleepTimer.mode !== 'off' ? `🌙 ${formatSleepBadge(sleepTimer, sleepNow)}` : '🌙 定时关闭'}
+              </button>
+              <button
+                type="button"
+                className="btn-ghost btn-sm whitespace-nowrap"
+                onClick={() => dispatchPlayerAction({ type: 'screenshot' })}
+                title="截取当前高清视频画面（快捷键 S）"
+              >
+                📸 截图
+              </button>
+              <button
+                type="button"
+                className="btn-ghost btn-sm whitespace-nowrap"
+                onClick={() => dispatchPlayerAction({ type: 'pip' })}
+                title="悬浮画中画播放（快捷键 P）"
+              >
+                📺 画中画
+              </button>
+              <button
+                type="button"
+                className="btn-ghost btn-sm whitespace-nowrap hidden sm:inline-flex"
+                onClick={() => dispatchPlayerAction({ type: 'toggle-help' })}
+                title="查看全部快捷键（快捷键 ?）"
+              >
+                ⌨ 快捷键
+              </button>
               <label className="flex items-center gap-1.5 text-xs text-muted ml-auto cursor-pointer">
                 <input
                   type="checkbox"
@@ -553,6 +637,65 @@ function WatchContent() {
                 自动连播
               </label>
             </div>
+
+            {sleepPanelOpen && (
+              <div className="mt-2.5 rounded-lg border border-line bg-surface-raised p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium text-content">🌙 睡眠定时关闭</span>
+                  <span className="text-[11px] text-faint">到点自动暂停，适合睡前追剧看番</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {SLEEP_PRESET_MINUTES.map((min) => (
+                    <button
+                      key={min}
+                      type="button"
+                      className={cn(
+                        'rounded-md border px-2.5 py-1 text-[11px] transition-colors',
+                        sleepTimer.mode === 'countdown' && sleepTimer.minutes === min
+                          ? 'border-accent bg-accent/15 text-accent font-medium'
+                          : 'border-line bg-card text-muted hover:text-content hover:border-accent/40'
+                      )}
+                      onClick={() => {
+                        setSleepTimer(createCountdownTimer(min));
+                        setSleepPanelOpen(false);
+                        toast(`已设睡眠定时：${min} 分钟后自动暂停`, 'success');
+                      }}
+                    >
+                      {min} 分钟
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={cn(
+                      'rounded-md border px-2.5 py-1 text-[11px] transition-colors',
+                      sleepTimer.mode === 'end_of_episode'
+                        ? 'border-accent bg-accent/15 text-accent font-medium'
+                        : 'border-line bg-card text-muted hover:text-content hover:border-accent/40'
+                    )}
+                    onClick={() => {
+                      setSleepTimer(createEndOfEpisodeTimer());
+                      setSleepPanelOpen(false);
+                      toast('已设睡眠定时：播完本集后自动停止', 'success');
+                    }}
+                  >
+                    播完本集停
+                  </button>
+                  {sleepTimer.mode !== 'off' && (
+                    <button
+                      type="button"
+                      className="rounded-md border border-line bg-card px-2.5 py-1 text-[11px] text-danger hover:bg-danger/10"
+                      onClick={() => {
+                        setSleepTimer(SLEEP_TIMER_OFF);
+                        setSleepPanelOpen(false);
+                        toast('已关闭睡眠定时', 'info');
+                      }}
+                    >
+                      取消定时
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {skipPanelOpen && seriesSkipKey && (
               <div className="mt-2.5 rounded-lg border border-line bg-surface-raised p-3 text-xs space-y-2.5">

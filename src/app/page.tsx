@@ -7,6 +7,8 @@ import { Header } from '@/components/header';
 import { LocalLibraryRow, RecommendSection } from '@/components/douban-section';
 import { ForYouRow } from '@/components/for-you';
 import { AnimeCalendarRow } from '@/components/anime-calendar-row';
+import { ResumeStrip } from '@/components/resume-strip';
+import { TonightPickerModal } from '@/components/tonight-picker';
 import { DetailModal } from '@/components/detail-modal';
 import { AggregatedCard, aggregateResults } from '@/components/video-card';
 import { HeroCarousel, type HeroItem } from '@/components/hero-carousel';
@@ -65,6 +67,7 @@ function HomeContent() {
   const [hideShortDrama, setHideShortDrama] = useState(true);
   /** 左侧分类菜单是否拉出：拉出时轮播让出左侧空白带，避免菜单压住画面 */
   const [sideNavOpen, setSideNavOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // URL 驱动搜索：?s 变化时回填输入框并恢复默认筛选
@@ -521,9 +524,10 @@ function HomeContent() {
           </section>
         )}
 
-        {/* 首页推荐（有搜索时隐藏）：先展示自己的本地影库，再展示远程榜单 */}
+        {/* 首页推荐（有搜索时隐藏）：先展示继续观看/记忆快返与本地影库，再展示远程榜单 */}
         {!urlQuery && (
           <>
+            <ResumeStrip onOpenPicker={() => setPickerOpen(true)} />
             <LocalLibraryRow />
             {/* 猜你喜欢：按本地记录的观看分类推送同类内容，无记录时不显示 */}
             <ForYouRow
@@ -556,6 +560,14 @@ function HomeContent() {
       <SiteFooter />
 
       <DetailModal item={detailItem} onClose={() => setDetailItem(null)} />
+      <TonightPickerModal
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        onPick={(title) => {
+          setInput(title);
+          runSearch(title);
+        }}
+      />
     </div>
   );
 }
