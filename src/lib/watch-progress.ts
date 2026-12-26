@@ -65,6 +65,13 @@ export function readOfflineFileProgress(id: string): OfflineFileProgress {
   }
 }
 
+export function offlineResumePosition(progress: OfflineFileProgress, duration: number): number {
+  if (progress.percent >= 100 || calcWatchPercent(progress.position, duration) >= 100) return 0;
+  return Number.isFinite(duration) && progress.position > 5 && progress.position < duration - 3
+    ? progress.position
+    : 0;
+}
+
 /** 写入离线影片的观看位置与总时长，并通知页面进度条更新 */
 export function writeOfflineFileProgress(id: string, position: number, duration = 0): OfflineFileProgress {
   const safePos = Math.max(0, Math.floor(Number.isFinite(position) ? position : 0));

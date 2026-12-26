@@ -26,7 +26,14 @@ import {
   type DownloadEpisode,
   type DownloadedFileMeta,
 } from '@/lib/db';
-import { downloadAccountId, groupDownloadedFiles } from '@/lib/download-storage';
+import {
+  downloadAccountId,
+  findAdjacentOfflineEpisode,
+  getOfflineLibraryPlayback,
+  groupDownloadedFiles,
+  readOfflineSeriesFile,
+  rememberOfflineSeriesFile,
+} from '@/lib/download-storage';
 import {
   checkFavoriteUpdates,
   describeFavoriteUpdates,
@@ -42,6 +49,7 @@ import {
 import {
   OFFLINE_PROGRESS_EVENT,
   calcWatchPercent,
+  offlineResumePosition,
   readOfflineFileProgress,
   writeOfflineFileProgress,
 } from '@/lib/watch-progress';
@@ -69,13 +77,6 @@ function formatBytes(bytes: number): string {
   if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${bytes} B`;
-}
-
-function readFilePos(id: string): number {
-  return readOfflineFileProgress(id).position;
-}
-function writeFilePos(id: string, position: number, duration = 0): void {
-  writeOfflineFileProgress(id, position, duration);
 }
 
 export default function DownloadsPage() {
@@ -164,18 +165,6 @@ function DownloadsContent() {
 
 type PlayingFile = { id: string; url: string; title: string; filename: string; mime: string; episode?: DownloadEpisode };
 
-function seriesResumeKey(ownerId: string, seriesId: string) {
-  return `libretv-offline-series-${JSON.stringify([ownerId, seriesId])}`;
-}
-
-function lastSeriesFile(ownerId: string, seriesId: string) {
-  try {
-    return localStorage.getItem(seriesResumeKey(ownerId, seriesId));
-  } catch {
-    return null;
-  }
-}
-
 function FilesTab({ ownerId }: { ownerId: string }) {
   const { toast } = useToast();
   const searchParams = useSearchParams();
@@ -184,6 +173,7 @@ function FilesTab({ ownerId }: { ownerId: string }) {
   const autoplayNext = useAppStore((store) => store.autoplayNext);
   useHideCornerActions(Boolean(files && files.length > 0));
   const [playing, setPlaying] = useState<PlayingFile | null>(null);
+  const [query, setQuery] = useState('');
   const [playingProgress, setPlayingProgress] = useState<{ position: number; duration: number; percent: number }>({
     position: 0,
     duration: 0,
@@ -380,10 +370,12 @@ function FilesTab({ ownerId }: { ownerId: string }) {
   };
 
   const groups = groupDownloadedFiles(files);
+  const search = query.trim().toLowerCase();
+  const visibleGroups = groups.filter((group) => !search || group.title.toLowerCase().includes(search)
+    || group.files.some((file) => file.title.toLowerCase().includes(search) || file.filename.toLowerCase().includes(search)));
   const episode = playing?.episode;
-  const nextEpisode = episode
-    ? files.find((file) => file.episode?.id === episode.id && file.episode.index === episode.index + 1)
-    : undefined;
+  const previousEpisode = episode ? findAdjacentOfflineEpisode(files, episode, -1) : undefined;
+  const nextEpisode = episode ? findAdjacentOfflineEpisode(files, episode, 1) : undefined;
 
   const renderFile = (file: DownloadedFileMeta, insideSeries = false) => {
     const prog = readOfflineFileProgress(file.id);
@@ -410,7 +402,7 @@ function FilesTab({ ownerId }: { ownerId: string }) {
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <button type="button" className="rounded bg-accent/15 px-2.5 py-1.5 text-xs font-medium text-accent" onClick={() => void onPlay(file)}>
-              {prog.percent > 0 && prog.percent < 100 ? '续播' : '播放'}
+              {prog.percent >= 100 ? '重看' : prog.position > 5 ? '续播' : '播放'}
             </button>
             <button type="button" className="rounded bg-chip px-2.5 py-1.5 text-xs text-content" onClick={() => void onExport(file)}>
               导出
@@ -440,26 +432,43 @@ function FilesTab({ ownerId }: { ownerId: string }) {
           className="shrink-0 rounded bg-chip px-2 py-1 text-xs text-danger transition-colors hover:bg-hover"
           onClick={() => void onClear()}
         >
-          清空
+          清空片库
         </button>
       </div>
 
+      <input
+        type="search"
+        className="w-full rounded-md border border-line bg-surface px-3 py-2 text-sm text-content"
+        aria-label="搜索已下载影片"
+        placeholder="搜索片名或文件名"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      {visibleGroups.length === 0 && (
+        <EmptyState icon="download" title="没有匹配的影片" description="试试其他片名或文件名。" />
+      )}
       <ul className="space-y-2">
-        {groups.map((group) => {
+        {visibleGroups.map((group) => {
           const first = group.files[0];
           if (!first.episode) return renderFile(first);
-          const savedId = lastSeriesFile(ownerId, first.episode.id);
-          const resume = group.files.find((file) => file.id === savedId);
+          const selected = getOfflineLibraryPlayback(group.files, readOfflineSeriesFile(ownerId, first.episode.id));
+          if (!selected) return null;
+          const { file, progress, episodeCount, completedEpisodes } = selected;
+          const episodeNumber = (file.episode?.index ?? 0) + 1;
+          const action = progress.percent >= 100 ? '从头重看'
+            : progress.position > 5 ? `续播第 ${episodeNumber} 集` : `播放第 ${episodeNumber} 集`;
           return (
             <li key={group.key} className="card overflow-hidden">
               <div className="flex items-center justify-between gap-3 px-3 pt-3">
                 <p className="min-w-0 truncate text-sm font-medium text-content">{group.title}</p>
-                <button type="button" className="btn-primary btn-sm shrink-0" onClick={() => void onPlay(resume ?? first)}>
-                  {resume ? '继续观看' : '播放'}
+                <button type="button" className="btn-primary btn-sm shrink-0" onClick={() => void onPlay(file)}>
+                  {action}
                 </button>
               </div>
               <details>
-                <summary className="cursor-pointer px-3 pb-3 pt-1.5 text-xs text-muted">已下载 {group.files.length} 集</summary>
+                <summary className="cursor-pointer px-3 pb-3 pt-1.5 text-xs text-muted">
+                  已下载 {episodeCount} 集{completedEpisodes > 0 && ` · 已看完 ${completedEpisodes} 集`}
+                </summary>
                 <ul>{group.files.map((file) => renderFile(file, true))}</ul>
               </details>
             </li>
@@ -493,23 +502,32 @@ function FilesTab({ ownerId }: { ownerId: string }) {
               onError={() => toast('设备暂时无法播放此文件，可导出后用本机播放器打开', 'error')}
               className="max-h-[75vh] w-full rounded-lg bg-black"
               onLoadedMetadata={(e) => {
+                if (activeFile.current?.url !== playing.url) return;
                 const v = e.currentTarget;
-                const pos = readFilePos(playing.id);
                 const dur = Number.isFinite(v.duration) ? v.duration : 0;
-                if (pos > 5 && dur > 0 && pos < dur - 3) v.currentTime = pos;
+                const pos = offlineResumePosition(readOfflineFileProgress(playing.id), dur);
+                if (pos > 0) v.currentTime = pos;
                 if (dur > 0) {
                   setPlayingProgress({ position: v.currentTime, duration: dur, percent: calcWatchPercent(v.currentTime, dur) });
                 }
                 if (playing.episode) {
-                  try { localStorage.setItem(seriesResumeKey(ownerId, playing.episode.id), playing.id); } catch { /* 隐私模式 */ }
+                  rememberOfflineSeriesFile(ownerId, playing.episode.id, playing.id);
+                }
+              }}
+              onPause={(e) => {
+                const v = e.currentTarget;
+                if (activeFile.current?.url === playing.url && v.currentTime > 3 && Number.isFinite(v.duration)) {
+                  syncOfflineSignal(playing, v.currentTime, v.duration);
                 }
               }}
               onEnded={(e) => {
+                if (activeFile.current?.url !== playing.url) return;
                 const dur = Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : playingProgress.duration;
                 syncOfflineSignal(playing, dur || 1, dur || 1);
                 if (autoplayNext && nextEpisode) void onPlay(nextEpisode);
               }}
               onTimeUpdate={(e) => {
+                if (activeFile.current?.url !== playing.url) return;
                 const v = e.currentTarget;
                 const t = v.currentTime;
                 const dur = Number.isFinite(v.duration) ? v.duration : 0;
@@ -519,6 +537,18 @@ function FilesTab({ ownerId }: { ownerId: string }) {
                 }
               }}
             />
+            {(previousEpisode || nextEpisode) && (
+              <div className="mt-2 flex justify-between gap-2">
+                <button type="button" className="btn-ghost btn-sm text-white" disabled={!previousEpisode}
+                  onClick={() => { if (previousEpisode) void onPlay(previousEpisode); }}>
+                  上一集
+                </button>
+                <button type="button" className="btn-ghost btn-sm text-white" disabled={!nextEpisode}
+                  onClick={() => { if (nextEpisode) void onPlay(nextEpisode); }}>
+                  下一集
+                </button>
+              </div>
+            )}
             {playingProgress.duration > 0 && (
               <div className="mt-2 rounded-lg bg-white/10 px-3 py-2 text-xs text-white/90">
                 <div className="flex items-center justify-between gap-2">
