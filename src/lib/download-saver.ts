@@ -40,11 +40,10 @@ export type SaveEnvironment = 'desktop' | 'mobile' | 'app';
 export function isAppWebView(): boolean {
   if (typeof navigator === 'undefined' || typeof window === 'undefined') return false;
   const ua = navigator.userAgent || '';
-  if (!/Android/i.test(ua)) return false;
   if (/LibreTV/i.test(ua)) return true;
-  if (/;\s*wv\)/.test(ua)) return true;
+  if (/Android/i.test(ua) && /;\s*wv\)/.test(ua)) return true;
   const w = window as unknown as Record<string, unknown>;
-  return Boolean(w.Capacitor || w.cordova || w.Android);
+  return Boolean(w.Capacitor || w.cordova || w.Android || w.__TAURI__ || w.__TAURI_INTERNALS__);
 }
 
 export function detectSaveEnvironment(): SaveEnvironment {
@@ -162,6 +161,8 @@ export interface LibraryMirror {
   title: string;
   maxBytes: number;
   persist: PersistFileFn;
+  /** 桌面端 FS Access 边写盘边分片镜像入库，避免桌面浏览器下载进不了「我的影库」 */
+  chunked?: ChunkedPersist;
   /** 体积预判；返回 false 表示配额不足，跳过镜像 */
   roomCheck?: (bytes: number) => Promise<boolean>;
   /** 结果回报：ok=true 已入库；否则 msg 为跳过/失败原因，供 UI 提示 */
@@ -431,15 +432,68 @@ export async function pickSaveTarget(
       const handle = await picker({ suggestedName: filename });
       const writable = await handle.createWritable();
       const writer = writable.getWriter();
+      const mirror = meta?.mirror;
+      const mirrorChunked = mirror?.chunked;
+      const mirrorTarget =
+        mirror && mirrorChunked
+          ? appLibraryTarget(filename, mirror.title, mirror.persist, mirrorChunked)
+          : undefined;
+      let mirrorActive = Boolean(mirrorTarget);
+      let mirrorBytes = 0;
+      const disableMirror = async (reason?: string) => {
+        if (!mirrorActive) return;
+        mirrorActive = false;
+        await mirrorTarget?.abort().catch(() => {});
+        if (reason) mirror?.onResult?.(false, reason);
+      };
       return {
         kind: 'fs',
+        diskBacked: true,
+        async prepare(bytes) {
+          if (!mirrorActive || !mirror) return;
+          if (bytes > 0 && bytes > mirror.maxBytes) {
+            await disableMirror(`体积 ${(bytes / 1073741824).toFixed(2)}GB 超出片库上限，已仅保存到本地磁盘`);
+            return;
+          }
+          try {
+            await mirrorTarget?.prepare?.(bytes);
+          } catch {
+            await disableMirror('设备存储空间不足，已仅保存到本地磁盘');
+          }
+        },
         async write(data) {
           await writer.write(data);
+          if (!mirrorActive || !mirror || !mirrorTarget) return;
+          mirrorBytes += data.byteLength;
+          if (mirrorBytes > mirror.maxBytes) {
+            await disableMirror(`体积超出片库上限，已仅保存到本地磁盘`);
+            return;
+          }
+          try {
+            await mirrorTarget.write(data);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            await disableMirror(
+              /QuotaExceeded|quota|空间不足/i.test(msg)
+                ? '设备存储空间不足，已仅保存到本地磁盘'
+                : '同步到片库失败，文件已保存到本地磁盘',
+            );
+          }
         },
         async close() {
           await writer.close();
+          if (!mirrorActive || !mirror || !mirrorTarget) return;
+          mirrorActive = false;
+          try {
+            await mirrorTarget.close();
+            mirror.onResult?.(true);
+          } catch {
+            await mirrorTarget.abort().catch(() => {});
+            mirror.onResult?.(false, '同步到片库失败，文件已保存到本地磁盘');
+          }
         },
         async abort() {
+          await disableMirror();
           try {
             await writer.abort();
           } catch { /* 已关闭则忽略 */ }

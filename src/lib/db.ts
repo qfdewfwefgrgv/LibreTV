@@ -3,6 +3,7 @@ import type { SourceConfig } from './types';
 // 仅类型引入：store.ts 运行时会引用本模块，反向只取类型不会形成运行时循环
 import type { LiveProbeEntry } from './store';
 import { PERSIST_KEY, flushPendingPersist } from './persist-storage';
+import { makeBookmarkItem, parseLegacyBookmarkKey, type WatchBookmarkGroup, type WatchBookmarkItem } from './watch-bookmarks';
 
 /**
  * IndexedDB 持久化（替代旧版 localStorage 数据库）：
@@ -181,6 +182,7 @@ export const db = new Dexie('libretv') as Dexie & {
   downloadChunks: EntityTable<DownloadChunkEntry, 'key'>;
   favorites: EntityTable<FavoriteEntry, 'id'>;
   syncTombstones: EntityTable<SyncTombstoneEntry, 'key'>;
+  watchBookmarkItems: EntityTable<WatchBookmarkItem, 'key'>;
 };
 
 db.version(1).stores({
@@ -227,6 +229,23 @@ db.version(7).stores({
 db.version(8).stores({
   downloadedFiles: 'id, createdAt, ownerId',
 });
+db.version(9).stores({
+  watchBookmarks: 'key',
+});
+db.version(10).stores({
+  watchBookmarkItems: 'key, ownerId, episodeKey',
+}).upgrade(async (tx) => {
+  const legacy = tx.table<WatchBookmarkGroup>('watchBookmarks');
+  for (const group of await legacy.toArray()) {
+    const target = parseLegacyBookmarkKey(group.key);
+    if (!target || !Array.isArray(group.bookmarks)) continue;
+    // 旧版无写入时间，迁移记录优先级低于云端已存在的书签和删除记录。
+    await tx.table<WatchBookmarkItem>('watchBookmarkItems').bulkPut(
+      group.bookmarks.map((bookmark) => makeBookmarkItem(target.ownerId, target, bookmark, '', 1, true)),
+    );
+  }
+  await legacy.clear();
+});
 
 /** 本地账号数据变更事件：cloud-sync 监听后防抖推送（db.ts 不反向依赖云同步模块） */
 export const LOCAL_DATA_CHANGED_EVENT = 'libretv:local-data-changed';
@@ -252,41 +271,47 @@ export const MAX_SEARCH_HISTORY = 10;
 
 export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>): Promise<void> {
   const id = `${entry.sourceKey}_${entry.vodId}`;
-  const existing = await db.history.get(id);
-  const merged: HistoryEntry = {
-    ...existing,
-    ...entry,
-    id,
-    playbackPosition: entry.playbackPosition > 10 ? entry.playbackPosition : existing?.playbackPosition ?? 0,
-    duration: entry.duration || existing?.duration || 0,
-    timestamp: Date.now(),
-  };
-  await db.history.put(merged);
-  // 淘汰最旧记录
-  const count = await db.history.count();
-  if (count > MAX_HISTORY) {
-    const oldest = await db.history.orderBy('timestamp').limit(count - MAX_HISTORY).toArray();
-    await db.history.bulkDelete(oldest.map((o) => o.id));
-  }
+  await db.transaction('rw', db.history, async () => {
+    const existing = await db.history.get(id);
+    const sameEpisode = existing?.episodeIndex === entry.episodeIndex ? existing : undefined;
+    const hasProgress = entry.duration > 0 || entry.playbackPosition > 10;
+    await db.history.put({
+      ...existing,
+      ...entry,
+      id,
+      playbackPosition: hasProgress ? entry.playbackPosition : (sameEpisode?.playbackPosition ?? entry.playbackPosition),
+      duration: entry.duration || sameEpisode?.duration || 0,
+      timestamp: Date.now(),
+    });
+    const count = await db.history.count();
+    if (count > MAX_HISTORY) {
+      const oldest = await db.history.orderBy('timestamp').limit(count - MAX_HISTORY).primaryKeys();
+      await db.history.bulkDelete(oldest);
+    }
+  });
   notifyLocalDataChanged();
 }
 
 export async function updateHistoryProgress(
   sourceKey: string,
   vodId: string,
+  episodeIndex: number,
   position: number,
   duration: number
 ): Promise<void> {
   const id = `${sourceKey}_${vodId}`;
-  const existing = await db.history.get(id);
-  if (!existing) return;
-  if (Math.abs(existing.playbackPosition - position) < 2 && Math.abs(existing.duration - duration) < 2) return;
-  await db.history.update(id, {
-    playbackPosition: position,
-    duration,
-    timestamp: Date.now(),
+  const updated = await db.transaction('rw', db.history, async () => {
+    const existing = await db.history.get(id);
+    if (!existing || existing.episodeIndex !== episodeIndex) return false;
+    if (Math.abs(existing.playbackPosition - position) < 2 && Math.abs(existing.duration - duration) < 2) return false;
+    await db.history.update(id, {
+      playbackPosition: position,
+      duration,
+      timestamp: Date.now(),
+    });
+    return true;
   });
-  notifyLocalDataChanged();
+  if (updated) notifyLocalDataChanged();
 }
 
 export async function removeHistory(sourceKey: string, vodId: string): Promise<void> {

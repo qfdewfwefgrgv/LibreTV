@@ -4,7 +4,6 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { AddDownloadPayload } from './download-manager';
 import { getStorageRoom, type StorageRoom } from '@/lib/db';
 import { loadDownloadSettings } from '@/lib/download-settings';
-import { detectSaveEnvironment } from '@/lib/download-saver';
 import { inspectDownload, type DownloadOption } from '@/lib/m3u8-downloader';
 
 function sizeLabel(bytes: number) {
@@ -37,9 +36,7 @@ export function DownloadOptionsDialog({
       clearTimeout(timer);
       if (active) setOptions(result);
     });
-    if (detectSaveEnvironment() === 'app') {
-      void getStorageRoom().then((available) => { if (active) setRoom(available); });
-    }
+    void getStorageRoom().then((available) => { if (active) setRoom(available); });
     return () => {
       active = false;
       clearTimeout(timer);
@@ -81,7 +78,12 @@ export function DownloadOptionsDialog({
           </label>
           <p aria-live="polite" className="mt-3 text-sm text-muted">
             {choice?.estimatedBytes ? `预计占用约 ${sizeLabel(choice.estimatedBytes)}` : '暂时无法估算文件大小'}
-            {room && ` · 片库可用 ${sizeLabel(room.available)}`}
+            {room && ` · 影库可用 ${sizeLabel(room.available)}`}
+          </p>
+          <p className="mt-1 text-xs text-faint">
+            {loadDownloadSettings().saveToDisk
+              ? '保存位置：本地磁盘 / 系统下载（可在下载管理改回我的影库）'
+              : '默认保存位置：我的影库（免选路径，下载完可直接离线观看）'}
           </p>
           {shortfall ? <p className="mt-2 text-sm text-danger">预计空间不足，可试试较低清晰度。</p> : null}
         </>

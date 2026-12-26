@@ -1,6 +1,13 @@
 /** 服务端上游请求工具：超时、重试、安全跳转、JSON 解析 */
 
-import { checkLiveUrlAllowed, checkUpstreamAllowed } from './ssrf';
+import { checkLiveUrlAllowed, checkUpstreamAllowed, resolvePublicAddresses } from './ssrf';
+
+async function pinnedFetch(url: string, init: RequestInit, allowPrivate: boolean): Promise<Response> {
+  // 先解析并拒绝内网地址。不要把外部 undici Agent 传给运行时 fetch：
+  // Next / Node 自带的 fetch 只接受同一份 undici 的 dispatcher，否则推荐、搜索、影库会全部失败。
+  if (!allowPrivate) await resolvePublicAddresses(url);
+  return fetch(url, init);
+}
 
 export interface FetchOptions extends RequestInit {
   timeoutMs?: number;
@@ -69,7 +76,7 @@ export async function fetchWithSafeRedirects(
     const timer = headerTimeoutMs ? setTimeout(() => controller.abort(), headerTimeoutMs) : null;
     let res: Response;
     try {
-      res = await fetch(current, { ...init, signal: controller.signal, redirect: 'manual' });
+      res = await pinnedFetch(current, { ...init, signal: controller.signal, redirect: 'manual' }, allowPrivate);
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -97,11 +104,15 @@ export async function fetchUpstreamWithMeta(url: string, options: FetchOptions =
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       if (!safeRedirects) {
-        const res = await fetch(url, {
-          ...init,
-          signal,
-          redirect: init.redirect ?? 'follow',
-        });
+        const res = await pinnedFetch(
+          url,
+          {
+            ...init,
+            signal,
+            redirect: init.redirect ?? 'follow',
+          },
+          allowPrivate
+        );
         return { res, finalUrl: res.url || url };
       }
       // 手动逐跳跟随，每一跳重新过 SSRF 校验

@@ -138,9 +138,11 @@ export async function sendAliyunDypnsVerifyCode(config: AliyunDypnsConfig, phone
   const code = (data.Code || '').trim();
   if (code !== 'OK') {
     const providerMessage = (data.Message || '').trim();
+    const requestId = (data.RequestId || '').trim();
+    const reqSuffix = requestId ? ` (RequestId=${requestId})` : '';
     throw new OtpProviderError(
       code || `HTTP_${res.status}`,
-      `短信发送失败：${code || `HTTP ${res.status}`}${providerMessage ? ` ${providerMessage}` : ''}`,
+      `短信发送失败：${code || `HTTP ${res.status}`}${providerMessage ? ` ${providerMessage}` : ''}${reqSuffix}`,
       res.status,
       providerMessage
     );

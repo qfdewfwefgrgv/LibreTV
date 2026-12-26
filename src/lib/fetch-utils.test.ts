@@ -48,6 +48,13 @@ describe('fetchUpstream 安全跳转', () => {
     expect(spy.mock.calls.length).toBe(1);
   });
 
+  it('不把外部 dispatcher 传给运行时 fetch，避免推荐和影库请求全部失败', async () => {
+    const spy = mockFetch([() => new Response('direct', { status: 200 })]);
+    await fetchUpstream(PUBLIC_URL);
+    const init = spy.mock.calls[0]?.[1] as RequestInit & { dispatcher?: unknown };
+    expect(init?.dispatcher).toBeUndefined();
+  });
+
   it('重定向超过上限时抛错', async () => {
     mockFetch(Array.from({ length: 10 }, () => (url: string) =>
       new Response(null, { status: 302, headers: { location: url } })

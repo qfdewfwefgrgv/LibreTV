@@ -1,64 +1,77 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
+import { useLiveQuery } from 'dexie-react-hooks';
 import { api } from '@/lib/client-api';
 import { useAppStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
-import type { DoubanItem, SearchResultItem } from '@/lib/types';
+import type { DoubanItem } from '@/lib/types';
 import { DoubanCard } from './video-card';
+import { useAuth } from './auth';
+import { listDownloadedFilesMeta } from '@/lib/db';
+import { downloadAccountId, groupDownloadedFiles, libraryPlayHref } from '@/lib/download-storage';
+import { OFFLINE_PROGRESS_EVENT, readOfflineFileProgress } from '@/lib/watch-progress';
 
 const MOVIE_TAGS = ['热门', '最新', '经典', '豆瓣高分', '冷门佳片', '华语', '欧美', '韩国', '日本', '动画', '漫威', 'DC'];
 const TV_TAGS = ['热门', '美剧', '英剧', '韩剧', '日剧', '国产剧', '港剧', '日本动画', '综艺', '纪录片'];
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
 /**
- * 首页「我的影库」：展示 .env 里配置的本地点播源（LOCAL_LIBRARY_URL）的全部条目。
- * 点击卡片直接打开详情弹窗，可播放 / 选集，与搜索结果里的交互一致。
+ * 首页「我的影库」：只展示当前登录账号下载到本机的影片。
+ * 点卡片进入片库并直接本地播放，不走服务器上的共用影库。
  */
-export function LocalLibraryRow({ onOpen }: { onOpen: (item: SearchResultItem) => void }) {
-  const query = useQuery({
-    queryKey: ['local-list'],
-    queryFn: () => api.localList(),
-    staleTime: 30_000,
-  });
-  const items = query.data?.list ?? [];
-  const unrecognized = query.data?.unrecognized ?? [];
-  // 有未识别文件时也要渲染这一块：否则「目录里全是认不出的格式」时整块消失，
-  // 又变回「什么都看不到、也没有任何提示」的静默状态
-  if (items.length === 0 && unrecognized.length === 0) return null;
+export function LocalLibraryRow() {
+  const router = useRouter();
+  const { verified, user } = useAuth();
+  const ownerId = downloadAccountId(verified, user);
+  const [, setProgressTick] = useState(0);
+  useEffect(() => {
+    const onProgress = () => setProgressTick((n) => n + 1);
+    window.addEventListener(OFFLINE_PROGRESS_EVENT, onProgress);
+    return () => window.removeEventListener(OFFLINE_PROGRESS_EVENT, onProgress);
+  }, []);
+  const files = useLiveQuery(
+    () => (ownerId ? listDownloadedFilesMeta(ownerId) : Promise.resolve([])),
+    [ownerId]
+  );
+  const groups = groupDownloadedFiles(files ?? []);
+  if (!ownerId || groups.length === 0) return null;
 
   return (
     <section id="library" aria-label="我的影库" className="mb-8 scroll-mt-20">
       <div className="flex items-center justify-between mb-3">
-        <h2 className="section-heading text-content">我的影库 · 本地文件</h2>
-        <span className="chip bg-chip text-muted">{items.length} 个</span>
+        <h2 className="section-heading text-content">我的影库 · 本机已下载</h2>
+        <span className="chip bg-chip text-muted">{groups.length} 部</span>
       </div>
-      {unrecognized.length > 0 && (
-        <p className="text-xs text-faint mb-3">另有 {unrecognized.length} 个文件未识别（扩展名不是视频格式）：{unrecognized.join('、')}</p>
-      )}
-      {items.length > 0 && (
-        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3">
-          {items.map((it, i) => (
-            // 外层只负责入场错峰：动画的 fill 模式会锁住 transform，
-            // 挂在卡片本身会让 .poster:hover 的上浮失效
-            <div key={`${it.sourceKey}-${it.vodId}`} className="anim-rise" style={{ animationDelay: `${Math.min(i, 16) * 35}ms` }}>
+      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3">
+        {groups.map((group, i) => {
+          const first = group.files[0];
+          const bestPercent = group.files.reduce(
+            (max, f) => Math.max(max, readOfflineFileProgress(f.id).percent),
+            0
+          );
+          const progressText = bestPercent >= 100 ? '已看完 100%' : bestPercent > 0 ? `已看 ${bestPercent}%` : '';
+          return (
+            <div key={group.key} className="anim-rise" style={{ animationDelay: `${Math.min(i, 16) * 35}ms` }}>
               <DoubanCard
                 item={{
-                  title: it.name,
-                  cover: it.pic || '',
-                  kind: it.typeName,
-                  year: it.year,
-                  area: it.area,
-                  tags: it.tags,
-                  summary: it.content?.trim() || [it.year, it.area, it.remarks].filter(Boolean).join(' · '),
+                  title: group.title,
+                  cover: '',
+                  kind: first.episode ? '剧集' : '电影',
+                  progressPercent: bestPercent,
+                  summary: [
+                    first.episode ? `已下载 ${group.files.length} 集` : '本地播放',
+                    progressText,
+                  ].filter(Boolean).join(' · '),
                 }}
-                onClick={() => onOpen(it)}
+                onClick={() => router.push(libraryPlayHref(first.id))}
               />
             </div>
-          ))}
-        </div>
-      )}
+          );
+        })}
+      </div>
     </section>
   );
 }

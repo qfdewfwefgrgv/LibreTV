@@ -26,6 +26,12 @@ export async function POST(req: Request) {
     return stored ? toIdentity(stored) : null;
   })();
   if (!identity) return NextResponse.json({ success: false, error: '账号不存在或已删除' }, { status: 401 });
+  if (identity.role === 'admin' || identity.role === 'developer') {
+    return NextResponse.json(
+      { success: false, error: '管理员账号不支持扫码登录，请直接在目标设备使用「管理员登录」入口' },
+      { status: 403 }
+    );
+  }
   if (!confirmScanTicket(body.ticket, identity)) {
     return NextResponse.json({ success: false, error: '二维码已过期，请在电脑上重新打开扫码登录' }, { status: 400 });
   }

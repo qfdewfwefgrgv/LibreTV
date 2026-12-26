@@ -101,6 +101,8 @@ export function buildWatchUrl(params: {
   episodeUrl?: string;
   sourceUrl?: string;
   detail?: string;
+  bookmark?: number;
+  position?: number;
 }): string {
   const sp = new URLSearchParams();
   sp.set('source', params.sourceKey);
@@ -110,5 +112,7 @@ export function buildWatchUrl(params: {
   if (params.episodeUrl) sp.set('url', params.episodeUrl);
   if (params.sourceUrl) sp.set('sourceUrl', params.sourceUrl);
   if (params.detail) sp.set('detail', params.detail);
+  if (params.bookmark !== undefined) sp.set('bookmark', String(params.bookmark));
+  if (params.position !== undefined) sp.set('position', String(params.position));
   return `/watch?${sp.toString()}`;
 }

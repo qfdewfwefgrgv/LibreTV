@@ -85,6 +85,15 @@ describe('detectSaveEnvironment', () => {
     stubWindow('https://dianying.online', { showSaveFilePicker: () => undefined });
     expect(detectSaveEnvironment()).toBe('desktop');
   });
+
+  it('Windows LibreTV 客户端也判为 app，下载后进入片库', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 LibreTV/0.1.2',
+    });
+    stubWindow('https://dianying.online', { showSaveFilePicker: () => undefined });
+    expect(detectSaveEnvironment()).toBe('app');
+  });
 });
 
 describe('mirrorToLibrary（浏览器下载镜像进片库）', () => {

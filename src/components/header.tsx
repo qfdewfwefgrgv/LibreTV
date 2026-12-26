@@ -163,6 +163,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
           <div className="flex-1 sm:hidden" />
 
           <nav className="hidden md:flex items-center gap-0.5 sm:gap-1 ml-auto">
+            <HeaderLink href="/map" active={pathname === '/map'} className="hidden lg:inline-flex" reload>
+              世界地图
+            </HeaderLink>
             <HeaderLink href="/space" active={pathname === '/space'} className="hidden lg:inline-flex">
               观测宇宙
             </HeaderLink>
@@ -198,6 +201,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
                 <div className="absolute right-0 top-full mt-1 w-36 rounded-lg border border-line bg-surface shadow-xl p-1 z-50 animate-fade-in">
                   {[
                     ...(verified ? [{ href: '/downloads', label: '我的片库' }] : []),
+                    { href: '/map', label: '世界地图' },
                     { href: '/space', label: '观测宇宙' },
                     { href: '/game', label: '游戏中心' },
                     { href: '/ai', label: '拥抱AI' },

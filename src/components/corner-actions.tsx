@@ -1,8 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { requestShowDownloadManager } from './download-manager';
-import { useAuth } from './auth';
+import { requestShowClientDownload } from './client-download';
 
 /**
  * 首页右下角三颗快捷入口（GitHub 热榜 / 电影 / 下载客户端）。
@@ -11,7 +10,6 @@ import { useAuth } from './auth';
  * 「下载」入口只对已登录用户出现——与播放页、我的页保持一致的收口口径。
  */
 export function CornerActions() {
-  const { verified } = useAuth();
   return (
     <div className="fixed bottom-4 right-4 z-30 hidden md:flex flex-col items-end gap-2">
       <Link
@@ -28,18 +26,16 @@ export function CornerActions() {
       >
         电影
       </Link>
-      {verified && (
-        <div id="ltrv-dl">
-          <button
-            id="ltrv-dl-btn"
-            type="button"
-            onClick={() => requestShowDownloadManager()}
-            className="inline-flex h-9 items-center rounded-full border border-transparent bg-accent px-3.5 text-xs font-medium text-on-accent shadow-lg transition-opacity hover:opacity-90"
-          >
-            下载客户端
-          </button>
-        </div>
-      )}
+      <div id="ltrv-dl">
+        <button
+          id="ltrv-dl-btn"
+          type="button"
+          onClick={() => requestShowClientDownload()}
+          className="inline-flex h-9 items-center rounded-full border border-transparent bg-accent px-3.5 text-xs font-medium text-on-accent shadow-lg transition-opacity hover:opacity-90"
+        >
+          下载客户端
+        </button>
+      </div>
     </div>
   );
 }

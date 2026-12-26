@@ -77,17 +77,28 @@ export function checkPassword(input: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-/** 从请求 Cookie 中解析会话 */
-export function sessionFromCookieHeader(cookieHeader: string | null): boolean {
-  if (!cookieHeader) return false;
-  const cookies = cookieHeader.split(';');
-  for (const c of cookies) {
+/** 读取指定名称的全部 cookie 值（兼容同名 host-only 与 domain cookie 共存） */
+function readAllCookies(cookieHeader: string | null, name: string): string[] {
+  if (!cookieHeader) return [];
+  const values: string[] = [];
+  for (const c of cookieHeader.split(';')) {
     const eq = c.indexOf('=');
     if (eq === -1) continue;
-    const name = c.slice(0, eq).trim();
-    if (name === SESSION_COOKIE) {
-      return verifySession(decodeURIComponent(c.slice(eq + 1).trim()));
+    if (c.slice(0, eq).trim() !== name) continue;
+    const raw = c.slice(eq + 1).trim();
+    try {
+      values.push(decodeURIComponent(raw));
+    } catch {
+      values.push(raw);
     }
+  }
+  return values;
+}
+
+/** 从请求 Cookie 中解析会话 */
+export function sessionFromCookieHeader(cookieHeader: string | null): boolean {
+  for (const token of readAllCookies(cookieHeader, SESSION_COOKIE)) {
+    if (verifySession(token)) return true;
   }
   return false;
 }
@@ -148,7 +159,11 @@ function decodeSignedToken(token: string | undefined | null): Record<string, unk
 }
 
 export function sessionIdentityFromCookieHeader(cookieHeader: string | null): SessionIdentity | null {
-  return readSessionIdentity(readCookie(cookieHeader, SESSION_COOKIE));
+  for (const token of readAllCookies(cookieHeader, SESSION_COOKIE)) {
+    const identity = readSessionIdentity(token);
+    if (identity) return identity;
+  }
+  return null;
 }
 
 /** 从 Authorization 头提取 Bearer token */
@@ -216,21 +231,39 @@ export function readDeviceIdentity(cookieHeader: string | null): SessionIdentity
 const attemptMap = new Map<string, { count: number; resetAt: number }>();
 const MAX_ATTEMPTS = 10;
 const WINDOW_MS = 10 * 60 * 1000;
+const MAX_BUCKET_ENTRIES = 10_000;
 
-export function checkRateLimit(ip: string): boolean {
+export function checkBucketRateLimit(key: string, max: number, windowMs: number): boolean {
   const now = Date.now();
-  const entry = attemptMap.get(ip);
+  const entry = attemptMap.get(key);
   if (!entry || now > entry.resetAt) {
-    attemptMap.set(ip, { count: 1, resetAt: now + WINDOW_MS });
+    if (attemptMap.size >= MAX_BUCKET_ENTRIES) {
+      for (const [k, v] of attemptMap) {
+        if (now > v.resetAt) attemptMap.delete(k);
+      }
+      if (attemptMap.size >= MAX_BUCKET_ENTRIES) {
+        const oldest = attemptMap.keys().next().value;
+        if (oldest !== undefined) attemptMap.delete(oldest);
+      }
+    }
+    attemptMap.set(key, { count: 1, resetAt: now + windowMs });
     return true;
   }
-  if (entry.count >= MAX_ATTEMPTS) return false;
+  if (entry.count >= max) return false;
   entry.count += 1;
   return true;
 }
 
+export function clearBucketRateLimit(key: string): void {
+  attemptMap.delete(key);
+}
+
+export function checkRateLimit(ip: string): boolean {
+  return checkBucketRateLimit(ip, MAX_ATTEMPTS, WINDOW_MS);
+}
+
 export function clearRateLimit(ip: string): void {
-  attemptMap.delete(ip);
+  clearBucketRateLimit(ip);
 }
 
 // 定期清理过期限流记录，避免长期运行下 Map 膨胀

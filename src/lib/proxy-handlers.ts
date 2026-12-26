@@ -1,6 +1,40 @@
 import { NextResponse } from 'next/server';
 import { jsonError } from '@/lib/api-guard';
-import { checkLiveUrlAllowed, checkUpstreamAllowed } from '@/lib/ssrf';
+import { guardAntiHotlink } from '@/lib/anti-hotlink';
+import { enforceDosGuard } from '@/lib/dos-guard';
+import { isUnsafeProxyContentType, looksLikeActiveContent, shouldSniffProxyBody } from '@/lib/proxy-content';
+
+async function guardProxyBody(response: Response): Promise<Response | NextResponse> {
+  const contentType = response.headers.get('content-type') || '';
+  if (isUnsafeProxyContentType(contentType)) {
+    try { await response.body?.cancel(); } catch { /* 忽略 */ }
+    return jsonError('该地址不是可播放的媒体内容', 415);
+  }
+  if (!shouldSniffProxyBody(contentType) || !response.body) return response;
+  const reader = response.body.getReader();
+  const first = await reader.read();
+  const sample = first.value ? new TextDecoder().decode(first.value.slice(0, 256)) : '';
+  if (looksLikeActiveContent(sample)) {
+    try { await reader.cancel(); } catch { /* 忽略 */ }
+    return jsonError('该地址不是可播放的媒体内容', 415);
+  }
+  const stream = new ReadableStream({
+    start(controller) {
+      if (first.value) controller.enqueue(first.value);
+      if (first.done) controller.close();
+    },
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+import { allowLivePrivate, checkLiveUrlAllowed, checkUpstreamAllowed } from '@/lib/ssrf';
 import { fetchWithSafeRedirects } from '@/lib/fetch-utils';
 import { rewriteM3u8, LIVE_STREAM_BASE } from '@/lib/m3u8';
 
@@ -70,6 +104,12 @@ export async function handleProxyRequest(
   targetUrl: string,
   opts?: { attachment?: string | null },
 ): Promise<Response> {
+  // 防外站盗链白嫖带宽 + 分级限流（覆盖 /api/proxy 与 /api/proxy/[url] 两条路由）
+  const hotlinkDenied = guardAntiHotlink(req);
+  if (hotlinkDenied) return hotlinkDenied;
+  const dosDenied = enforceDosGuard(req, 'media');
+  if (dosDenied) return dosDenied;
+
   // 与采集站共用同一套校验：部署者显式开启 SOURCE_ALLOW_PRIVATE=1 时放行回环/内网地址，
   // 让自建影库的封面与影片能经本站代理转发（对外只保留一个端口）。
   const verdict = await checkUpstreamAllowed(targetUrl);
@@ -120,6 +160,9 @@ export async function handleProxyRequest(
     );
   }
 
+  const guarded = await guardProxyBody(response);
+  if (guarded instanceof NextResponse) return guarded;
+  response = guarded;
   const contentType = response.headers.get('content-type') || '';
   const isM3u8 =
     contentType.includes('mpegurl') || contentType.includes('x-mpegurl') ||
@@ -144,7 +187,7 @@ export async function handleProxyRequest(
       headers: {
         'Content-Type': 'application/vnd.apple.mpegurl',
         'Cache-Control': 'no-store',
-        'Access-Control-Allow-Origin': '*',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   }
@@ -169,7 +212,7 @@ export async function handleProxyRequest(
     'Cache-Control',
     contentType.startsWith('image/') ? 'public, max-age=2592000' : 'public, max-age=3600'
   );
-  outHeaders.set('Access-Control-Allow-Origin', '*');
+  outHeaders.set('X-Content-Type-Options', 'nosniff');
 
   // 显式下载（?dl=1）：强制 attachment，让浏览器原生接管。
   if (opts?.attachment) {
@@ -200,6 +243,12 @@ export async function handleProxyRequest(
  * - 部署者可设 LIVE_ALLOW_PRIVATE=1 显式放行内网自建源（默认拒绝）。
  */
 export async function handleLiveStreamRequest(req: Request, targetUrl: string): Promise<Response> {
+  // 防外站盗链直播代理 + 分级限流（覆盖 /api/live/stream 与 /api/live/stream/[url]）
+  const hotlinkDenied = guardAntiHotlink(req);
+  if (hotlinkDenied) return hotlinkDenied;
+  const dosDenied = enforceDosGuard(req, 'media');
+  if (dosDenied) return dosDenied;
+
   const verdict = await checkLiveUrlAllowed(targetUrl);
   if (!verdict.ok) return jsonError(verdict.reason, 403);
 
@@ -217,7 +266,7 @@ export async function handleLiveStreamRequest(req: Request, targetUrl: string): 
     const result = await fetchWithSafeRedirects(
       targetUrl,
       { headers, signal: controller.signal },
-      { allowPrivate: true, headerTimeoutMs: HEADER_TIMEOUT_MS }
+      { allowPrivate: allowLivePrivate(), headerTimeoutMs: HEADER_TIMEOUT_MS }
     );
     response = result.res;
     finalUrl = result.finalUrl;
@@ -241,6 +290,9 @@ export async function handleLiveStreamRequest(req: Request, targetUrl: string): 
     );
   }
 
+  const guarded = await guardProxyBody(response);
+  if (guarded instanceof NextResponse) return guarded;
+  response = guarded;
   const contentType = response.headers.get('content-type') || '';
   const isM3u8 =
     contentType.includes('mpegurl') || contentType.includes('x-mpegurl') ||
@@ -265,6 +317,7 @@ export async function handleLiveStreamRequest(req: Request, targetUrl: string): 
   outHeaders.set('Content-Type', ct);
   outHeaders.set('Cache-Control', 'no-store, no-transform');
   outHeaders.set('X-Accel-Buffering', 'no');
+  outHeaders.set('X-Content-Type-Options', 'nosniff');
 
   return new NextResponse(response.body, {
     status: response.status,

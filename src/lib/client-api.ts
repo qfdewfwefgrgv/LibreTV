@@ -107,7 +107,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  status: () => request<AuthStatusResponse>('/api/status'),
+  status: () => request<AuthStatusResponse>('/api/status', { cache: 'no-store' }),
 
   /** 首页「我的影库」：本地点播源（LOCAL_LIBRARY_URL）的全部条目 */
   localList: () => request<{ list: SearchResultItem[]; unrecognized?: string[] }>('/api/local-list'),
@@ -164,16 +164,16 @@ export const api = {
 
   /** 申请站内扫码登录二维码 */
   createScan: (provider: 'wechat' | 'qq') =>
-    request<{ success: boolean; ticket: string; url: string; image: string }>('/api/auth/scan', {
+    request<{ success: boolean; ticket: string; pollSecret: string; url: string; image: string }>('/api/auth/scan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider }),
     }),
 
   /** 电脑端轮询扫码结果。confirmed 时响应里已经写好登录会话。 */
-  pollScan: (ticket: string) =>
+  pollScan: (ticket: string, pollSecret: string) =>
     request<{ success: boolean; status: 'pending' | 'confirmed' | 'expired'; user?: SessionUser }>(
-      `/api/auth/scan?ticket=${encodeURIComponent(ticket)}`
+      `/api/auth/scan?ticket=${encodeURIComponent(ticket)}&poll=${encodeURIComponent(pollSecret)}`
     ),
 
   /** 手机确认把当前账号交给电脑 */
@@ -242,17 +242,17 @@ export const api = {
   adminOverview: () => request<AdminOverview & { success: boolean }>('/api/admin/overview'),
 
   /** 当前会话身份 */
-  me: () => request<{ success: boolean; verified: boolean; user: SessionUser | null }>('/api/auth'),
+  me: () => request<{ success: boolean; verified: boolean; user: SessionUser | null }>('/api/auth', { cache: 'no-store' }),
 
   /** 账号云同步：拉取全部同步行（含删除墓碑） */
   syncPull: () => request<{ success: boolean; rows: SyncRow[] }>('/api/sync'),
 
   /** 账号云同步：提交本地全量快照，服务端 LWW 合并后返回合并结果 */
-  syncPush: (changes: SyncChange[]) =>
-    request<{ success: boolean; rows: SyncRow[]; error?: string }>('/api/sync', {
+  syncPush: (changes: SyncChange[], userId: string) =>
+    request<{ success: boolean; rows: SyncRow[]; bookmarkSync?: boolean; error?: string }>('/api/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ changes }),
+      body: JSON.stringify({ changes, userId }),
     }),
 
   /** 用户管理（仅管理员/开发者） */

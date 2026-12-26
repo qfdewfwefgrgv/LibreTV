@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
+import { AdminSecurityPanel } from '@/components/admin-security-panel';
 import { useAuth } from '@/components/auth';
 import { api } from '@/lib/client-api';
 import type { AdminOverview } from '@/lib/types';
@@ -144,6 +145,7 @@ export default function AdminOverviewPage() {
           <p className="text-sm text-faint py-10 text-center">加载中…</p>
         ) : (
           <div className="space-y-6">
+            <AdminSecurityPanel />
             {data.stats && (
               <section>
                 <h2 className="text-sm font-semibold text-content mb-2">访问概览</h2>

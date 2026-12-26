@@ -13,6 +13,9 @@ import {
 } from './db';
 import { useAppStore } from './store';
 import { SYNC_TOMBSTONE_TTL_MS, type SyncChange, type SyncKind, type SyncRow } from './sync-types';
+import { WATCH_SKIP_CHANGED_EVENT, WATCH_SKIP_STORAGE_KEY } from './watch-skip';
+import { USER_MEMORY_CHANGED_EVENT, USER_MEMORY_STORAGE_KEY } from './user-memory';
+import { applyBookmarkRows, BOOKMARK_CHANGED_EVENT, BOOKMARK_SYNC_BATCH, collectBookmarkSnapshot } from './watch-bookmark-store';
 
 /**
  * 账号云同步引擎：
@@ -27,6 +30,40 @@ const SETTINGS_ITEM_ID = 'app';
 const SYNC_USER_KEY = 'libretv-sync-user';
 const SYNC_SETTINGS_TS_KEY = 'libretv-sync-settings-ts';
 const SYNC_LAST_AT_KEY = 'libretv-sync-last-at';
+const SYNC_GAME_META_KEY = 'libretv-sync-game-ts-v1';
+
+/** 同步到 kind='game' 的 localStorage 键（游戏存档 / 战绩 / 剧集跳过片头片尾设置） */
+const SYNCED_LS_KEYS = [
+  'jianghu.save.v1',
+  'jianghu.gifts.v1',
+  'libretv:xiangqi:puzzles:v1',
+  'libretv:minesweeper:best:v1',
+  'libretv:survivor:best:v1',
+  'libretv:recent-games:v1',
+  WATCH_SKIP_STORAGE_KEY,
+  USER_MEMORY_STORAGE_KEY,
+] as const;
+
+type SyncedLsMeta = Record<string, { ts: number; hash: string }>;
+
+function readLsSyncMeta(): SyncedLsMeta {
+  const raw = lsGet(SYNC_GAME_META_KEY);
+  if (!raw) return {};
+  return parseRecord<SyncedLsMeta>(raw) ?? {};
+}
+
+function writeLsSyncMeta(meta: SyncedLsMeta): void {
+  lsSet(SYNC_GAME_META_KEY, JSON.stringify(meta));
+}
+
+function simpleHash(str: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36) + ':' + str.length;
+}
 const MAX_PROGRESS_SYNC = 500;
 const PUSH_DEBOUNCE_MS = 8000;
 const PULL_MIN_INTERVAL_MS = 30_000;
@@ -54,6 +91,7 @@ export const useSyncStore = create<SyncStoreState>((set) => ({
 const SYNCED_SETTING_KEYS = [
   'customAPIs',
   'selectedKeys',
+  'envKeysSeen',
   'subscriptions',
   'liveSubscriptions',
   'liveSelectedUrls',
@@ -125,6 +163,7 @@ function collectSettings(): SettingsSnapshot {
   return {
     customAPIs: s.customAPIs,
     selectedKeys: s.selectedKeys,
+    envKeysSeen: s.envKeysSeen,
     subscriptions: s.subscriptions,
     liveSubscriptions: s.liveSubscriptions,
     liveSelectedUrls: s.liveSelectedUrls,
@@ -171,7 +210,39 @@ function applySettingsSnapshot(snap: Partial<SettingsSnapshot>): void {
       (x) => x && typeof x === 'object' && typeof x.key === 'string' && typeof x.url === 'string'
     );
   }
-  if (Array.isArray(snap.selectedKeys)) patch.selectedKeys = snap.selectedKeys.filter((x): x is string => typeof x === 'string');
+  if (Array.isArray(snap.selectedKeys)) {
+    const remoteSelected = snap.selectedKeys.filter((x): x is string => typeof x === 'string');
+    const cur = useAppStore.getState();
+    const yellow = typeof snap.yellowFilter === 'boolean' ? snap.yellowFilter : cur.yellowFilter;
+    const remoteSeen = Array.isArray(snap.envKeysSeen)
+      ? new Set(snap.envKeysSeen.filter((x): x is string => typeof x === 'string'))
+      : null;
+    // 旧版云端快照未记录 envKeysSeen 时，以快照中出现过的最大 env_<n> 下标为界，
+    // 之后服务端新追加的预置源视为未见过的新源自动勾选，不覆盖旧源的取消状态
+    let maxLegacyEnvIdx = -1;
+    if (!remoteSeen) {
+      for (const k of remoteSelected) {
+        const m = /^env_(\d+)$/.exec(k);
+        if (m) maxLegacyEnvIdx = Math.max(maxLegacyEnvIdx, Number(m[1]));
+      }
+    }
+    const freshEnvKeys: string[] = [];
+    for (const src of cur.envSources) {
+      if (src.isAdult && yellow) continue;
+      if (remoteSelected.includes(src.key)) continue;
+      const seenBefore = remoteSeen
+        ? remoteSeen.has(src.key)
+        : (() => {
+            const m = /^env_(\d+)$/.exec(src.key);
+            return m ? Number(m[1]) <= maxLegacyEnvIdx : false;
+          })();
+      if (!seenBefore) freshEnvKeys.push(src.key);
+    }
+    patch.selectedKeys = [...remoteSelected, ...freshEnvKeys];
+    if (remoteSeen) {
+      patch.envKeysSeen = [...new Set([...remoteSeen, ...cur.envSources.map((s) => s.key)])];
+    }
+  }
   if (Array.isArray(snap.subscriptions)) {
     patch.subscriptions = snap.subscriptions.filter((x) => x && typeof x === 'object' && typeof x.url === 'string');
   }
@@ -237,6 +308,26 @@ async function collectLocalChanges(): Promise<SyncChange[]> {
 
   const settingsTs = getSettingsUpdatedAt();
   if (settingsTs > 0) pushActive('settings', SETTINGS_ITEM_ID, collectSettings(), settingsTs);
+
+  // 游戏存档 / 战绩 & 片头片尾跳过偏好（按内容哈希检测变更时间戳）
+  const meta = readLsSyncMeta();
+  let metaDirty = false;
+  const nowTs = Date.now();
+  for (const key of SYNCED_LS_KEYS) {
+    const raw = lsGet(key);
+    if (!raw || raw.length > 60_000) continue;
+    const h = simpleHash(raw);
+    let ts = meta[key]?.ts ?? 0;
+    if (!meta[key] || meta[key].hash !== h) {
+      ts = nowTs;
+      meta[key] = { ts, hash: h };
+      metaDirty = true;
+    }
+    if (ts > 0) {
+      changes.push({ kind: 'game', itemId: key, data: raw, updatedAt: ts, deleted: false });
+    }
+  }
+  if (metaDirty) writeLsSyncMeta(meta);
 
   for (const t of tombstones) {
     changes.push({ kind: t.kind as SyncKind, itemId: t.itemId, data: '', updatedAt: Math.max(1, t.deletedAt), deleted: true });
@@ -352,6 +443,21 @@ async function applyServerRows(rows: SyncRow[], snapshotAt: number): Promise<voi
     }
   }
 
+  // —— 游戏存档 / 战绩 & 剧集片头片尾跳过偏好（每键独立 LWW） ——
+  const gameMeta = readLsSyncMeta();
+  let gameMetaDirty = false;
+  for (const key of SYNCED_LS_KEYS) {
+    const row = rowMap.get(`game:${key}`);
+    if (!row || row.deleted || !row.data) continue;
+    const localTs = gameMeta[key]?.ts ?? 0;
+    if (row.updatedAt > localTs) {
+      lsSet(key, row.data);
+      gameMeta[key] = { ts: row.updatedAt, hash: simpleHash(row.data) };
+      gameMetaDirty = true;
+    }
+  }
+  if (gameMetaDirty) writeLsSyncMeta(gameMeta);
+
   // —— 墓碑清理：服务端已确认（同时间或更新）或超过保留期的可以删掉 ——
   const now = Date.now();
   for (const t of await db.syncTombstones.toArray()) {
@@ -372,27 +478,38 @@ export async function syncNow(): Promise<boolean> {
     pendingPush = true;
     return false;
   }
+  const userId = identity.userId;
   syncing = true;
   pendingPush = false;
   useSyncStore.getState().patch({ state: 'syncing', error: null });
   try {
     // 换账号：先清空本机账号数据，避免上一位用户的收藏/历史混入当前账号
     const lastUser = lsGet(SYNC_USER_KEY);
-    if (lastUser && lastUser !== identity.userId) {
+    if (lastUser && lastUser !== userId) {
       await resetLocalUserData();
     }
-    lsSet(SYNC_USER_KEY, identity.userId);
+    if (identity?.userId !== userId) return false;
+    lsSet(SYNC_USER_KEY, userId);
 
     // 采样时间在读取本地快照之前：之后新写入的记录不会被本次服务端快照误删
     const snapshotAt = Date.now();
-    const changes = await collectLocalChanges();
-    const res = await api.syncPush(changes);
+    const [localChanges, bookmarks] = await Promise.all([collectLocalChanges(), collectBookmarkSnapshot(userId)]);
+    if (identity?.userId !== userId) return false;
+    const changes = [...bookmarks.changes, ...localChanges];
+    const res = await api.syncPush(changes, userId);
+    if (identity?.userId !== userId) return false;
     if (!res?.success || !Array.isArray(res.rows)) throw new Error(res?.error || '同步失败');
     // 提交了数据却收到空结果，说明服务端异常：宁可报错也不能按空结果清空本地
-    if (res.rows.length === 0 && changes.length > 0) throw new Error('服务端未返回同步结果');
+    if (res.rows.length === 0 && (localChanges.some((change) => !change.deleted)
+      || (!res.bookmarkSync && bookmarks.changes.length > 0))) throw new Error('服务端未返回同步结果');
 
     applyingRemote = true;
     try {
+      if (res.bookmarkSync) {
+        await applyBookmarkRows(userId, res.rows, bookmarks);
+        if (bookmarks.changes.length === BOOKMARK_SYNC_BATCH) pendingPush = true;
+      }
+      if (identity?.userId !== userId) return false;
       await applyServerRows(res.rows, snapshotAt);
     } finally {
       applyingRemote = false;
@@ -403,6 +520,7 @@ export async function syncNow(): Promise<boolean> {
     useSyncStore.getState().patch({ state: 'synced', lastSyncAt: now, error: null });
     return true;
   } catch (err) {
+    if (identity?.userId !== userId) return false;
     const message = err instanceof Error ? err.message : '同步失败';
     useSyncStore.getState().patch({ state: 'error', error: message });
     return false;
@@ -468,6 +586,17 @@ export function startCloudSyncWatchers(): void {
     if (applyingRemote) return;
     requestSync();
   });
+  window.addEventListener(BOOKMARK_CHANGED_EVENT, () => requestSync());
+
+  window.addEventListener(WATCH_SKIP_CHANGED_EVENT, () => {
+    if (applyingRemote) return;
+    requestSync();
+  });
+
+  window.addEventListener(USER_MEMORY_CHANGED_EVENT, () => {
+    if (applyingRemote) return;
+    requestSync();
+  });
 
   // 设置变更监听：等持久化状态恢复完成后再接管，避免启动 rehydrate 被误判为「用户改了设置」
   const beginSettingsWatch = () => {
@@ -496,6 +625,7 @@ export function startCloudSyncWatchers(): void {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') void pullIfStale();
   });
+  window.addEventListener('online', () => requestSync());
 }
 
 /** 供调试 / 测试：重置模块内状态（生产代码不调用） */

@@ -1,15 +1,16 @@
 import { NextResponse } from 'next/server';
 import {
+  DEVICE_COOKIE,
   SESSION_COOKIE,
   checkGuestCode,
   checkRateLimit,
   clearRateLimit,
-  readDeviceIdentity,
   sessionIdentityFromRequest,
   type SessionIdentity,
 } from '@/lib/auth';
 import { verifyCaptcha } from '@/lib/captcha';
-import { createSession, writeSessionCookies } from '@/lib/session-attach';
+import { enforceDosGuard } from '@/lib/dos-guard';
+import { clearSessionCookies, clientIp, createSession, isCrossSiteWrite, writeSessionCookies } from '@/lib/session-attach';
 import { normalizeTarget, verifyOtp } from '@/lib/otp';
 import { consumeSignupTicket, issueSignupTicket, peekSignupTicket } from '@/lib/signup-ticket';
 import {
@@ -64,13 +65,6 @@ function withSession(identity: SessionIdentity, req: Request, method: string) {
   return res;
 }
 
-function clientIp(req: Request): string {
-  return (
-    req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-    req.headers.get('x-real-ip') ||
-    'unknown'
-  );
-}
 
 /**
  * 登录方式：
@@ -83,6 +77,11 @@ function clientIp(req: Request): string {
  * 除 guest / device 外，其余模式都要先通过图形验证码（一次性），防止脚本爆破。
  */
 export async function POST(req: Request) {
+  if (isCrossSiteWrite(req)) {
+    return NextResponse.json({ success: false, error: '拒绝跨站请求' }, { status: 403 });
+  }
+  const dosDenied = enforceDosGuard(req, 'auth');
+  if (dosDenied) return dosDenied;
   const ip = clientIp(req);
   if (!checkRateLimit(ip)) {
     return NextResponse.json({ success: false, error: '尝试次数过多，请 10 分钟后再试' }, { status: 429 });
@@ -102,21 +101,14 @@ export async function POST(req: Request) {
   ensureDeveloper();
   ensureAdmin();
 
-  // —— 本机一键登录：设备凭证本身即凭据，不再要求图形验证码 ——
+  // —— 停用旧版「本机设备 Cookie 免密登录」：防止共享设备/遗留 Cookie 直接以管理员或他人身份登录 ——
   if (mode === 'device') {
-    const device = readDeviceIdentity(req.headers.get('cookie'));
-    if (!device) {
-      return NextResponse.json(
-        { success: false, error: '本机尚未绑定账号，请先用密码或验证码登录一次' },
-        { status: 401 }
-      );
-    }
-    const stored = device.role === 'guest' ? null : findById(device.sub);
-    const identity: SessionIdentity = stored
-      ? toIdentity(stored)
-      : { sub: device.sub, username: device.username, role: device.role };
-    clearRateLimit(ip);
-    return withSession(identity, req, 'device');
+    const res = NextResponse.json(
+      { success: false, error: '本机免密登录已停用，请使用本机号码一键登录或账号密码登录' },
+      { status: 403 }
+    );
+    res.cookies.set(DEVICE_COOKIE, '', { httpOnly: true, sameSite: 'lax', maxAge: 0, path: '/' });
+    return res;
   }
 
   const password = String(body.password ?? '');
@@ -171,6 +163,12 @@ export async function POST(req: Request) {
     }
     const existing = findByContact(channel, normalized.target);
     if (existing) {
+      if (existing.role === 'admin' || existing.role === 'developer') {
+        return NextResponse.json(
+          { success: false, error: '管理员账号请使用「管理员登录」入口登录' },
+          { status: 403 }
+        );
+      }
       clearRateLimit(ip);
       return withSession(toIdentity(existing), req, 'code');
     }
@@ -210,32 +208,49 @@ export async function POST(req: Request) {
     return withSession(toIdentity(user), req, 'admin');
   }
 
-  // login
+  // login：仅允许普通用户通过此入口登录，管理员/开发者必须走「管理员登录」
   const user = verifyCredentials(username, password);
   if (!user) {
     return NextResponse.json({ success: false, error: '用户名或密码错误' }, { status: 401 });
+  }
+  if (user.role === 'admin' || user.role === 'developer') {
+    return NextResponse.json(
+      { success: false, error: '管理员账号请使用「管理员登录」入口登录' },
+      { status: 403 }
+    );
   }
   clearRateLimit(ip);
   return withSession(toIdentity(user), req, 'password');
 }
 
-/** GET：当前会话身份（未登录返回 user: null）。兼容 Cookie 与 Authorization: Bearer */
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
+
+/** GET：当前会话身份（未登录或库中已删除的非访客账号返回 user: null）。兼容 Cookie 与 Authorization: Bearer */
 export async function GET(req: Request) {
   const identity = sessionIdentityFromRequest(req);
-  if (!identity) return NextResponse.json({ success: true, verified: false, user: null });
-  // 角色可能在会话签发后被开发者改过（提升/取消管理员），以存储里的最新值为准
+  if (!identity) return NextResponse.json({ success: true, verified: false, user: null }, { headers: NO_STORE_HEADERS });
+  // 角色可能在会话签发后被开发者改过（提升/取消管理员），或账号已被删除，必须以数据库最新状态为准
   if (identity.role !== 'guest') {
     const stored = findById(identity.sub);
-    if (stored) {
-      return NextResponse.json({ success: true, verified: true, user: toIdentity(stored), trusted: true });
+    if (!stored) {
+      return NextResponse.json({ success: true, verified: false, user: null }, { headers: NO_STORE_HEADERS });
     }
+    return NextResponse.json(
+      { success: true, verified: true, user: toIdentity(stored), trusted: true },
+      { headers: NO_STORE_HEADERS }
+    );
   }
-  return NextResponse.json({ success: true, verified: true, user: identity });
+  return NextResponse.json({ success: true, verified: true, user: identity }, { headers: NO_STORE_HEADERS });
 }
 
-/** DELETE：登出（保留设备凭证，方便下次一键登录） */
-export async function DELETE() {
-  const res = NextResponse.json({ success: true });
-  res.cookies.set(SESSION_COOKIE, '', { httpOnly: true, maxAge: 0, path: '/' });
+/** DELETE：登出（同时清除会话 Cookie 与遗留设备 Cookie） */
+export async function DELETE(req: Request) {
+  if (isCrossSiteWrite(req)) {
+    return NextResponse.json({ success: false, error: '拒绝跨站请求' }, { status: 403 });
+  }
+  const dosDenied = enforceDosGuard(req, 'auth');
+  if (dosDenied) return dosDenied;
+  const res = NextResponse.json({ success: true }, { headers: NO_STORE_HEADERS });
+  clearSessionCookies(res, req);
   return res;
 }

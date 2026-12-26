@@ -1,4 +1,5 @@
 import type { DoubanItem } from './types';
+import { fetchDoubanRecommend } from './douban';
 import { fetchUpstream, getCache, setCache } from './fetch-utils';
 
 /**
@@ -58,20 +59,48 @@ export function groupCalendarByWeekday(raw: BangumiCalendarDay[]): Record<number
   return days;
 }
 
+/** Bangumi 不可达时的降级编排：把豆瓣日本动画按周一到周日均匀分配，保证新番页不报 502 */
+export function distributeItemsByWeekday(items: DoubanItem[]): Record<number, DoubanItem[]> {
+  const days: Record<number, DoubanItem[]> = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [] };
+  items.forEach((item, index) => {
+    const weekday = (index % 7) + 1;
+    days[weekday].push({ ...item, isTv: true });
+  });
+  return days;
+}
+
 export async function fetchBangumiCalendar(): Promise<Record<number, DoubanItem[]>> {
   const cached = getCache<Record<number, DoubanItem[]>>(BANGUMI_API);
   if (cached) return cached;
 
-  const res = await fetchUpstream(BANGUMI_API, {
-    timeoutMs: 8000,
-    headers: { 'User-Agent': UA, Accept: 'application/json' },
-  });
-  if (!res.ok) throw new Error(`Bangumi 接口响应异常 (${res.status})`);
+  let primaryError: unknown = null;
+  try {
+    const res = await fetchUpstream(BANGUMI_API, {
+      timeoutMs: 4500,
+      headers: { 'User-Agent': UA, Accept: 'application/json' },
+    });
+    if (!res.ok) throw new Error(`Bangumi 接口响应异常 (${res.status})`);
 
-  const raw = (await res.json()) as BangumiCalendarDay[];
-  const days = groupCalendarByWeekday(Array.isArray(raw) ? raw : []);
-  if (Object.keys(days).length === 0) throw new Error('Bangumi 放送表数据为空');
+    const raw = (await res.json()) as BangumiCalendarDay[];
+    const days = groupCalendarByWeekday(Array.isArray(raw) ? raw : []);
+    if (Object.keys(days).length === 0) throw new Error('Bangumi 放送表数据为空');
 
-  setCache(BANGUMI_API, days, CACHE_TTL);
-  return days;
+    setCache(BANGUMI_API, days, CACHE_TTL);
+    return days;
+  } catch (err) {
+    primaryError = err;
+  }
+
+  try {
+    const fallbackItems = await fetchDoubanRecommend('tv', '日本动画', 0, 28);
+    if (fallbackItems.length > 0) {
+      const days = distributeItemsByWeekday(fallbackItems);
+      setCache(BANGUMI_API, days, CACHE_TTL);
+      return days;
+    }
+  } catch {
+    // 降级也失败时继续抛出主错误
+  }
+
+  throw primaryError instanceof Error ? primaryError : new Error('新番放送表获取失败');
 }

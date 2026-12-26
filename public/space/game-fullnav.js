@@ -174,6 +174,10 @@
         window.__ltrvOpenAccount();
         return;
       }
+      if (typeof window.__ltrvOpenLogin === 'function') {
+        window.__ltrvOpenLogin();
+        return;
+      }
       var loginBtn = null;
       var btns = document.querySelectorAll('header button');
       for (var i = 0; i < btns.length; i++) {
@@ -182,7 +186,7 @@
         if (txt === '登录' || al.indexOf('登录') === 0) { loginBtn = btns[i]; break; }
       }
       if (loginBtn) loginBtn.click();
-      else window.location.href = '/login';
+      else window.location.href = '/?auth=login';
     });
     fixed.appendChild(account);
     inner.appendChild(fixed);

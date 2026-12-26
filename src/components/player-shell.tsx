@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import Artplayer from 'artplayer';
 import Hls, { type HlsConfig } from 'hls.js';
 
@@ -18,6 +18,17 @@ import {
   DESKTOP_CONTROL_HIDE_MS,
   TOUCH_CONTROL_HIDE_MS,
 } from '@/lib/control-hide';
+import {
+  readSavedPlaybackRate,
+  resolveStartPositionWithIntroSkip,
+  savePlaybackRate,
+  shouldTriggerOutroSkip,
+} from '@/lib/watch-skip';
+import {
+  PLAYER_ACTION_EVENT,
+  stepPlaybackRate,
+  type PlayerActionEventDetail,
+} from '@/lib/sleep-timer';
 
 /**
  * 播放器外壳：ArtPlayer + hls.js（旧版 player.js 的 React 化）。
@@ -29,6 +40,11 @@ import {
  * 重建 <video> 元素，触发「黑屏有声」的渲染竞态。
  */
 
+export interface PlayerPositionControls {
+  getPosition: () => number | null;
+  seek: (seconds: number) => boolean;
+}
+
 interface PlayerShellProps {
   url: string;
   title: string;
@@ -39,11 +55,17 @@ interface PlayerShellProps {
   /** 下一集 m3u8 地址：当前集预取完成后预热下一集前 7 分钟 */
   nextUrl?: string;
   nextEpisodeKey?: string;
+  /** 片头自动跳过秒数（0 表示关闭） */
+  introSkipSec?: number;
+  /** 片尾提前切下一集秒数（0 表示关闭） */
+  outroSkipSec?: number;
   /** 进度恢复：优先 URL position，其次查询该回调（返回 0 表示无记录） */
   getRestorePosition?: () => number | Promise<number>;
   onTimeUpdate?: (position: number, duration: number) => void;
   onEnded?: () => void;
   onPause?: (position: number, duration: number) => void;
+  positionControlsRef?: RefObject<PlayerPositionControls | null>;
+  bookmarkStart?: number;
   /**
    * 实测画质（视频高度，像素）。
    * 单码率 m3u8 / 直链的分辨率只能等解码后才知道，播放一次后回写缓存，
@@ -62,10 +84,14 @@ export function PlayerShell({
   episodeKey,
   nextUrl,
   nextEpisodeKey,
+  introSkipSec = 0,
+  outroSkipSec = 0,
   getRestorePosition,
   onTimeUpdate,
   onEnded,
   onPause,
+  positionControlsRef,
+  bookmarkStart,
   onQuality,
   onRequestSwitchSource,
 }: PlayerShellProps) {
@@ -75,19 +101,29 @@ export function PlayerShell({
   const hlsRef = useRef<Hls | null>(null);
   const [error, setError] = useState('');
   const [hint, setHint] = useState('');
+  const [showHelp, setShowHelp] = useState(false);
   // 起播前的品牌占位图（沿用旧版 nomedia 素材），实际开始播放后隐藏
   const [showPoster, setShowPoster] = useState(true);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryRef = useRef<() => void>(() => {});
+  const tempFastForwardRef = useRef(false);
 
   // 始终持有最新 props/回调，避免重建播放器
   const propsRef = useRef({
     url, title, adFilter, autoplayNext, episodeKey, nextUrl, nextEpisodeKey,
+    introSkipSec, outroSkipSec, bookmarkStart,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
   });
   propsRef.current = {
     url, title, adFilter, autoplayNext, episodeKey, nextUrl, nextEpisodeKey,
+    introSkipSec, outroSkipSec, bookmarkStart,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
   };
+  const activeEpisodeRef = useRef({ url, episodeKey, onPause });
+  if (activeEpisodeRef.current.url === url && activeEpisodeRef.current.episodeKey === episodeKey) {
+    activeEpisodeRef.current.onPause = onPause;
+  }
+  const lastSaveRef = useRef(0);
 
   /** 上报实测画质：多次上报取大值由调用方决定，这里只管把拿到的高度传出去 */
   const reportQuality = (height: number) => {
@@ -113,6 +149,8 @@ export function PlayerShell({
   const recoveryRef = useRef<PlaybackRecovery | null>(null);
   // 自然播完标记，卸载时不回写进度（避免覆盖「已看完」记录）
   const endedRef = useRef(false);
+  // 片尾自动切集每集仅触发一次
+  const outroSkippedRef = useRef(false);
 
   const showHint = (text: string) => {
     setHint(text);
@@ -148,7 +186,7 @@ export function PlayerShell({
   // 当前集预取（episodeKey 缺省 = 关闭，见 ensure 内部 settings.enabled 判断）
   const ensurePrefetch = (mediaUrl: string, currentTime: number, horizonSeconds?: number) => {
     const p = propsRef.current;
-    if (!p.episodeKey) return;
+    if (!hlsRef.current || !p.episodeKey) return;
     getVideoPrefetcher().ensure({
       m3u8Url: mediaUrl,
       currentTime,
@@ -156,7 +194,7 @@ export function PlayerShell({
       horizonSeconds,
       onProgress: (stats) => {
         // 当前集预取完成且存在下一集：用独立预取器预热下一集前 7 分钟
-        if (stats.state === 'done' && p.nextUrl && p.nextEpisodeKey) {
+        if (stats.state === 'done' && p.nextUrl && isHlsUrl(p.nextUrl) && p.nextEpisodeKey) {
           getNextEpisodePrefetcher().ensure({
             m3u8Url: p.nextUrl,
             currentTime: 0,
@@ -168,45 +206,51 @@ export function PlayerShell({
     });
   };
 
-  /**
-   * 初始化/切换 HLS。allowProxyFallback：直连致命网络错误（CORS/防盗链/分片被拒）时，
-   * 自动改走同源 cookie 鉴权的 /api/proxy 重试一次。
-   * 注意：不销毁 ArtPlayer，只销毁并重建 hls，从而保留网页全屏等播放器状态。
-   */
-  const setupHls = (video: HTMLVideoElement, mediaUrl: string, allowProxyFallback: boolean) => {
-    restoreCleanupRef.current?.();
-    restoreCleanupRef.current = null;
-    hlsRef.current?.destroy();
-    currentMediaUrlRef.current = mediaUrl;
-    const hls = new Hls(buildHlsConfig());
-    hlsRef.current = hls;
+  const seekToBookmark = (video: HTMLVideoElement, seconds: number | undefined) => {
+    if (seconds === undefined || !Number.isFinite(video.duration)
+      || !Number.isFinite(seconds) || seconds < 0 || seconds >= video.duration) return false;
+    video.currentTime = seconds;
+    const p = propsRef.current;
+    if (shouldTriggerOutroSkip({
+      currentTime: seconds, duration: video.duration, outroSkipSec: p.outroSkipSec,
+      autoplayNext: p.autoplayNext, hasNextEpisode: Boolean(p.nextUrl),
+    })) outroSkippedRef.current = true;
+    return true;
+  };
 
+  const prepareRestore = (video: HTMLVideoElement, onRestored?: (position: number) => void) => {
+    restoreCleanupRef.current?.();
+    let cancelled = false;
     let restoreInFlight = false;
     const restoreAndStart = async () => {
-      if (restoredRef.current || restoreInFlight) return;
+      if (cancelled || restoredRef.current || restoreInFlight) return;
 
-      // MANIFEST_PARSED 早于 loadedmetadata 的 HLS 源很常见；没有有效时长时
-      // 先不消费 restoredRef，等 loadedmetadata/durationchange 后再重试。
-      const duration = artRef.current?.duration || video.duration || 0;
-      if (!Number.isFinite(duration) || duration <= 0) return;
+      if (!(video.duration > 0)) return;
 
       restoreInFlight = true;
       try {
-        const saved = (await propsRef.current.getRestorePosition?.()) ?? 0;
-        const currentDuration = artRef.current?.duration || video.duration || duration;
-        let prefetchAnchor = video.currentTime;
-        if (saved > 10 && Number.isFinite(currentDuration) && saved < currentDuration - 2) {
-          if (artRef.current) artRef.current.currentTime = saved;
-          prefetchAnchor = saved;
-          showHint(`已从 ${formatTime(saved)} 继续播放`);
+        if (!seekToBookmark(video, propsRef.current.bookmarkStart)) {
+          const saved = await Promise.resolve().then(() => propsRef.current.getRestorePosition?.()).catch(() => 0);
+          if (cancelled || restoredRef.current) return;
+          const startDecision = resolveStartPositionWithIntroSkip({
+            savedPosition: saved ?? 0,
+            introSkipSec: propsRef.current.introSkipSec,
+            duration: video.duration,
+          });
+          if (startDecision.position > 0) {
+            video.currentTime = startDecision.position;
+            showHint(
+              startDecision.reason === 'intro_skip'
+                ? `已自动跳过片头 ${formatTime(startDecision.position)}`
+                : `已从 ${formatTime(startDecision.position)} 继续播放`
+            );
+          }
         }
         restoredRef.current = true;
         restoreCleanupRef.current?.();
         restoreCleanupRef.current = null;
-        ensurePrefetch(mediaUrl, prefetchAnchor);
+        onRestored?.(video.currentTime);
         video.play().catch(() => {});
-      } catch {
-        // IndexedDB 读取失败时不阻塞播放，后续事件仍可再次尝试恢复。
       } finally {
         restoreInFlight = false;
       }
@@ -216,8 +260,21 @@ export function PlayerShell({
     const onRestoreEvent = () => { void restoreAndStart(); };
     restoreEvents.forEach((event) => video.addEventListener(event, onRestoreEvent));
     restoreCleanupRef.current = () => {
+      cancelled = true;
       restoreEvents.forEach((event) => video.removeEventListener(event, onRestoreEvent));
     };
+    return restoreAndStart;
+  };
+
+  /**
+   * 初始化 HLS，直连失败时可回退到同源代理。换集复用 ArtPlayer 实例。
+   */
+  const setupHls = (video: HTMLVideoElement, mediaUrl: string, allowProxyFallback: boolean) => {
+    hlsRef.current?.destroy();
+    currentMediaUrlRef.current = mediaUrl;
+    const hls = new Hls(buildHlsConfig());
+    hlsRef.current = hls;
+    const restoreAndStart = prepareRestore(video, (position) => ensurePrefetch(mediaUrl, position));
 
     hls.loadSource(mediaUrl);
     hls.attachMedia(video);
@@ -295,12 +352,24 @@ export function PlayerShell({
   /** 是否为 HLS 播放列表；非 HLS（如本地 mp4 直链）走原生播放，不经 hls.js */
   const isHlsUrl = (u: string) => /\.m3u8(\?|#|$)/i.test(u);
 
+  const isCurrentEpisode = () => activeEpisodeRef.current.episodeKey === propsRef.current.episodeKey
+    && activeEpisodeRef.current.url === propsRef.current.url;
+
+  const saveCurrentProgress = () => {
+    const art = artRef.current;
+    if (!art || !restoredRef.current || endedRef.current) return;
+    activeEpisodeRef.current.onPause?.(art.currentTime, art.duration);
+  };
+
   const loadEpisode = (targetUrl: string) => {
     if (!targetUrl) return;
     mediaHealthyRef.current = true;
     playbackStartedRef.current = false;
     videoErrorRetryUsedRef.current = false;
     restoredRef.current = false;
+    endedRef.current = false;
+    outroSkippedRef.current = false;
+    lastSaveRef.current = 0;
     lastPrefetchEnsureRef.current = 0;
     recoveryRef.current = new PlaybackRecovery();
     // 换集时清掉上一集的预取窗口，避免带宽被旧集占用
@@ -309,13 +378,13 @@ export function PlayerShell({
     setShowPoster(true);
     const art = artRef.current;
     if (!art) return;
-    if (!isHlsUrl(targetUrl)) {
+    if (!isHlsUrl(propsRef.current.url)) {
       // 直链（本地 mp4/mkv 等）：交给 <video> 原生播放，hls.js 解析不了这类地址
       hlsRef.current?.destroy();
       hlsRef.current = null;
       currentMediaUrlRef.current = targetUrl;
+      prepareRestore(art.video);
       art.video.src = targetUrl;
-      art.play?.();
       return;
     }
     setupHls(art.video, targetUrl, true);
@@ -338,8 +407,7 @@ export function PlayerShell({
     restoredRef.current = false;
     recoveryRef.current = new PlaybackRecovery();
     endedRef.current = false;
-
-    let lastSave = 0;
+    outroSkippedRef.current = false;
 
     const art = new Artplayer({
       container: containerRef.current,
@@ -349,7 +417,7 @@ export function PlayerShell({
       volume: 0.8,
       autoplay: true,
       pip: true,
-      autoMini: true,
+      autoMini: false,
       screenshot: true,
       setting: true,
       playbackRate: true,
@@ -372,6 +440,22 @@ export function PlayerShell({
       },
     });
     artRef.current = art;
+    if (!isHlsUrl(initialUrl)) void prepareRestore(art.video)();
+
+    const videoIsReady = () => art.video.readyState >= 2
+      && Number.isFinite(art.video.duration) && art.video.duration > 0;
+    if (positionControlsRef) {
+      positionControlsRef.current = {
+        getPosition: () => videoIsReady() ? art.video.currentTime : null,
+        seek: (seconds) => {
+          if (!videoIsReady() || !seekToBookmark(art.video, seconds)) return false;
+          restoredRef.current = true;
+          restoreCleanupRef.current?.();
+          restoreCleanupRef.current = null;
+          return true;
+        },
+      };
+    }
 
     /**
      * 读解码后的真实分辨率。
@@ -395,6 +479,19 @@ export function PlayerShell({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (art as any).title = propsRef.current.title;
       } catch { /* 忽略 */ }
+      // 恢复用户偏好的播放倍速（仅非 1x 时提示）
+      const preferredRate = readSavedPlaybackRate();
+      if (preferredRate !== 1 && art.video) {
+        art.playbackRate = preferredRate;
+      }
+    });
+
+    art.on('video:ratechange', () => {
+      const rate = art.video?.playbackRate;
+      // 移动端长按 3x / 桌面端长按右箭头临时倍速不写入持久化偏好
+      if (!tempFastForwardRef.current && typeof rate === 'number' && rate >= 0.5 && rate <= 2.5) {
+        savePlaybackRate(rate);
+      }
     });
 
     art.on('video:playing', () => {
@@ -409,7 +506,7 @@ export function PlayerShell({
       mediaHealthyRef.current = false;
       // 起播阶段的 video 元素级错误（MSE/解码偶发失败）：重建一次播放链路自愈，
       // 而不是直接钉死错误遮罩——重建后视频轨重新 append，黑屏有声即可解除
-      if (!playbackStartedRef.current && !videoErrorRetryUsedRef.current) {
+      if (isHlsUrl(propsRef.current.url) && !playbackStartedRef.current && !videoErrorRetryUsedRef.current) {
         videoErrorRetryUsedRef.current = true;
         showHint('播放异常，正在重试...');
         setupHls(art.video, currentMediaUrlRef.current, true);
@@ -418,10 +515,28 @@ export function PlayerShell({
       setError('视频播放失败，请尝试其他视频源');
     });
     art.on('video:timeupdate', () => {
+      if (!restoredRef.current || endedRef.current || !isCurrentEpisode()) return;
       const now = Date.now();
-      if (now - lastSave > 5000) {
-        lastSave = now;
+      if (now - lastSaveRef.current > 5000) {
+        lastSaveRef.current = now;
         propsRef.current.onTimeUpdate?.(art.currentTime, art.duration);
+      }
+      // 片尾自动跳过并切下一集
+      if (
+        !outroSkippedRef.current &&
+        shouldTriggerOutroSkip({
+          currentTime: art.currentTime,
+          duration: art.duration,
+          outroSkipSec: propsRef.current.outroSkipSec ?? 0,
+          autoplayNext: propsRef.current.autoplayNext,
+          hasNextEpisode: Boolean(propsRef.current.nextUrl),
+        })
+      ) {
+        outroSkippedRef.current = true;
+        endedRef.current = true;
+        showHint('已跳过片尾，自动切换下一集…');
+        propsRef.current.onEnded?.();
+        return;
       }
       // 每 30s 续跑一次前向预取窗口（ensure 幂等，窗口未覆盖足够余量才会重建）
       if (now - lastPrefetchEnsureRef.current > 30_000) {
@@ -435,7 +550,7 @@ export function PlayerShell({
       ensurePrefetch(currentMediaUrlRef.current, art.currentTime);
     });
     art.on('video:pause', () => {
-      propsRef.current.onPause?.(art.currentTime, art.duration);
+      saveCurrentProgress();
       // 暂停 = 预取黄金窗口：解除限速并无限铺满整集（用户主动行为，带宽占用可接受）
       // waiting 触发的限速在此解除，否则黄金窗口会被 500ms 轮询冻结
       getVideoPrefetcher().setThrottled(false);
@@ -449,25 +564,106 @@ export function PlayerShell({
       getVideoPrefetcher().setThrottled(false);
     });
     art.on('video:ended', () => {
+      if (endedRef.current || !isCurrentEpisode()) return;
       endedRef.current = true;
       propsRef.current.onEnded?.();
     });
 
-    // —— 键盘快捷键（旧版 hotkey:false + 自定义逻辑的移植） ——
+    retryRef.current = () => {
+      setError('');
+      loadEpisode(currentMediaUrlRef.current || propsRef.current.url);
+    };
+
+    const captureFrame = () => {
+      const video = art.video;
+      if (!video || !video.videoWidth || !video.videoHeight) {
+        showHint('视频画面尚未就绪，稍后再试');
+        return;
+      }
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('no-ctx');
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/png');
+        const safeName = (propsRef.current.title || 'libretv').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40);
+        const stamp = formatTime(video.currentTime || 0).replace(/:/g, '-');
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = `${safeName}_${stamp}.png`;
+        a.click();
+        showHint(`已保存截图 (${canvas.width}×${canvas.height})`);
+      } catch {
+        showHint('当前源受跨域保护，暂不支持直接截图');
+      }
+    };
+
+    const togglePictureInPicture = async () => {
+      const video = art.video;
+      if (!video) return;
+      try {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+          showHint('已退出画中画');
+        } else if (typeof video.requestPictureInPicture === 'function' && document.pictureInPictureEnabled) {
+          await video.requestPictureInPicture();
+          showHint('画中画已开启');
+        } else {
+          showHint('当前浏览器不支持画中画');
+        }
+      } catch {
+        showHint('无法开启画中画，请先开始播放');
+      }
+    };
+
+    const onPlayerAction = (ev: Event) => {
+      const detail = (ev as CustomEvent<PlayerActionEventDetail>).detail;
+      if (!detail) return;
+      if (detail.type === 'screenshot') captureFrame();
+      else if (detail.type === 'pip') void togglePictureInPicture();
+      else if (detail.type === 'toggle-help') setShowHelp((v) => !v);
+      else if (detail.type === 'pause') {
+        art.pause();
+        if (detail.reason) showHint(detail.reason);
+      }
+    };
+    window.addEventListener(PLAYER_ACTION_EVENT, onPlayerAction);
+
+    // —— 键盘快捷键（支持影院级操作 + 桌面端长按 → 临时 2.5 倍速快进） ——
+    let rightHoldTimer: ReturnType<typeof setTimeout> | null = null;
+    let rightHoldActive = false;
+    let rightHoldOriginRate = 1.0;
+
     const shortcuts = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       // 输入框或按钮获得焦点时不劫持按键：否则空格会吞掉按钮的默认激活
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.closest('button')) return;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable || target.closest('button')) return;
       const current = artRef.current;
       if (!current) return;
       if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); return; } // 由父层处理集数切换
       if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); return; }
+      if (e.ctrlKey || e.metaKey) return;
       switch (e.key) {
         case 'ArrowLeft':
           if (current.currentTime > 5) { current.currentTime -= 5; showHint('快退 5s'); e.preventDefault(); }
           break;
         case 'ArrowRight':
-          if (current.duration - current.currentTime > 5) { current.currentTime += 5; showHint('快进 5s'); e.preventDefault(); }
+          e.preventDefault();
+          if (e.repeat) break;
+          if (!rightHoldTimer && !rightHoldActive) {
+            rightHoldOriginRate = current.video?.playbackRate || 1.0;
+            rightHoldTimer = setTimeout(() => {
+              rightHoldTimer = null;
+              if (current.video && !current.video.paused) {
+                rightHoldActive = true;
+                tempFastForwardRef.current = true;
+                current.video.playbackRate = 2.5;
+                showHint('▶▶ 2.5 倍速快进中');
+              }
+            }, 350);
+          }
           break;
         case 'ArrowUp':
           if (current.volume < 1) { current.volume = Math.min(1, current.volume + 0.1); showHint(`音量 ${Math.round(current.volume * 100)}%`); e.preventDefault(); }
@@ -476,14 +672,69 @@ export function PlayerShell({
           if (current.volume > 0) { current.volume = Math.max(0, current.volume - 0.1); showHint(`音量 ${Math.round(current.volume * 100)}%`); e.preventDefault(); }
           break;
         case ' ':
-          current.toggle(); showHint('播放/暂停'); e.preventDefault();
+          current.toggle(); showHint(current.playing ? '继续播放' : '已暂停'); e.preventDefault();
           break;
         case 'f': case 'F':
           current.fullscreen = !current.fullscreen; e.preventDefault();
           break;
+        case 'm': case 'M':
+          current.muted = !current.muted;
+          showHint(current.muted ? '已静音' : '已取消静音');
+          e.preventDefault();
+          break;
+        case 'p': case 'P':
+          void togglePictureInPicture();
+          e.preventDefault();
+          break;
+        case 's': case 'S':
+          captureFrame();
+          e.preventDefault();
+          break;
+        case '[': {
+          const next = stepPlaybackRate(current.video?.playbackRate || 1, -1);
+          current.playbackRate = next;
+          showHint(`倍速 ${next}x`);
+          e.preventDefault();
+          break;
+        }
+        case ']': {
+          const next = stepPlaybackRate(current.video?.playbackRate || 1, 1);
+          current.playbackRate = next;
+          showHint(`倍速 ${next}x`);
+          e.preventDefault();
+          break;
+        }
+        case '?':
+          setShowHelp((v) => !v);
+          e.preventDefault();
+          break;
+        case 'Escape':
+          setShowHelp(false);
+          break;
+      }
+    };
+    const shortcutsUp = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowRight') return;
+      const current = artRef.current;
+      if (rightHoldTimer) {
+        clearTimeout(rightHoldTimer);
+        rightHoldTimer = null;
+        // 短按右箭头：快进 5 秒
+        if (current && current.duration - current.currentTime > 5) {
+          current.currentTime += 5;
+          showHint('快进 5s');
+        }
+      } else if (rightHoldActive) {
+        rightHoldActive = false;
+        if (current?.video) {
+          current.video.playbackRate = rightHoldOriginRate;
+          showHint(`恢复 ${rightHoldOriginRate}x`);
+        }
+        tempFastForwardRef.current = false;
       }
     };
     document.addEventListener('keydown', shortcuts);
+    document.addEventListener('keyup', shortcutsUp);
 
     // —— 移动端长按 3 倍速 ——
     let longPressTimer: ReturnType<typeof setTimeout> | null = null;
@@ -525,6 +776,7 @@ export function PlayerShell({
       originalRate = art.video.playbackRate;
       longPressTimer = setTimeout(() => {
         if (art.video?.paused) return;
+        tempFastForwardRef.current = true;
         art.video.playbackRate = 3.0;
         isLongPress = true;
         showHint('3 倍速');
@@ -535,6 +787,7 @@ export function PlayerShell({
       if (isLongPress) {
         art.video.playbackRate = originalRate;
         isLongPress = false;
+        tempFastForwardRef.current = false;
         showHint(`${originalRate} 倍速`);
       }
     };
@@ -553,20 +806,20 @@ export function PlayerShell({
     // 卸载与页面隐藏时保存进度
     const saveOnHide = () => {
       if (document.visibilityState === 'hidden') {
-        propsRef.current.onPause?.(art.currentTime, art.duration);
+        saveCurrentProgress();
       }
     };
     document.addEventListener('visibilitychange', saveOnHide);
 
     return () => {
+      if (positionControlsRef) positionControlsRef.current = null;
       // 卸载前刷一次最终进度，避免丢失最后几秒。
       // 已自然播完的集数不回写，避免覆盖 onEnded 里清除的「已看完」记录
-      if (!endedRef.current) {
-        try {
-          propsRef.current.onPause?.(art.currentTime, art.duration);
-        } catch { /* 忽略 */ }
-      }
+      try { saveCurrentProgress(); } catch { /* 忽略 */ }
       document.removeEventListener('keydown', shortcuts);
+      document.removeEventListener('keyup', shortcutsUp);
+      window.removeEventListener(PLAYER_ACTION_EVENT, onPlayerAction);
+      if (rightHoldTimer) clearTimeout(rightHoldTimer);
       document.removeEventListener('visibilitychange', saveOnHide);
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
       el?.removeEventListener('touchstart', onTouchStart);
@@ -592,13 +845,14 @@ export function PlayerShell({
   }, []);
 
   // —— 换集：仅切换 HLS 源，不重建播放器（保留网页全屏等状态） ——
-  const firstUrlRef = useRef(true);
   useEffect(() => {
-    // 挂载时的首次由创建 effect 的 customType 触发，跳过避免重复加载
-    if (firstUrlRef.current) { firstUrlRef.current = false; return; }
+    const active = activeEpisodeRef.current;
+    if (active.url === url && active.episodeKey === episodeKey) return;
+    saveCurrentProgress();
+    activeEpisodeRef.current = { url, episodeKey, onPause };
     loadEpisode(url);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url]);
+  }, [url, episodeKey]);
 
   // —— 广告过滤开关变化：重建 HLS loader（无需重建整个播放器） ——
   const firstAdFilterRef = useRef(true);
@@ -626,11 +880,50 @@ export function PlayerShell({
         />
       )}
       {error && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80">
-          <p className="text-danger text-sm">{error}</p>
-          <button className="btn-ghost text-xs" onClick={() => location.reload()}>
-            重新加载
-          </button>
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/85 px-4 text-center">
+          <p className="text-danger text-sm font-medium">{error}</p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button className="btn-ghost text-xs !border-white/25 !text-white hover:!bg-white/10" onClick={() => retryRef.current()}>
+              ↻ 重试当前源
+            </button>
+            {onRequestSwitchSource && (
+              <button
+                className="btn-primary text-xs"
+                onClick={() => onRequestSwitchSource(error)}
+              >
+                一键切换其他高速源
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {showHelp && (
+        <div
+          className="absolute inset-0 z-30 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => setShowHelp(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl border border-white/15 bg-zinc-900/95 p-4 text-xs text-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <span className="font-semibold text-sm">⌨ 播放器快捷键</span>
+              <button className="text-white/60 hover:text-white" onClick={() => setShowHelp(false)}>✕</button>
+            </div>
+            <div className="grid grid-cols-2 gap-y-2 gap-x-3 text-[11px]">
+              <div className="flex justify-between gap-2"><span className="text-white/60">播放 / 暂停</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">Space</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">全屏切换</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">F</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">快进 / 快退</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">← / →</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">2.5x 快进</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">长按 →</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">调节音量</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">↑ / ↓</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">静音开关</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">M</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">调节倍速</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">[ / ]</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">高清截图</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">S</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">画中画</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">P</kbd></div>
+              <div className="flex justify-between gap-2"><span className="text-white/60">上 / 下一集</span><kbd className="rounded bg-white/10 px-1.5 py-0.5">Alt+←/→</kbd></div>
+            </div>
+            <p className="mt-3 text-[10px] text-white/50 text-center">手机端长按画面可临时 3 倍速 · 按 ? 或点击空白关闭</p>
+          </div>
         </div>
       )}
       {hint && (

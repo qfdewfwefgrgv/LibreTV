@@ -459,7 +459,7 @@ export function mergeUserSync(userId: string, changes: SyncChange[]): SyncRow[] 
   try {
     for (const change of changes) {
       if (!change || !isSyncKind(change.kind)) continue;
-      const itemId = String(change.itemId ?? '').trim().slice(0, 200);
+      const itemId = change.kind === 'bookmark' ? change.itemId : String(change.itemId ?? '').trim().slice(0, 200);
       const updatedAt = Math.floor(Number(change.updatedAt));
       if (!itemId || !Number.isFinite(updatedAt) || updatedAt <= 0) continue;
       const existing = selectExisting.get(userId, change.kind, itemId) as { updatedAt: number } | undefined;
@@ -496,7 +496,7 @@ export function userSyncCounts(userId: string): Record<SyncKind, number> {
   const rows = getAccountDb()
     .prepare('SELECT kind, COUNT(*) AS n FROM user_sync WHERE user_id = ? AND deleted = 0 GROUP BY kind')
     .all(userId) as { kind: string; n: number }[];
-  const out = { history: 0, favorite: 0, progress: 0, search: 0, settings: 0 } as Record<SyncKind, number>;
+  const out = { history: 0, favorite: 0, progress: 0, search: 0, settings: 0, game: 0, bookmark: 0 };
   for (const row of rows) {
     if (isSyncKind(row.kind)) out[row.kind] = Number(row.n);
   }

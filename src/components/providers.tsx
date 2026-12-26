@@ -10,6 +10,7 @@ import { MobileNav } from './mobile-nav';
 import { MobileDownloadPill } from './mobile-download-pill';
 import { ThemeProvider } from './theme';
 import { GlobalDownloadManager } from './download-manager';
+import { ClientUpdateBanner, GlobalClientDownload } from './client-download';
 import { CloudSyncBridge } from './cloud-sync';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
 import { api, STATUS_QUERY_KEY } from '@/lib/client-api';
@@ -54,6 +55,8 @@ export function Providers({ children }: { children: ReactNode }) {
         <ToastProvider>
           <AuthProvider>
             <GlobalDownloadManager />
+            <GlobalClientDownload />
+            <ClientUpdateBanner />
             {/* 账号云同步 + 追更后台检查：登录后常驻，不渲染任何 UI */}
             <CloudSyncBridge />
             {children}
