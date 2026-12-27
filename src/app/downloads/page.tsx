@@ -37,10 +37,10 @@ import {
 import {
   checkFavoriteUpdates,
   describeFavoriteUpdates,
-  useFavoriteUpdateCount,
 } from '@/lib/favorite-updates';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { buildWatchUrl, cn, formatRelativeTime, formatTime } from '@/lib/utils';
+import { formatRemarks } from '@/lib/remarks';
 import {
   RECOMMEND_MIN_PERCENT,
   categoryFromText,
@@ -579,8 +579,8 @@ function FilesTab({ ownerId }: { ownerId: string }) {
 /** 追更角标文案：完结剧显示「已完结」，连载剧显示「更新至 N 集」 */
 function favoriteUpdateBadge(item: import('@/lib/db').FavoriteEntry): string {
   const count = Math.max(item.latestEpisodes ?? 0, item.totalEpisodes ?? 0);
-  const remarks = item.latestRemarks || '';
-  if (/全|完结|完結/.test(remarks)) return `已完结 · 共 ${count} 集`;
+  const remarks = formatRemarks(item.latestRemarks) || '';
+  if (remarks === '已完结' || /^全\d+集$/.test(remarks)) return `已完结 · 共 ${count} 集`;
   return `有更新 · 更新至 ${count} 集`;
 }
 
@@ -590,8 +590,8 @@ function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEnt
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const customAPIs = useAppStore((s) => s.customAPIs);
   const envSources = useAppStore((s) => s.envSources);
-  const updateCount = useFavoriteUpdateCount();
   const [checking, setChecking] = useState(false);
+  const [onlyUpdates, setOnlyUpdates] = useState(false);
 
   // 进入收藏页自动检查一轮（每个收藏 6 小时 TTL 内不重复打源站）
   useEffect(() => {
@@ -612,11 +612,14 @@ function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEnt
     try {
       const s = await checkFavoriteUpdates({ force: true });
       if (s.updated.length > 0) {
-        toast(describeFavoriteUpdates(s.updated), 'success', { duration: 5000 });
+        const failed = s.failed > 0 ? `，另有 ${s.failed} 部暂时无法检查` : '';
+        toast(`${describeFavoriteUpdates(s.updated)}${failed}`, 'success', { duration: 5000 });
       } else if (s.checked === 0 && s.failed > 0) {
         toast('检查失败：点播源暂时无法访问', 'error');
+      } else if (s.failed > 0) {
+        toast(`已检查 ${s.checked} 部，未发现新集。另有 ${s.failed} 部暂时无法检查`, 'warning');
       } else {
-        toast(s.checked > 0 ? '已检查，暂无新集' : '没有可检查的收藏', 'info');
+        toast(s.checked > 0 ? `已检查 ${s.checked} 部，暂无新集` : '没有可检查的收藏', 'info');
       }
     } catch {
       toast('检查更新失败，请稍后重试', 'error');
@@ -637,28 +640,34 @@ function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEnt
   }
 
   const lastCheckedAt = favorites.reduce((max, f) => Math.max(max, f.lastCheckedAt ?? 0), 0);
+  const updatedFavorites = favorites.filter((favorite) => favorite.hasUpdate);
+  const visibleFavorites = onlyUpdates ? updatedFavorites : favorites;
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-faint">
           共 {favorites.length} 部
-          {updateCount > 0 ? ` · ${updateCount} 部有更新` : ''}
+          {updatedFavorites.length > 0 ? ` · ${updatedFavorites.length} 部有更新` : ''}
           {lastCheckedAt > 0 ? ` · 上次检查 ${formatRelativeTime(lastCheckedAt)}` : ''}
         </p>
-        <button
-          type="button"
-          className="btn-ghost btn-sm shrink-0"
-          disabled={checking}
-          onClick={() => void runCheck()}
-        >
-          {checking ? '检查中…' : '检查更新'}
-        </button>
+        <div className="flex flex-wrap gap-1">
+          <button type="button" className={cn('btn-ghost btn-sm', onlyUpdates && 'text-accent')}
+            aria-pressed={onlyUpdates} onClick={() => setOnlyUpdates((value) => !value)}>
+            只看有更新
+          </button>
+          <button type="button" className="btn-ghost btn-sm" disabled={checking} onClick={() => void runCheck()}>
+            {checking ? '检查中…' : '检查更新'}
+          </button>
+        </div>
       </div>
 
+      {visibleFavorites.length === 0 && (
+        <EmptyState icon="film" title="暂无待追更的收藏" description="可以检查更新，或切回全部收藏。" />
+      )}
       <ul className="space-y-2">
-        {favorites.map((item) => {
-          const source = resolveSource({ customAPIs, envSources }, item.sourceKey);
+        {visibleFavorites.map((item) => {
+          const source = resolveSource({ customAPIs, envSources }, item.sourceKey, { url: item.sourceUrl });
           const href = buildWatchUrl({
             sourceKey: item.sourceKey,
             vodId: item.vodId,
@@ -668,10 +677,12 @@ function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEnt
             detail: source?.detail,
           });
           const latestCount = Math.max(item.latestEpisodes ?? 0, item.totalEpisodes ?? 0);
-          const latestHref = buildWatchUrl({
+          const latestIndex = Math.max(0, latestCount - 1);
+          const firstNew = Math.min(latestIndex, Math.max(0, item.firstNewEpisodeIndex ?? latestIndex));
+          const nextHref = buildWatchUrl({
             sourceKey: item.sourceKey,
             vodId: item.vodId,
-            index: Math.max(0, latestCount - 1),
+            index: firstNew,
             title: item.title,
             sourceUrl: source?.url,
             detail: source?.detail,
@@ -693,19 +704,19 @@ function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEnt
                       <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent">
                         {favoriteUpdateBadge(item)}
                       </span>
-                      <Link href={latestHref} className="font-medium text-accent hover:underline">
-                        看新集
+                      <Link href={nextHref} className="font-medium text-accent hover:underline">
+                        追更第 {firstNew + 1} 集
                       </Link>
                       <button
                         type="button"
                         className="text-faint transition-colors hover:text-content"
                         onClick={() => {
                           void dismissFavoriteUpdate(item.sourceKey, item.vodId).then(() =>
-                            toast(`已将《${item.title}》标为已看`, 'info')
+                            toast(`已标记《${item.title}》的更新为已读`, 'info')
                           );
                         }}
                       >
-                        标为已看
+                        标为已读
                       </button>
                     </p>
                   )}

@@ -12,14 +12,15 @@
 /** 集数：「全34集」「第34集」「更新至12集」「共24集」都能取出数字 */
 const EPISODE_COUNT = /(\d+)\s*集/;
 /** 完结的明确表述。「剧终」而不单是「终」——否则「终极版」会被误判成已完结 */
-const FINISHED_WORD = /完结|大结局|全集|剧终/;
+const FINISHED_WORD = /完[结結]|大结局|全集|剧终/;
+const UNFINISHED_WORD = /未\s*完[结結]|连载中|連載中/;
 /** 前置全称：「全34集」「共24集」 */
 const FINISHED_PREFIX = /(?:全|共)\s*\d+\s*集/;
 /** 后置全称：「34集全」 */
 const FINISHED_SUFFIX = /\d+\s*集\s*全/;
 
 function isFinished(text: string): boolean {
-  return FINISHED_WORD.test(text) || FINISHED_PREFIX.test(text) || FINISHED_SUFFIX.test(text);
+  return !UNFINISHED_WORD.test(text) && (FINISHED_WORD.test(text) || FINISHED_PREFIX.test(text) || FINISHED_SUFFIX.test(text));
 }
 
 function episodeCount(text: string): number {

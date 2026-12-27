@@ -85,22 +85,19 @@ export async function checkFavoriteUpdates(opts?: {
     const source = resolveSource(store, fav.sourceKey, fav.sourceUrl ? { url: fav.sourceUrl } : undefined);
     if (!source) {
       summary.failed++;
-      await markFavoriteChecked(fav.id, Date.now());
+      await markFavoriteChecked(fav.id, fav.addedAt);
       return;
     }
     try {
       const detail = await api.detail(fav.vodId, source);
-      summary.checked++;
       const episodes = detail.episodes.length;
-      if (episodes > 0) {
-        const info = await applyFavoriteCheck(fav.sourceKey, fav.vodId, episodes, detail.videoInfo?.remarks);
-        if (info?.grew) summary.updated.push(info);
-      } else {
-        await markFavoriteChecked(fav.id, Date.now());
-      }
+      if (episodes === 0) throw new Error('源暂时没有可用剧集');
+      const info = await applyFavoriteCheck(fav.sourceKey, fav.vodId, episodes, detail.videoInfo?.remarks, undefined, fav.addedAt);
+      summary.checked++;
+      if (info?.grew && info.hasUpdate) summary.updated.push(info);
     } catch {
       summary.failed++;
-      await markFavoriteChecked(fav.id, Date.now());
+      await markFavoriteChecked(fav.id, fav.addedAt);
     }
   });
   return summary;
