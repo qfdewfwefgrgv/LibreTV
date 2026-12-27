@@ -2,6 +2,7 @@
 
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, SessionUser, ManagedUser, AdminOverview } from './types';
 import type { SyncChange, SyncRow } from './sync-types';
+import { aggregateSearchOutcomes } from './search-results';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -456,19 +457,27 @@ async function searchStream(
     body: JSON.stringify({ wd, sources, filterAdult }),
     signal,
   });
-    throwForAuthStatus(res);
-    if (!res.ok || !res.body) throw new ApiError(`请求失败 (${res.status})`, res.status);
+  throwForAuthStatus(res);
+  if (!res.ok || !res.body) throw new ApiError(`请求失败 (${res.status})`, res.status);
 
-    // done 事件缺失（流被截断）时退化为空结果，不让整次搜索报错
-    let final: SearchResponse = { list: [], failures: [] };
+  const outcomes = new Map<string, SourceSearchOutcome>();
+  let final: SearchResponse | undefined;
+  try {
     await consumeNdjson<SearchStreamEvent>(res, (event) => {
-      if (event.type === 'source') {
+      if (event.type === 'source' && Array.isArray(event.list)) {
+        outcomes.set(event.sourceKey, event);
         onSource(event);
-      } else if (event.type === 'done') {
+      } else if (event.type === 'done' && Array.isArray(event.list) && Array.isArray(event.failures)) {
         final = { list: event.list, failures: event.failures };
       }
     });
-    return final;
+  } catch (error) {
+    if (signal?.aborted) throw error;
   }
+  signal?.throwIfAborted();
+  if (final) return final;
+  if (!outcomes.size) throw new ApiError('搜索连接中断，请重试', 502);
+  return { ...aggregateSearchOutcomes([...outcomes.values()], wd, filterAdult), incomplete: true };
+}
 
 export type { SearchResponse, SearchResultItem };

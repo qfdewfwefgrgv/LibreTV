@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
-import { cmsRequestHeaders, filterAdultResults, filterRelevantResults, parseSearchList } from '@/lib/cms-parser';
+import { cmsRequestHeaders, filterAdultResults, parseSearchList } from '@/lib/cms-parser';
 import { guardAntiHotlink } from '@/lib/anti-hotlink';
 import { enforceDosGuard } from '@/lib/dos-guard';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
-import { rankSearchResults } from '@/lib/search-rank';
+import { aggregateSearchOutcomes } from '@/lib/search-results';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { SearchResponse, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from '@/lib/types';
 
@@ -18,10 +18,10 @@ interface SearchBody {
 /** 搜索结果短缓存：同一关键词 + 同一组源在 TTL 内直接返回（播放页返回搜索页等场景） */
 const SEARCH_CACHE_TTL = 60 * 1000;
 
-/** 缓存键：wd + 成人过滤 + 排序后的源地址集合（直接用完整字符串，避免哈希碰撞串缓存） */
+/** 搜索结果包含片源的标识和显示名，缓存键需包含这些配置。 */
 function searchCacheKey(wd: string, sources: SourceConfig[], filterAdult: boolean): string {
-  const urls = sources.map((s) => s.url.replace(/\/+$/, '')).sort().join('|');
-  return `search:${wd}\n${filterAdult ? 1 : 0}\n${urls}`;
+  const configs = sources.map(({ key, name, url, isAdult }) => [key, name, url, isAdult]);
+  return `search:${JSON.stringify([wd, filterAdult, configs])}`;
 }
 
 /**
@@ -162,30 +162,6 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
   }
 }
 
-/** 合并 + 去重 + 过滤 + 排序，stream 与非 stream 两种模式共用 */
-function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, filterAdult: boolean): SearchResponse {
-  const seen = new Set<string>();
-  let list = outcomes.flatMap((o) => o.list).filter((item) => {
-    const key = `${item.sourceKey}_${item.vodId}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-
-  list = filterAdultResults(list, filterAdult);
-  // 部分源站做分词/OR 模糊搜索（搜「摔跤吧！爸爸」返回一堆「爸爸XXX」），按关键词过滤
-  list = filterRelevantResults(list, wd);
-
-  // 综合热度（多源收录）+ 年代新旧 + 正片优先排序，避免老旧冷门片和微短剧压过近期热门片
-  list = rankSearchResults(list, wd);
-
-  const failures = outcomes
-    .filter((o) => !o.ok)
-    .map((o) => ({ sourceKey: o.sourceKey, error: o.error || '请求失败', timedOut: o.timedOut }));
-
-  return { list, failures };
-}
-
 /**
  * 服务端聚合搜索：
  * - 默认返回完整 JSON（换源流程使用）；
@@ -205,7 +181,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: '请求格式错误' }, { status: 400 });
   }
 
-  const wd = (body.wd || '').trim();
+  const wd = typeof body?.wd === 'string' ? body.wd.trim() : '';
   if (!wd || wd.length > 100) {
     return NextResponse.json({ error: '搜索关键词无效' }, { status: 400 });
   }
@@ -213,6 +189,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: '请至少选择一个点播源' }, { status: 400 });
   }
   const sources = body.sources.slice(0, 50);
+  if (sources.some((source) => !source || typeof source.key !== 'string'
+    || typeof source.name !== 'string' || typeof source.url !== 'string')) {
+    return NextResponse.json({ error: '点播源配置无效' }, { status: 400 });
+  }
   const filterAdult = body.filterAdult !== false;
 
   const cacheKey = searchCacheKey(wd, sources, filterAdult);
@@ -231,8 +211,8 @@ export async function POST(req: Request) {
   const isStream = new URL(req.url).searchParams.get('stream') === '1';
   if (!isStream) {
     const outcomes = await Promise.all(sources.map((source) => searchSource(source, wd)));
-    const payload = aggregateOutcomes(outcomes, wd, filterAdult);
-    setCache(cacheKey, payload, SEARCH_CACHE_TTL);
+    const payload = aggregateSearchOutcomes(outcomes, wd, filterAdult);
+    if (!payload.failures.length) setCache(cacheKey, payload, SEARCH_CACHE_TTL);
     return NextResponse.json(payload);
   }
 
@@ -255,12 +235,12 @@ export async function POST(req: Request) {
         sources.map(async (source, i) => {
           const outcome = await searchSource(source, wd);
           outcomes[i] = outcome;
-          send({ type: 'source', ...outcome });
+          send({ type: 'source', ...outcome, list: filterAdultResults(outcome.list, filterAdult) });
         })
       );
 
-      const payload = aggregateOutcomes(outcomes, wd, filterAdult);
-      setCache(cacheKey, payload, SEARCH_CACHE_TTL);
+      const payload = aggregateSearchOutcomes(outcomes, wd, filterAdult);
+      if (!payload.failures.length) setCache(cacheKey, payload, SEARCH_CACHE_TTL);
       send({ type: 'done', list: payload.list, failures: payload.failures });
       closed = true;
       try {
