@@ -57,6 +57,10 @@ export function parseSearchList(
  * 真实 m3u8 在后面的线路里，因此优先取包含 m3u8 直链的线路；均无 m3u8 时回退第一条。
  */
 export function extractEpisodesFromPlayUrl(playUrl: string): string[] {
+  return parsePlayUrlEpisodes(playUrl).map(({ url }) => url);
+}
+
+function parsePlayUrlEpisodes(playUrl: string): { url: string; label: string }[] {
   if (!playUrl) return [];
   const groups = playUrl
     .split('$$$')
@@ -64,14 +68,14 @@ export function extractEpisodesFromPlayUrl(playUrl: string): string[] {
       group
         .split('#')
         .map((ep) => {
-          const parts = ep.split('$');
-          return parts.length > 1 ? parts[1] : '';
+          const [label, url = ''] = ep.split('$');
+          return { label: label.trim(), url };
         })
-        .filter((url) => url.startsWith('http://') || url.startsWith('https://'))
+        .filter(({ url }) => url.startsWith('http://') || url.startsWith('https://'))
     )
     .filter((eps) => eps.length > 0);
   if (groups.length === 0) return [];
-  return groups.find((eps) => eps.some((url) => url.includes('.m3u8'))) ?? groups[0];
+  return groups.find((eps) => eps.some(({ url }) => url.includes('.m3u8'))) ?? groups[0];
 }
 
 /** 从简介文本中兜底提取 m3u8 链接 */
@@ -91,12 +95,10 @@ export function parseDetail(
     throw new Error('获取到的详情内容无效');
   }
   const vod = d.list[0];
-  let episodes = extractEpisodesFromPlayUrl(String(vod.vod_play_url ?? ''));
-  if (episodes.length === 0) {
-    episodes = extractM3u8FromText(String(vod.vod_content ?? ''));
-  }
+  const entries = parsePlayUrlEpisodes(String(vod.vod_play_url ?? ''));
   return {
-    episodes,
+    episodes: entries.length ? entries.map(({ url }) => url) : extractM3u8FromText(String(vod.vod_content ?? '')),
+    episodeLabels: entries.length ? entries.map(({ label }) => label) : undefined,
     videoInfo: {
       title: str(vod.vod_name),
       cover: str(vod.vod_pic),

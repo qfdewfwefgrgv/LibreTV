@@ -8,6 +8,7 @@ import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
 import { Icon } from '@/components/icon';
 import { BookmarkLibrary } from '@/components/bookmark-library';
+import { WatchlistLibrary } from '@/components/watchlist-library';
 import { SmartImage } from '@/components/smart-image';
 import { EmptyState, LoadingState } from '@/components/states';
 import { useAuth } from '@/components/auth';
@@ -63,13 +64,14 @@ import { recordMemory } from '@/lib/user-memory';
  * 与既有口径一致：下载 / 收藏 / 历史属账号数据，未登录不展示内容只给登录入口。
  */
 
-type TabKey = 'files' | 'favorites' | 'history' | 'bookmarks';
+type TabKey = 'files' | 'favorites' | 'history' | 'bookmarks' | 'watchlist';
 
 const TABS: { key: TabKey; label: string; icon: 'download' | 'film' | 'clock' | 'book' }[] = [
   { key: 'files', label: '已下载', icon: 'download' },
   { key: 'favorites', label: '收藏', icon: 'film' },
   { key: 'history', label: '观看历史', icon: 'clock' },
   { key: 'bookmarks', label: '片段书签', icon: 'book' },
+  { key: 'watchlist', label: '稍后再看', icon: 'clock' },
 ];
 
 function formatBytes(bytes: number): string {
@@ -90,8 +92,10 @@ export default function DownloadsPage() {
 function DownloadsContent() {
   const { checked, verified, user, openLogin } = useAuth();
   const ownerId = downloadAccountId(verified, user);
-  const [selectedTab, setTab] = useState<TabKey>('files');
-  const tab = selectedTab === 'bookmarks' && !ownerId ? 'files' : selectedTab;
+  const watchlistLink = useSearchParams().get('tab') === 'watchlist';
+  const [tabOverride, setTab] = useState<TabKey | null>(null);
+  const selectedTab = tabOverride ?? (watchlistLink ? 'watchlist' : 'files');
+  const tab = (selectedTab === 'bookmarks' || selectedTab === 'watchlist') && !ownerId ? 'files' : selectedTab;
 
   const favorites = useLiveQuery(() => db.favorites.orderBy('addedAt').reverse().toArray(), []);
   const history = useLiveQuery(() => db.history.orderBy('timestamp').reverse().limit(100).toArray(), []);
@@ -119,9 +123,9 @@ function DownloadsContent() {
             <div
               role="tablist"
               aria-label="片库分区"
-              className="flex items-center gap-1 rounded-xl border border-line bg-card p-1 mb-4"
+              className="flex flex-wrap items-center gap-1 rounded-xl border border-line bg-card p-1 mb-4"
             >
-              {TABS.filter((t) => t.key !== 'bookmarks' || ownerId).map((t) => {
+              {TABS.filter((t) => (t.key !== 'bookmarks' && t.key !== 'watchlist') || ownerId).map((t) => {
                 const active = tab === t.key;
                 return (
                   <button
@@ -153,6 +157,7 @@ function DownloadsContent() {
             {tab === 'favorites' && <FavoritesTab favorites={favorites} />}
             {tab === 'history' && <HistoryTab history={history} />}
             {tab === 'bookmarks' && ownerId && <BookmarkLibrary key={ownerId} ownerId={ownerId} />}
+            {tab === 'watchlist' && ownerId && <WatchlistLibrary key={ownerId} ownerId={ownerId} />}
           </>
         )}
       </main>

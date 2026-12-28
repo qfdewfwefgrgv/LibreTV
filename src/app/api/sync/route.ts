@@ -4,6 +4,7 @@ import { isCrossSiteWrite } from '@/lib/session-attach';
 import { listUserSync, mergeUserSync } from '@/lib/account-db';
 import { isSyncKind, type SyncChange } from '@/lib/sync-types';
 import { parseBookmarkDetails, parseBookmarkItemId } from '@/lib/watch-bookmarks';
+import { parseWatchlistDetails, parseWatchlistItemId } from '@/lib/watchlist';
 
 export const runtime = 'nodejs';
 
@@ -30,9 +31,8 @@ function validChanges(raw: unknown): SyncChange[] {
     if (!item || typeof item !== 'object') continue;
     const c = item as Record<string, unknown>;
     if (!isSyncKind(c.kind)) continue;
-    const itemId = c.kind === 'bookmark' && typeof c.itemId === 'string'
-      ? c.itemId
-      : String(c.itemId ?? '').trim().slice(0, 200);
+    const accountScoped = c.kind === 'bookmark' || c.kind === 'watchlist';
+    const itemId = accountScoped ? (typeof c.itemId === 'string' ? c.itemId : '') : String(c.itemId ?? '').trim().slice(0, 200);
     const updatedAt = Math.floor(Number(c.updatedAt));
     if (!itemId || !Number.isFinite(updatedAt) || updatedAt <= 0) continue;
     let data = typeof c.data === 'string' ? c.data : '';
@@ -40,6 +40,11 @@ function validChanges(raw: unknown): SyncChange[] {
     if (c.kind === 'bookmark') {
       if (!parseBookmarkItemId(itemId)) continue;
       const details = c.deleted ? null : parseBookmarkDetails(data);
+      if (!c.deleted && !details) continue;
+      data = details ? JSON.stringify(details) : '';
+    } else if (c.kind === 'watchlist') {
+      if (!parseWatchlistItemId(itemId)) continue;
+      const details = c.deleted ? null : parseWatchlistDetails(data);
       if (!c.deleted && !details) continue;
       data = details ? JSON.stringify(details) : '';
     }
@@ -101,8 +106,11 @@ export async function POST(req: Request) {
     if (body.userId === undefined && changes.some((change) => change.kind === 'bookmark')) {
       return NextResponse.json({ success: false, error: '书签同步需要当前账号标识' }, { status: 400 });
     }
+    if (body.userId === undefined && changes.some((change) => change.kind === 'watchlist')) {
+      return NextResponse.json({ success: false, error: '稍后再看同步需要当前账号标识' }, { status: 400 });
+    }
     const rows = mergeUserSync(identity!.sub, changes);
-    return NextResponse.json({ success: true, rows, bookmarkSync: true });
+    return NextResponse.json({ success: true, rows, bookmarkSync: true, watchlistSync: true });
   } catch (err) {
     return NextResponse.json(
       { success: false, error: err instanceof Error ? err.message : '同步失败' },

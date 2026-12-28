@@ -9,13 +9,13 @@ import {
   type HistoryEntry,
   type ProgressEntry,
   type SearchHistoryEntry,
-  type SyncTombstoneEntry,
 } from './db';
 import { useAppStore } from './store';
 import { SYNC_TOMBSTONE_TTL_MS, type SyncChange, type SyncKind, type SyncRow } from './sync-types';
 import { WATCH_SKIP_CHANGED_EVENT, WATCH_SKIP_STORAGE_KEY } from './watch-skip';
 import { USER_MEMORY_CHANGED_EVENT, USER_MEMORY_STORAGE_KEY } from './user-memory';
 import { applyBookmarkRows, BOOKMARK_CHANGED_EVENT, BOOKMARK_SYNC_BATCH, collectBookmarkSnapshot } from './watch-bookmark-store';
+import { applyWatchlistRows, collectWatchlistSnapshot, WATCHLIST_SYNC_BATCH } from './watchlist-store';
 
 /**
  * 账号云同步引擎：
@@ -493,13 +493,16 @@ export async function syncNow(): Promise<boolean> {
 
     // 采样时间在读取本地快照之前：之后新写入的记录不会被本次服务端快照误删
     const snapshotAt = Date.now();
-    const [localChanges, bookmarks] = await Promise.all([collectLocalChanges(), collectBookmarkSnapshot(userId)]);
+    const [localChanges, bookmarks, watchlist] = await Promise.all([
+      collectLocalChanges(), collectBookmarkSnapshot(userId), collectWatchlistSnapshot(userId),
+    ]);
     if (identity?.userId !== userId) return false;
-    const changes = [...bookmarks.changes, ...localChanges];
+    const changes = [...bookmarks.changes, ...watchlist.changes, ...localChanges];
     const res = await api.syncPush(changes, userId);
     if (identity?.userId !== userId) return false;
     if (!res?.success || !Array.isArray(res.rows)) throw new Error(res?.error || '同步失败');
     // 提交了数据却收到空结果，说明服务端异常：宁可报错也不能按空结果清空本地
+    if (!res.watchlistSync && watchlist.changes.length > 0) throw new Error('服务端暂不支持待看清单同步');
     if (res.rows.length === 0 && (localChanges.some((change) => !change.deleted)
       || (!res.bookmarkSync && bookmarks.changes.length > 0))) throw new Error('服务端未返回同步结果');
 
@@ -508,6 +511,11 @@ export async function syncNow(): Promise<boolean> {
       if (res.bookmarkSync) {
         await applyBookmarkRows(userId, res.rows, bookmarks);
         if (bookmarks.changes.length === BOOKMARK_SYNC_BATCH) pendingPush = true;
+      }
+      if (identity?.userId !== userId) return false;
+      if (res.watchlistSync) {
+        await applyWatchlistRows(userId, res.rows, watchlist);
+        if (watchlist.changes.length === WATCHLIST_SYNC_BATCH) pendingPush = true;
       }
       if (identity?.userId !== userId) return false;
       await applyServerRows(res.rows, snapshotAt);

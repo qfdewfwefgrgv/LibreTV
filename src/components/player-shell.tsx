@@ -66,6 +66,8 @@ interface PlayerShellProps {
   onPause?: (position: number, duration: number) => void;
   positionControlsRef?: RefObject<PlayerPositionControls | null>;
   bookmarkStart?: number;
+  switchStart?: number;
+  localSubtitle?: string;
   /**
    * 实测画质（视频高度，像素）。
    * 单码率 m3u8 / 直链的分辨率只能等解码后才知道，播放一次后回写缓存，
@@ -92,6 +94,8 @@ export function PlayerShell({
   onPause,
   positionControlsRef,
   bookmarkStart,
+  switchStart,
+  localSubtitle,
   onQuality,
   onRequestSwitchSource,
 }: PlayerShellProps) {
@@ -102,6 +106,8 @@ export function PlayerShell({
   const [error, setError] = useState('');
   const [hint, setHint] = useState('');
   const [showHelp, setShowHelp] = useState(false);
+  const [stalled, setStalled] = useState(false);
+  const stallTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // 起播前的品牌占位图（沿用旧版 nomedia 素材），实际开始播放后隐藏
   const [showPoster, setShowPoster] = useState(true);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -111,12 +117,12 @@ export function PlayerShell({
   // 始终持有最新 props/回调，避免重建播放器
   const propsRef = useRef({
     url, title, adFilter, autoplayNext, episodeKey, nextUrl, nextEpisodeKey,
-    introSkipSec, outroSkipSec, bookmarkStart,
+    introSkipSec, outroSkipSec, bookmarkStart, switchStart,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
   });
   propsRef.current = {
     url, title, adFilter, autoplayNext, episodeKey, nextUrl, nextEpisodeKey,
-    introSkipSec, outroSkipSec, bookmarkStart,
+    introSkipSec, outroSkipSec, bookmarkStart, switchStart,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
   };
   const activeEpisodeRef = useRef({ url, episodeKey, onPause });
@@ -229,7 +235,10 @@ export function PlayerShell({
 
       restoreInFlight = true;
       try {
-        if (!seekToBookmark(video, propsRef.current.bookmarkStart)) {
+        const switchStart = propsRef.current.switchStart;
+        const switched = switchStart !== undefined && seekToBookmark(video, switchStart);
+        if (switched) showHint(`已换源，从 ${formatTime(switchStart)} 继续播放`);
+        if (!switched && !seekToBookmark(video, propsRef.current.bookmarkStart)) {
           const saved = await Promise.resolve().then(() => propsRef.current.getRestorePosition?.()).catch(() => 0);
           if (cancelled || restoredRef.current) return;
           const startDecision = resolveStartPositionWithIntroSkip({
@@ -361,8 +370,15 @@ export function PlayerShell({
     activeEpisodeRef.current.onPause?.(art.currentTime, art.duration);
   };
 
+  const resetStall = () => {
+    clearTimeout(stallTimer.current);
+    stallTimer.current = undefined;
+    setStalled(false);
+  };
+
   const loadEpisode = (targetUrl: string) => {
     if (!targetUrl) return;
+    resetStall();
     mediaHealthyRef.current = true;
     playbackStartedRef.current = false;
     videoErrorRetryUsedRef.current = false;
@@ -446,7 +462,8 @@ export function PlayerShell({
       && Number.isFinite(art.video.duration) && art.video.duration > 0;
     if (positionControlsRef) {
       positionControlsRef.current = {
-        getPosition: () => videoIsReady() ? art.video.currentTime : null,
+        getPosition: () => isCurrentEpisode() && restoredRef.current &&
+          art.video.readyState >= 1 && Number.isFinite(art.video.currentTime) ? art.video.currentTime : null,
         seek: (seconds) => {
           if (!videoIsReady() || !seekToBookmark(art.video, seconds)) return false;
           restoredRef.current = true;
@@ -550,6 +567,7 @@ export function PlayerShell({
       ensurePrefetch(currentMediaUrlRef.current, art.currentTime);
     });
     art.on('video:pause', () => {
+      resetStall();
       saveCurrentProgress();
       // 暂停 = 预取黄金窗口：解除限速并无限铺满整集（用户主动行为，带宽占用可接受）
       // waiting 触发的限速在此解除，否则黄金窗口会被 500ms 轮询冻结
@@ -559,11 +577,20 @@ export function PlayerShell({
     art.on('video:waiting', () => {
       // 卡顿：预取临时让出带宽给播放
       getVideoPrefetcher().setThrottled(true);
+      if (stallTimer.current || !playbackStartedRef.current || art.video.paused || art.video.seeking) return;
+      const position = art.video.currentTime;
+      stallTimer.current = setTimeout(() => {
+        stallTimer.current = undefined;
+        if (isCurrentEpisode() && !art.video.paused && !art.video.seeking && art.video.readyState < 3 &&
+            art.video.currentTime - position < 0.25) setStalled(true);
+      }, 8_000);
     });
     art.on('video:playing', () => {
+      resetStall();
       getVideoPrefetcher().setThrottled(false);
     });
     art.on('video:ended', () => {
+      resetStall();
       if (endedRef.current || !isCurrentEpisode()) return;
       endedRef.current = true;
       propsRef.current.onEnded?.();
@@ -822,6 +849,7 @@ export function PlayerShell({
       if (rightHoldTimer) clearTimeout(rightHoldTimer);
       document.removeEventListener('visibilitychange', saveOnHide);
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
+      clearTimeout(stallTimer.current);
       el?.removeEventListener('touchstart', onTouchStart);
       el?.removeEventListener('touchend', onTouchEnd);
       el?.removeEventListener('touchcancel', onTouchEnd);
@@ -853,6 +881,24 @@ export function PlayerShell({
     loadEpisode(url);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, episodeKey]);
+
+  useEffect(() => {
+    const video = artRef.current?.video as HTMLVideoElement | undefined;
+    if (!video || !localSubtitle) return;
+    const track = document.createElement('track');
+    const objectUrl = URL.createObjectURL(new Blob([localSubtitle], { type: 'text/vtt' }));
+    track.kind = 'subtitles';
+    track.srclang = 'und';
+    track.label = '本地字幕';
+    track.src = objectUrl;
+    video.appendChild(track);
+    track.track.mode = 'showing';
+    return () => {
+      track.track.mode = 'disabled';
+      track.remove();
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [localSubtitle, url]);
 
   // —— 广告过滤开关变化：重建 HLS loader（无需重建整个播放器） ——
   const firstAdFilterRef = useRef(true);
@@ -896,6 +942,12 @@ export function PlayerShell({
             )}
           </div>
         </div>
+      )}
+      {stalled && !error && onRequestSwitchSource && (
+        <button type="button" className="btn-primary absolute right-3 top-3 z-10 text-xs"
+          onClick={() => onRequestSwitchSource('当前线路持续缓冲，已打开同集换源建议')}>
+          缓冲过久 · 推荐换源
+        </button>
       )}
       {showHelp && (
         <div

@@ -1,4 +1,5 @@
 import Dexie, { type EntityTable } from 'dexie';
+import type { WatchlistItem } from './watchlist';
 import type { SourceConfig } from './types';
 // 仅类型引入：store.ts 运行时会引用本模块，反向只取类型不会形成运行时循环
 import type { LiveProbeEntry } from './store';
@@ -187,6 +188,7 @@ export const db = new Dexie('libretv') as Dexie & {
   favorites: EntityTable<FavoriteEntry, 'id'>;
   syncTombstones: EntityTable<SyncTombstoneEntry, 'key'>;
   watchBookmarkItems: EntityTable<WatchBookmarkItem, 'key'>;
+  watchlistItems: EntityTable<WatchlistItem, 'key'>;
 };
 
 db.version(1).stores({
@@ -249,6 +251,9 @@ db.version(10).stores({
     );
   }
   await legacy.clear();
+});
+db.version(11).stores({
+  watchlistItems: 'key, ownerId',
 });
 
 /** 本地账号数据变更事件：cloud-sync 监听后防抖推送（db.ts 不反向依赖云同步模块） */

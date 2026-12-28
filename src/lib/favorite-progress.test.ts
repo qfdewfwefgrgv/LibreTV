@@ -69,7 +69,9 @@ describe('favorite episode and release tracking', () => {
 
   it('reports a temporarily empty source as a failed check', async () => {
     vi.spyOn(db.favorites, 'toArray').mockResolvedValue([{ ...base, sourceUrl: 'https://example.com/cms' }]);
-    vi.spyOn(api, 'detail').mockResolvedValue({ episodes: [], videoInfo: { title: '示例剧集' } });
+    vi.spyOn(api, 'detail').mockResolvedValue({
+      episodes: [], videoInfo: { title: '示例剧集', sourceKey: 'fixture', sourceName: '示例源' },
+    });
     const update = stubFavorite(base);
     await expect(checkFavoriteUpdates({ force: true })).resolves.toMatchObject({ checked: 0, failed: 1, updated: [] });
     expect(update).toHaveBeenCalledWith(base.id, { lastCheckedAt: expect.any(Number) });

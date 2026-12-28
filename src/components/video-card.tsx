@@ -115,11 +115,13 @@ export function AggregatedCard({
   group,
   onOpen,
   sources,
+  watchlistAction,
 }: {
   group: AggregatedGroup;
   onOpen: (item: SearchResultItem) => void;
   /** 完整源配置：探测画质需要 source.url / source.detail，搜索结果里只带 sourceUrl */
   sources?: SourceConfig[];
+  watchlistAction?: React.ReactNode;
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
@@ -356,6 +358,7 @@ export function AggregatedCard({
         </div>
       </div>
 
+      {watchlistAction && <div className="flex justify-end border-t border-line px-2.5 py-1">{watchlistAction}</div>}
       {multi && expanded && (
         <div className="border-t border-line p-2.5 animate-fade-in">
           <p className="text-[10px] text-faint mb-1.5">选择来源播放</p>

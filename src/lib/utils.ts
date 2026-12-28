@@ -103,6 +103,7 @@ export function buildWatchUrl(params: {
   detail?: string;
   bookmark?: number;
   position?: number;
+  switchAt?: number;
 }): string {
   const sp = new URLSearchParams();
   sp.set('source', params.sourceKey);
@@ -114,5 +115,6 @@ export function buildWatchUrl(params: {
   if (params.detail) sp.set('detail', params.detail);
   if (params.bookmark !== undefined) sp.set('bookmark', String(params.bookmark));
   if (params.position !== undefined) sp.set('position', String(params.position));
+  if (params.switchAt !== undefined) sp.set('switchAt', String(params.switchAt));
   return `/watch?${sp.toString()}`;
 }

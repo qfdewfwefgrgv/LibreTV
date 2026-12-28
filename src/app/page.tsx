@@ -3,6 +3,8 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
+import { useLiveQuery } from 'dexie-react-hooks';
+import Link from 'next/link';
 import { Header } from '@/components/header';
 import { LocalLibraryRow, RecommendSection } from '@/components/douban-section';
 import { ForYouRow } from '@/components/for-you';
@@ -25,6 +27,10 @@ import { EmptyState, ErrorState } from '@/components/states';
 import { Icon } from '@/components/icon';
 import { SiteFooter } from '@/components/site-footer';
 import { recordMemory } from '@/lib/user-memory';
+import { useAuth } from '@/components/auth';
+import { downloadAccountId } from '@/lib/download-storage';
+import { addToWatchlist, listWatchlist } from '@/lib/watchlist-store';
+import { watchlistItemId } from '@/lib/watchlist';
 
 /**
  * 首页：搜索（URL ?s= 驱动，可后退/分享）+ 豆瓣推荐。
@@ -46,7 +52,11 @@ function HomeContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { toast } = useToast();
+  const { verified, user } = useAuth();
+  const watchlistOwner = downloadAccountId(verified, user);
   const urlQuery = (searchParams.get('s') || '').trim().slice(0, 100);
+  const watchlist = useLiveQuery(() => urlQuery && watchlistOwner ? listWatchlist(watchlistOwner) : [], [Boolean(urlQuery), watchlistOwner]);
+  const savedForLater = new Set(watchlist?.filter((item) => item.ownerId === watchlistOwner).map((item) => item.itemId));
   // 顶部分类菜单通过 URL 参数驱动推荐区（电影/剧集 + 标签）
   const catParam = searchParams.get('cat');
   const tagParam = searchParams.get('tag') || undefined;
@@ -516,17 +526,39 @@ function HomeContent() {
             {groups.length > 0 ? (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
-                  {visibleGroups.map((group, i) => (
-                    // 外层只负责入场错峰：动画的 fill 模式会锁住 transform，
-                    // 直接挂在卡片上会让它的悬停上浮失效
-                    <div
-                      key={group.key}
-                      className="anim-rise"
-                      style={{ animationDelay: `${Math.min(i, 12) * 35}ms` }}
-                    >
-                      <AggregatedCard group={group} sources={selectedSources} onOpen={(item) => setDetailItem(item)} />
-                    </div>
-                  ))}
+                  {visibleGroups.map((group, i) => {
+                    const item = group.items[0];
+                    const saved = group.items.some((entry) => savedForLater.has(watchlistItemId(entry)));
+                    const source = selectedSources.find((entry) => entry.key === item.sourceKey);
+                    const add = async () => {
+                      if (!watchlistOwner) return;
+                      try {
+                        const result = await addToWatchlist(watchlistOwner, {
+                          sourceKey: item.sourceKey, vodId: item.vodId, title: group.name,
+                          sourceUrl: source?.url ?? item.sourceUrl, detail: source?.detail,
+                        });
+                        if (result === 'added') toast('已加入稍后再看', 'success');
+                        else if (result !== 'exists') toast(result === 'limit' ? '待看清单已满' : '无法保存这部影片', 'warning');
+                      } catch {
+                        toast('未能保存影片，请重试', 'error');
+                      }
+                    };
+                    return (
+                      // 外层负责入场动画，卡片自身保留悬停效果。
+                      <div
+                        key={group.key}
+                        className="anim-rise"
+                        style={{ animationDelay: `${Math.min(i, 12) * 35}ms` }}
+                      >
+                        <AggregatedCard group={group} sources={selectedSources} onOpen={setDetailItem}
+                          watchlistAction={watchlistOwner && (saved ? (
+                            <Link href="/downloads?tab=watchlist" className="btn-ghost btn-sm text-accent">已加入稍后再看</Link>
+                          ) : (
+                            <button type="button" className="btn-ghost btn-sm" onClick={() => void add()}>稍后再看</button>
+                          ))} />
+                      </div>
+                    );
+                  })}
                 </div>
                 {groups.length > visibleCount && (
                   <div className="flex justify-center mt-4">

@@ -250,7 +250,7 @@ export const api = {
 
   /** 账号云同步：提交本地全量快照，服务端 LWW 合并后返回合并结果 */
   syncPush: (changes: SyncChange[], userId: string) =>
-    request<{ success: boolean; rows: SyncRow[]; bookmarkSync?: boolean; error?: string }>('/api/sync', {
+    request<{ success: boolean; rows: SyncRow[]; bookmarkSync?: boolean; watchlistSync?: boolean; error?: string }>('/api/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ changes, userId }),

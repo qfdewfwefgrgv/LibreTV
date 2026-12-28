@@ -25,6 +25,7 @@ import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
 import type { PlayerPositionControls } from '@/components/player-shell';
 import { WatchBookmarks } from '@/components/watch-bookmarks';
+import { LocalSubtitleControls } from '@/components/local-subtitle-controls';
 import { watchBookmarkKey } from '@/lib/watch-bookmarks';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
@@ -92,10 +93,14 @@ function WatchContent() {
   const bookmarkParam = searchParams.get('bookmark');
   const parsedBookmark = bookmarkParam && /^\d+$/.test(bookmarkParam) ? Number(bookmarkParam) : null;
   const bookmarkStart = parsedBookmark !== null && Number.isSafeInteger(parsedBookmark) ? parsedBookmark : undefined;
+  const switchAt = searchParams.get('switchAt');
+  const switchSeconds = switchAt === null ? NaN : Number(switchAt);
+  const switchStart = Number.isFinite(switchSeconds) && switchSeconds >= 0 ? switchSeconds : undefined;
   const indexParam = parseInt(searchParams.get('index') || '0', 10) || 0;
 
   const [reversed, setReversed] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
+  const [localSubtitle, setLocalSubtitle] = useState<{ episode: string; vtt: string }>();
   const [downloadRequest, setDownloadRequest] = useState<AddDownloadPayload | null>(null);
   const [batchScope, setBatchScope] = useState<string | null>(null);
   const [batchSelection, setBatchSelection] = useState<number[]>([]);
@@ -176,6 +181,8 @@ function WatchContent() {
     setWatchProgress({ position: 0, duration: 0, percent: 0 });
   }, [currentUrl, sourceKey, vodId, currentIndex]);
   const bookmarkOwner = verified && user?.role !== 'guest' ? user?.sub : undefined;
+  const subtitleEpisode = JSON.stringify([sourceKey, vodId, currentIndex, currentUrl]);
+  useEffect(() => { setLocalSubtitle(undefined); }, [subtitleEpisode]);
   const bookmarkKey = bookmarkOwner && sourceKey && vodId && episodes[currentIndex]
     ? watchBookmarkKey(bookmarkOwner, sourceKey, vodId, currentIndex) : null;
 
@@ -185,6 +192,7 @@ function WatchContent() {
       sp.set('index', String(index));
       sp.set('url', episodes[index] || directUrl);
       sp.delete('position');
+      sp.delete('switchAt');
       sp.delete('bookmark');
       router.replace(`/watch?${sp.toString()}`, { scroll: false });
     },
@@ -498,7 +506,7 @@ function WatchContent() {
             <h1 className="text-sm font-medium text-content truncate">{videoTitle}</h1>
             <p className="text-xs text-faint truncate">
               {source.name}
-              {episodes.length > 0 && ` · 第 ${currentIndex + 1}/${episodes.length} 集`}
+              {episodes.length > 0 && ` · ${detailQuery.data?.episodeLabels?.[currentIndex] || `第 ${currentIndex + 1}/${episodes.length} 集`}`}
             </p>
           </div>
           <div className="watch-head-actions ml-auto hidden sm:flex items-center gap-2 shrink-0">
@@ -543,6 +551,8 @@ function WatchContent() {
                   onPause={handleProgress}
                   positionControlsRef={positionControlsRef}
                   bookmarkStart={bookmarkStart}
+                  switchStart={switchStart}
+                  localSubtitle={localSubtitle?.episode === subtitleEpisode ? localSubtitle.vtt : undefined}
                   onEnded={handleEnded}
                   onQuality={(height) => {
                     // 播放实测是最权威的画质来源，回写后搜索列表里该「源 + 影片」直接显示
@@ -572,6 +582,10 @@ function WatchContent() {
             {/* 手机端操作：下载本集 / 收藏 / 下载管理 / 切换资源，避免挤在顶栏。
                 下载管理必须常驻一个显式入口：手机没有顶栏图标，底栏在播放页又整条隐藏，
                 抽屉关掉后此前没有任何地方能再打开它看进度 */}
+            {currentUrl && (
+              <LocalSubtitleControls key={subtitleEpisode} onChange={(vtt) =>
+                setLocalSubtitle(vtt ? { episode: subtitleEpisode, vtt } : undefined)} />
+            )}
             <div className="watch-mobile-actions sm:hidden grid grid-cols-2 gap-2 mt-3">
               {verified && (
                 <button className="btn-ghost btn-sm justify-center whitespace-nowrap" style={{ minHeight: 36 }} onClick={handleDownloadClick}>
@@ -957,6 +971,7 @@ function WatchContent() {
                   <EpisodeButton
                     key={realIndex}
                     index={realIndex}
+                    label={detailQuery.data?.episodeLabels?.[realIndex]}
                     active={!selectingEpisodes && realIndex === currentIndex}
                     selected={selectingEpisodes ? selectedIndices.has(realIndex) : undefined}
                     disabled={selectingEpisodes && !episodes[realIndex]}
@@ -1000,10 +1015,14 @@ function WatchContent() {
 
       {switchOpen && (
         <SwitchSourceModal
+          key={JSON.stringify([sourceKey, vodId, currentIndex])}
           currentTitle={videoTitle}
+          currentYear={detailQuery.data?.videoInfo?.year}
           currentSourceKey={sourceKey}
           currentVodId={vodId}
           currentIndex={currentIndex}
+          currentEpisodeLabel={detailQuery.data?.episodeLabels?.[currentIndex]}
+          getPosition={() => positionControlsRef.current?.getPosition() ?? watchProgress.position}
           onClose={() => setSwitchOpen(false)}
         />
       )}
@@ -1012,8 +1031,9 @@ function WatchContent() {
 }
 
 /** 集数按钮：激活时自动滚动进可视区（长剧列表） */
-function EpisodeButton({ index, active, selected, disabled, onClick }: {
+function EpisodeButton({ index, label, active, selected, disabled, onClick }: {
   index: number;
+  label?: string;
   active: boolean;
   selected?: boolean;
   disabled?: boolean;
@@ -1030,12 +1050,13 @@ function EpisodeButton({ index, active, selected, disabled, onClick }: {
       ref={ref}
       type="button"
       className={cn('btn btn-sm !px-1', active || selected ? 'episode-active' : 'btn-ghost')}
-      aria-label={selected === undefined ? undefined : `第 ${index + 1} 集`}
+      aria-label={label || (selected === undefined ? undefined : `第 ${index + 1} 集`)}
+      title={label || undefined}
       aria-pressed={selected}
       disabled={disabled}
       onClick={onClick}
     >
-      {index + 1}
+      {label ? <span className="truncate">{label}</span> : index + 1}
     </button>
   );
 }

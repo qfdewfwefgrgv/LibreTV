@@ -139,4 +139,37 @@ describe('/api/sync', () => {
     const other = await (await push({ userId: 'another-account', changes: [] }, cookieFor('user', 'another-account'))).json();
     expect(other.rows).toEqual([]);
   });
+
+  it('跨设备合并待看项目及排序，隔离账户并保留删除状态', async () => {
+    const userId = 'watchlist-owner';
+    const firstDevice = cookieFor('user', userId);
+    const secondDevice = cookieFor('user', userId);
+    const now = Date.now();
+    const first = {
+      kind: 'watchlist', itemId: JSON.stringify(['catalog', '01']),
+      data: JSON.stringify({ title: '一', order: 0 }), updatedAt: now,
+    };
+    const second = {
+      ...first, itemId: JSON.stringify(['catalog', '02']),
+      data: JSON.stringify({ title: '二', order: -1024 }), updatedAt: now + 1,
+    };
+    expect((await push({ changes: [first] }, firstDevice)).status).toBe(400);
+    expect((await push({ userId, changes: [first] }, firstDevice)).status).toBe(200);
+    const merged = await (await push({ userId, changes: [second] }, secondDevice)).json();
+    expect(merged.watchlistSync).toBe(true);
+    expect(merged.rows.map((row: { itemId: string }) => row.itemId)).toEqual([second.itemId, first.itemId]);
+
+    const changes = [
+      { ...first, data: JSON.stringify({ title: '一', order: -2048 }), updatedAt: now + 2 },
+      { ...second, deleted: true, updatedAt: now + 3 },
+      { ...second, itemId: 'invalid', updatedAt: now + 4 },
+    ];
+    await push({ userId, changes }, firstDevice);
+    const pulled = await (await push({ userId, changes: [second] }, secondDevice)).json();
+    expect(pulled.rows).toEqual([
+      expect.objectContaining({ itemId: second.itemId, deleted: true, data: '' }),
+      expect.objectContaining({ itemId: first.itemId, deleted: false, data: changes[0].data }),
+    ]);
+    expect((await (await push({ userId: 'different-owner', changes: [] }, cookieFor('user', 'different-owner'))).json()).rows).toEqual([]);
+  });
 });
