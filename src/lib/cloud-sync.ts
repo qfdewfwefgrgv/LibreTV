@@ -15,7 +15,7 @@ import { SYNC_TOMBSTONE_TTL_MS, type SyncChange, type SyncKind, type SyncRow } f
 import { WATCH_SKIP_CHANGED_EVENT, WATCH_SKIP_STORAGE_KEY } from './watch-skip';
 import { USER_MEMORY_CHANGED_EVENT, USER_MEMORY_STORAGE_KEY } from './user-memory';
 import { applyBookmarkRows, BOOKMARK_CHANGED_EVENT, BOOKMARK_SYNC_BATCH, collectBookmarkSnapshot } from './watch-bookmark-store';
-import { applyWatchlistRows, collectWatchlistSnapshot, WATCHLIST_SYNC_BATCH } from './watchlist-store';
+import { applyWatchlistRows, collectWatchlistSnapshot, WATCHLIST_CHANGED_EVENT, WATCHLIST_SYNC_BATCH } from './watchlist-store';
 
 /**
  * 账号云同步引擎：
@@ -595,6 +595,8 @@ export function startCloudSyncWatchers(): void {
     requestSync();
   });
   window.addEventListener(BOOKMARK_CHANGED_EVENT, () => requestSync());
+  // 待看清单只在本地操作时发出事件，远端写入期间也需要安排后续同步。
+  window.addEventListener(WATCHLIST_CHANGED_EVENT, () => requestSync());
 
   window.addEventListener(WATCH_SKIP_CHANGED_EVENT, () => {
     if (applyingRemote) return;

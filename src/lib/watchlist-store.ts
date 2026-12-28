@@ -1,4 +1,4 @@
-import { db, LOCAL_DATA_CHANGED_EVENT } from './db';
+import { db } from './db';
 import { SYNC_LIMITS, type SyncChange, type SyncRow } from './sync-types';
 import {
   compareWatchlistItems, parseWatchlistDetails, parseWatchlistItemId, watchlistItemId, watchlistKey,
@@ -6,10 +6,11 @@ import {
 } from './watchlist';
 
 export const WATCHLIST_SYNC_BATCH = 100;
+export const WATCHLIST_CHANGED_EVENT = 'libretv:watchlist-changed';
 const ORDER_STEP = 1024;
 
 function notifyWatchlistChanged() {
-  if (typeof window !== 'undefined') window.dispatchEvent(new Event(LOCAL_DATA_CHANGED_EVENT));
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(WATCHLIST_CHANGED_EVENT));
 }
 
 export async function listWatchlist(ownerId: string): Promise<WatchlistItem[]> {
