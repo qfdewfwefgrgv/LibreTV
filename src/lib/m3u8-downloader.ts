@@ -128,8 +128,8 @@ export interface DownloadProgress {
  */
 const DL_CHUNK_ORIGIN = 'https://dl.libretv.local';
 
-function dlChunkKey(taskId: string, index: number): string {
-  return `${DL_CHUNK_ORIGIN}/${encodeURIComponent(taskId)}/${index}`;
+function dlChunkKey(taskId: string, index: number, rendition = ''): string {
+  return `${DL_CHUNK_ORIGIN}/${encodeURIComponent(taskId)}/${rendition}${index}`;
 }
 
 /**
@@ -364,6 +364,7 @@ export interface DownloadJobOptions {
   title: string;
   format: 'TS' | 'MP4';
   variant?: DownloadVariant;
+  preferredHeight?: number;
   estimatedBytes?: number;
   concurrency?: number;
   signal: AbortSignal;
@@ -442,8 +443,8 @@ async function runStreamingJob(ctx: {
   let nextToWrite = 1;
   let completed = 0;
   let firstError: unknown;
-  let writeWaiters: Array<() => void> = [];
-  let fetchWaiters: Array<() => void> = [];
+  const writeWaiters: Array<() => void> = [];
+  const fetchWaiters: Array<() => void> = [];
 
   const wakeWriters = () => {
     const list = writeWaiters.splice(0);
@@ -751,6 +752,7 @@ async function downloadWithSignal(opts: DownloadJobOptions, hardStop: AbortContr
   // /api/proxy 再试一次——与播放器 player-shell 的代理回退一致，用户不必先去
   // 设置里手动打开「下载中转」。显式开了中转或地址已是代理形态则直接用代理。
   const candidates = downloadCandidates(url, opts.proxy);
+  const parseOptions = { signal: jobSignal, variant: opts.variant, preferAtMost: opts.preferredHeight !== undefined };
 
   let parsed: ParsedPlaylist | undefined;
   let playlistUrl = url;
@@ -796,7 +798,7 @@ async function downloadWithSignal(opts: DownloadJobOptions, hardStop: AbortContr
     // 探测返回的播放列表文本不再需要（parseM3u8Playlist 会自行拉取并解析 master 变体）
     try { await probe.body?.cancel(); } catch { /* 忽略 */ }
     try {
-      const candidate = await parseM3u8Playlist(cand, 0, undefined, { signal: jobSignal, variant: opts.variant });
+      const candidate = await parseM3u8Playlist(cand, 0, opts.preferredHeight || undefined, parseOptions);
       if (opts.variant && !candidate.variants?.length) throw new Error('所选清晰度已不可用，请重新选择');
       parsed = candidate;
       playlistUrl = cand;
@@ -812,8 +814,10 @@ async function downloadWithSignal(opts: DownloadJobOptions, hardStop: AbortContr
   if (parsed.byterange) throw new Error('该集使用 BYTERANGE 分片，暂不支持下载');
 
   const total = parsed.segments.length;
+  const batchVariant = opts.preferredHeight !== undefined ? parsed.selectedVariant : undefined;
+  const estimatedBytes = opts.estimatedBytes ?? Math.round((batchVariant?.bandwidth ?? 0) * parsed.totalDuration / 8);
   report(0, total, 'downloading');
-  await target.prepare?.(opts.estimatedBytes ?? 0);
+  await target.prepare?.(estimatedBytes);
 
   // —— AES key 预取 ——
   let aesKey: ArrayBuffer | undefined;
@@ -845,7 +849,8 @@ async function downloadWithSignal(opts: DownloadJobOptions, hardStop: AbortContr
 
   // —— 并发下载分片（Cache Storage 断点） ——
   const cache = await caches.open(DL_CACHE_NAME);
-  const chunkKey = (index: number) => dlChunkKey(taskId, index);
+  const rendition = batchVariant ? `${batchVariant.height}-${batchVariant.bandwidth}/` : '';
+  const chunkKey = (index: number) => dlChunkKey(taskId, index, rendition);
   let cursor = 0;
   // 恢复：统计已有分片数作为起点
   let current = 0;
@@ -883,8 +888,11 @@ async function downloadWithSignal(opts: DownloadJobOptions, hardStop: AbortContr
   /** 用同一播放列表地址重解析一次，拿到新签名的分片地址；分片数不一致时保守放弃 */
   const refreshPlaylist = async (): Promise<boolean> => {
     try {
-      const next = await parseM3u8Playlist(playlistUrl, 0, undefined, { signal: jobSignal, variant: opts.variant });
-      if (opts.variant && !next.variants?.length) return false;
+      const next = await parseM3u8Playlist(playlistUrl, 0, opts.preferredHeight || undefined, {
+        ...parseOptions, variant: batchVariant ?? opts.variant,
+      });
+      if ((batchVariant || opts.variant) && !next.selectedVariant) return false;
+      if (opts.preferredHeight !== undefined && !batchVariant && next.selectedVariant) return false;
       if (next.segments.length !== total) return false;
       playlist.segments = next.segments;
       if (next.aesConf && playlist.aesConf) playlist.aesConf = next.aesConf;

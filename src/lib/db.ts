@@ -78,6 +78,8 @@ export interface DownloadTaskEntry {
   title: string;
   episode?: DownloadEpisode;
   variant?: DownloadVariant;
+  /** 批量任务的清晰度偏好，0 表示自动选档。 */
+  preferredHeight?: number;
   estimatedBytes?: number;
   /** 输出格式 */
   format: 'TS' | 'MP4';

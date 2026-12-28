@@ -18,8 +18,8 @@ const PlayerShell = dynamic(() => import('@/components/player-shell').then((m) =
 import { EmptyState, LoadingState, Spinner } from '@/components/states';
 import { DoubanCard } from '@/components/video-card';
 import { SwitchSourceModal } from '@/components/switch-source';
-import { enqueueDownload, requestShowDownloadManager, type AddDownloadPayload } from '@/components/download-manager';
-import { DownloadOptionsDialog } from '@/components/download-options-dialog';
+import { enqueueDownload, enqueueDownloadBatch, requestShowDownloadManager, type AddDownloadPayload } from '@/components/download-manager';
+import { BatchDownloadOptionsDialog, DownloadOptionsDialog } from '@/components/download-options-dialog';
 import { useAuth } from '@/components/auth';
 import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
@@ -65,6 +65,7 @@ import {
   type SleepTimerState,
 } from '@/lib/sleep-timer';
 import { recordMemory } from '@/lib/user-memory';
+import { downloadAccountId } from '@/lib/download-storage';
 
 /**
  * 播放页（唯一入口，替代旧版 watch.html → player.html 跳转链）。
@@ -96,6 +97,9 @@ function WatchContent() {
   const [reversed, setReversed] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
   const [downloadRequest, setDownloadRequest] = useState<AddDownloadPayload | null>(null);
+  const [batchScope, setBatchScope] = useState<string | null>(null);
+  const [batchSelection, setBatchSelection] = useState<number[]>([]);
+  const [batchOptionsOpen, setBatchOptionsOpen] = useState(false);
   const [skipPanelOpen, setSkipPanelOpen] = useState(false);
   const [skipPref, setSkipPref] = useState<WatchSkipPref>({ introSec: 0, outroSec: 0, updatedAt: 0 });
   const [sleepPanelOpen, setSleepPanelOpen] = useState(false);
@@ -127,6 +131,17 @@ function WatchContent() {
 
   const episodes = useMemo(() => detailQuery.data?.episodes ?? [], [detailQuery.data]);
   const videoTitle = titleParam || detailQuery.data?.videoInfo?.title || '未知视频';
+  const downloadOwner = downloadAccountId(verified, user);
+  const seriesDownloadId = source && vodId ? JSON.stringify([sourceKey, source.url, vodId]) : '';
+  const batchIdentity = downloadOwner && seriesDownloadId && episodes.length > 1
+    ? JSON.stringify([downloadOwner, seriesDownloadId]) : null;
+  const selectingEpisodes = Boolean(batchIdentity && batchScope === batchIdentity);
+
+  useEffect(() => {
+    setBatchScope(null);
+    setBatchSelection([]);
+    setBatchOptionsOpen(false);
+  }, [batchIdentity]);
 
   // 当前播放地址：优先取剧集列表中的当前集，其次直连 URL 参数
   const currentUrl = useMemo(() => {
@@ -375,6 +390,7 @@ function WatchContent() {
   }, [verified, favorited, vodId, detailQuery.data, sourceKey, currentIndex]);
 
   const orderedEpisodes = reversed ? [...episodes].map((_, i) => episodes.length - 1 - i) : episodes.map((_, i) => i);
+  const selectedIndices = new Set(batchSelection.filter((index) => Boolean(episodes[index])));
 
   // 「猜你喜欢」：按当前这部片的类型推一批同类型的豆瓣条目，换片看时那栏跟着变。
   // 类型从详情接口的 typeName/area 加片名关键词判断，判断不出就退回「热门」。
@@ -414,8 +430,8 @@ function WatchContent() {
       // 多集才带集数后缀；单集影片（含电影）文件名就是纯标题
       title: `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`,
       format: 'MP4',
-      episode: vodId && episodes.length > 1 ? {
-        id: JSON.stringify([sourceKey, source.url, vodId]),
+      episode: seriesDownloadId && episodes.length > 1 ? {
+        id: seriesDownloadId,
         title: videoTitle,
         index: currentIndex,
       } : undefined,
@@ -450,6 +466,27 @@ function WatchContent() {
           onStart={(option) => {
             enqueueDownload({ ...downloadRequest, ...option });
             setDownloadRequest(null);
+          }}
+        />
+      )}
+      {selectingEpisodes && batchOptionsOpen && downloadOwner && selectedIndices.size > 0 && (
+        <BatchDownloadOptionsDialog
+          count={selectedIndices.size}
+          onClose={() => setBatchOptionsOpen(false)}
+          onStart={(preferredHeight, destination) => {
+            enqueueDownloadBatch({
+              ownerId: downloadOwner,
+              destination,
+              preferredHeight,
+              episodes: [...selectedIndices].sort((a, b) => a - b).map((index) => ({
+                url: episodes[index],
+                title: `${videoTitle} 第${index + 1}集`,
+                episode: { id: seriesDownloadId, title: videoTitle, index },
+              })),
+            });
+            setBatchOptionsOpen(false);
+            setBatchScope(null);
+            setBatchSelection([]);
           }}
         />
       )}
@@ -870,6 +907,44 @@ function WatchContent() {
                 </button>
               )}
             </div>
+            {batchIdentity && (
+              <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                {selectingEpisodes ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={() => setBatchSelection(orderedEpisodes.filter((index) => Boolean(episodes[index])))}
+                    >
+                      全选
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={() => {
+                        setBatchScope(null);
+                        setBatchSelection([]);
+                      }}
+                    >
+                      取消选择
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary btn-sm"
+                      disabled={selectedIndices.size === 0}
+                      onClick={() => setBatchOptionsOpen(true)}
+                    >
+                      下载所选（{selectedIndices.size}）
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="btn-ghost btn-sm" onClick={() => setBatchScope(batchIdentity)}>
+                    <Icon name="download" className="h-3.5 w-3.5" />
+                    批量下载
+                  </button>
+                )}
+              </div>
+            )}
             {episodes.length === 0 ? (
               detailQuery.isLoading ? (
                 <LoadingState />
@@ -882,8 +957,15 @@ function WatchContent() {
                   <EpisodeButton
                     key={realIndex}
                     index={realIndex}
-                    active={realIndex === currentIndex}
-                    onClick={() => goEpisode(realIndex)}
+                    active={!selectingEpisodes && realIndex === currentIndex}
+                    selected={selectingEpisodes ? selectedIndices.has(realIndex) : undefined}
+                    disabled={selectingEpisodes && !episodes[realIndex]}
+                    onClick={() => {
+                      if (!selectingEpisodes) goEpisode(realIndex);
+                      else setBatchSelection((previous) => previous.includes(realIndex)
+                        ? previous.filter((index) => index !== realIndex)
+                        : [...previous, realIndex]);
+                    }}
                   />
                 ))}
               </div>
@@ -930,7 +1012,13 @@ function WatchContent() {
 }
 
 /** 集数按钮：激活时自动滚动进可视区（长剧列表） */
-function EpisodeButton({ index, active, onClick }: { index: number; active: boolean; onClick: () => void }) {
+function EpisodeButton({ index, active, selected, disabled, onClick }: {
+  index: number;
+  active: boolean;
+  selected?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
   const ref = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -940,7 +1028,11 @@ function EpisodeButton({ index, active, onClick }: { index: number; active: bool
   return (
     <button
       ref={ref}
-      className={cn('btn btn-sm !px-1', active ? 'episode-active' : 'btn-ghost')}
+      type="button"
+      className={cn('btn btn-sm !px-1', active || selected ? 'episode-active' : 'btn-ghost')}
+      aria-label={selected === undefined ? undefined : `第 ${index + 1} 集`}
+      aria-pressed={selected}
+      disabled={disabled}
       onClick={onClick}
     >
       {index + 1}

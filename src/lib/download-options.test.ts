@@ -41,3 +41,18 @@ it('uses the declared size for a direct video', async () => {
   expect(await inspectDownload('https://video.example/movie.mp4', false, new AbortController().signal))
     .toEqual([{ estimatedBytes: 123456 }]);
 });
+
+it.each([
+  [720, 720, 'high'],
+  [540, 360, 'low'],
+  [240, 360, 'low'],
+  [1080, 720, 'high'],
+])('uses the closest available download rendition for a %ip preference', async (height, expected, path) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(url === master
+    ? manifest
+    : '#EXTM3U\n#EXTINF:5,\nsegment.ts\n#EXT-X-ENDLIST', { headers: mime })));
+
+  const parsed = await parseM3u8Playlist(master, 0, height, { preferAtMost: true });
+  expect(parsed.selectedVariant?.height).toBe(expected);
+  expect(parsed.segments[0].url).toBe(`https://video.example/${path}/segment.ts`);
+});

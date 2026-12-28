@@ -9,7 +9,8 @@ import { useAuth } from './auth';
 import { downloadAccountId, taskIsVisible } from '@/lib/download-storage';
 import {
   DOWNLOAD_HEARTBEAT_MS, canRecoverDownload, changeDownloadTask, discardAbandonedDownload,
-  downloadLeaseUntil, updateDownloadRun, withDownloadTaskLock,
+  downloadLeaseUntil, queueEpisodeDownloads, updateDownloadRun, withDownloadTaskLock,
+  type BatchDownloadEpisode,
 } from '@/lib/download-queue';
 import {
   completeAppDownload,
@@ -57,6 +58,7 @@ const MAX_CONCURRENT_DOWNLOADS = 3;
 /** 进度落库节流间隔：整集动辄上千分片，逐片「写库 + 全量查询 + setState」会把长任务页面拖垮 */
 const PROGRESS_PERSIST_INTERVAL_MS = 1000;
 const ADD_TASK_EVENT = 'libretv:add-download';
+const ADD_BATCH_EVENT = 'libretv:add-download-batch';
 const SHOW_MANAGER_EVENT = 'libretv:show-download-manager';
 export const DOWNLOADS_UPDATED_EVENT = 'libretv:downloads-updated';
 
@@ -65,6 +67,13 @@ export interface AddDownloadPayload extends DownloadOption {
   title: string;
   format?: 'TS' | 'MP4';
   episode?: DownloadEpisode;
+}
+
+interface AddDownloadBatchPayload {
+  episodes: BatchDownloadEpisode[];
+  ownerId: string;
+  destination: 'app' | 'browser';
+  preferredHeight: number;
 }
 
 function formatBytes(bytes: number): string {
@@ -224,7 +233,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       refresh();
       await runDownloadJob({
         taskId: entry.id, url: entry.url, title: entry.title, format: entry.format,
-        variant: entry.variant, estimatedBytes: entry.estimatedBytes,
+        variant: entry.variant, preferredHeight: entry.preferredHeight, estimatedBytes: entry.estimatedBytes,
         signal: abort.signal, pause, proxy, onProgress, target,
         handOffDirectFile: !isLibraryDirect && env === 'mobile' ? (url) => {
           if (abort.signal.aborted) return false;
@@ -354,6 +363,31 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     window.addEventListener(ADD_TASK_EVENT, onAdd);
     return () => window.removeEventListener(ADD_TASK_EVENT, onAdd);
   }, [buildMirror, openLogin, refresh, scheduleNext, toast]);
+
+  useEffect(() => {
+    const onAddBatch = (event: Event) => {
+      const detail = (event as CustomEvent<AddDownloadBatchPayload>).detail;
+      if (!detail?.episodes?.length || !detail.ownerId || detail.ownerId !== activeAccount.current) return;
+      const destination = detectSaveEnvironment() === 'app' ? 'app' : detail.destination;
+      const isCurrentAccount = () => detail.ownerId === activeAccount.current;
+      void queueEpisodeDownloads(detail.episodes, detail.ownerId, destination, detail.preferredHeight, isCurrentAccount)
+        .then(({ queued, skipped, failed }) => {
+          if (!isCurrentAccount()) return;
+          const summary = [
+            queued ? (destination === 'app' ? `已排队 ${queued} 集` : `待选择保存位置 ${queued} 集`) : '没有新增任务',
+            skipped ? `跳过 ${skipped} 集（已有文件或任务）` : '',
+            failed ? `${failed} 集可在下载管理中重试` : '',
+          ].filter(Boolean).join('，');
+          toast(summary, queued ? 'success' : 'info');
+          refresh();
+          requestShowDownloadManager();
+          if (queued && destination === 'app') scheduleNext();
+        })
+        .catch((error) => { if (isCurrentAccount()) toast(friendlyError(error), 'error'); });
+    };
+    window.addEventListener(ADD_BATCH_EVENT, onAddBatch);
+    return () => window.removeEventListener(ADD_BATCH_EVENT, onAddBatch);
+  }, [refresh, scheduleNext, toast]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -517,7 +551,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         <p className="text-xs text-faint">
           默认保存位置：
           {saveEnv === 'app' || !saveToDisk
-            ? '我的影库（免选路径，离线直播）'
+            ? '我的影库（免选路径，离线观看）'
             : saveEnv === 'desktop'
               ? '电脑磁盘（弹窗自选路径）'
               : '浏览器下载目录'}
@@ -544,10 +578,12 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         )}
         {visibleTasks.length === 0 && (
           <div className="py-10 text-center text-sm text-faint">
-            暂无下载任务。在播放页点击「下载本集」开始。
+            暂无下载任务。可在播放页下载本集，或在剧集列表中批量下载。
           </div>
         )}
         {visibleTasks.map((t) => {
+          const needsSaveTarget = t.status === 'paused' && t.destination === 'browser' &&
+            t.preferredHeight !== undefined && !running.current.has(t.id);
           const pct = t.total > 0 ? Math.min(100, Math.max(0, Math.round((t.finished / t.total) * 100))) : 0;
           const isByteMode = t.total > 100000;
           // 分片全部下完后进入合并/转封装阶段：finished===total 但任务还没到 completed
@@ -555,7 +591,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           const showBar =
             t.status === 'downloading' || t.status === 'paused' || t.status === 'completed' || t.status === 'error';
           const barPct = t.status === 'completed' ? 100 : pct;
-          const barText =
+          const barText = needsSaveTarget ? '请选择保存位置' :
             t.status === 'error'
               ? t.errorMsg || '下载中断'
               : t.status === 'completed'
@@ -578,7 +614,8 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
                   <p className="text-sm text-content truncate">{t.title}</p>
                   <p className="text-xs text-faint">
                     {t.format.toUpperCase()} ·{' '}
-                    {t.status === 'completed' && t.handedOff ? '已交给浏览器' : statusLabel[t.status]}
+                    {needsSaveTarget ? '待保存' : t.status === 'completed' && t.handedOff ? '已交给浏览器' : statusLabel[t.status]}
+                    {t.preferredHeight ? ` · 优先 ${t.preferredHeight}p` : ''}
                     {t.status === 'downloading' && t.total > 0 && !merging ? ` · ${pct}%` : ''}
                   </p>
                 </div>
@@ -598,7 +635,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
                       className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
                       onClick={() => void onPauseResume(t)}
                     >
-                      继续
+                      {t.status === 'error' ? '重试' : needsSaveTarget ? '选择保存位置' : '继续'}
                     </button>
                   )}
                   <button
@@ -653,6 +690,10 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
 /** 播放页等处调用：把一集加入下载队列（必须在用户手势内调用） */
 export function enqueueDownload(payload: AddDownloadPayload): void {
   window.dispatchEvent(new CustomEvent(ADD_TASK_EVENT, { detail: payload }));
+}
+
+export function enqueueDownloadBatch(payload: AddDownloadBatchPayload): void {
+  window.dispatchEvent(new CustomEvent(ADD_BATCH_EVENT, { detail: payload }));
 }
 
 /** header 等处调用：打开下载管理器 */
