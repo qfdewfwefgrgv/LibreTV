@@ -79,7 +79,12 @@ import {
 import {
   QUEST_CHAINS,
   advanceQuestStep,
+  questBoardAction,
+  questItems,
+  questStep,
   questStepHint,
+  type QuestAction,
+  type QuestDef,
   type QuestProgress,
 } from '@/components/jianghu/quests-ext';
 
@@ -638,6 +643,7 @@ type SaveData = {
   /** 同伴名册 */
   companions?: CompanionState;
   collectedSpots?: string[];
+  furthestChapter?: Chapter;
 };
 
 type PendingGiftReward = {
@@ -1111,6 +1117,9 @@ const INNERS: Inner[] = [
 
 const manualOf = (hero: Hero) => MANUALS.find((m) => m.id === hero.manualId) ?? null;
 const innerOf = (hero: Hero) => INNERS.find((i) => i.id === hero.innerId) ?? null;
+const improvesManual = (next: Manual, current: Manual | null) =>
+  !current || next.school !== current.school || GRADE_INDEX[next.grade] > GRADE_INDEX[current.grade] ||
+  (next.grade === current.grade && next.atk > current.atk);
 
 /** 已拜门派（没有则返回 null） */
 function sectOf(hero: Hero): Sect | null {
@@ -1252,22 +1261,7 @@ const SECT_INNER_COST = 120; // 120 贡献换 S 级内功
 
 // ──────────────────────────── 悬赏任务：除害 / 寻物 / 护送 ────────────────────────────
 
-type QuestKind = '除害' | '寻物' | '护送' | '链式';
-
-type Quest = {
-  id: string;
-  title: string;
-  kind: QuestKind;
-  scene: string;
-  desc: string;
-  minLevel: number;
-  enemy?: string;
-  difficulty?: number;
-  reward: { exp: number; silver: number; contribution?: number; items?: string[] };
-  steps?: { id: string; hint: string; action: string }[];
-  nextQuestId?: string;
-  tag?: string;
-};
+type Quest = QuestDef;
 
 const QUESTS: Quest[] = [
   {
@@ -1328,7 +1322,7 @@ const QUESTS: Quest[] = [
     reward: { exp: 220, silver: 140, contribution: 20, items: ['冰蚕手套'] },
   },
   // 多步链与主线支线
-  ...(ALL_CHAINS as unknown as Quest[]),
+  ...ALL_CHAINS,
 ];
 
 /** 福州挖宝奖池：原作中能锻造吸血的多为紫装 */
@@ -1531,6 +1525,7 @@ function makeHero(origin: Origin, school: SchoolKey): Hero {
 
 /** 读档兼容：补齐养成字段 */
 function normalizeHero(h: Hero): Hero {
+  const items = Array.isArray(h.items) ? h.items.filter((item) => typeof item === 'string') : [];
   const meridians = MERIDIANS.filter(({ key }) => h.meridians?.includes(key)).map(({ key }) => key);
   const lifeSkills = defaultLifeSkills();
   for (const key of Object.keys(lifeSkills) as (keyof LifeSkills)[]) {
@@ -1545,12 +1540,8 @@ function normalizeHero(h: Hero): Hero {
   }
   return {
     ...h,
-    items: Array.isArray(h.items) ? h.items.filter((item) => typeof item === 'string') : [],
-    equipped: {
-      weapon: typeof h.equipped?.weapon === 'string' ? h.equipped.weapon : null,
-      armor: typeof h.equipped?.armor === 'string' ? h.equipped.armor : null,
-      accessory: typeof h.equipped?.accessory === 'string' ? h.equipped.accessory : null,
-    },
+    items,
+    equipped: ownedEquipment(h.equipped, items),
     meridians,
     lifeSkills,
     forge,
@@ -1595,6 +1586,8 @@ export function parseJianghuSave(raw: string): SaveData | null {
       prison: normalizePrison(data.prison),
       companions: normalizeCompanions(data.companions),
       collectedSpots: Array.isArray(data.collectedSpots) ? data.collectedSpots.filter((id) => typeof id === 'string') : [],
+      furthestChapter: Math.max(NODES[data.nodeId].chapter,
+        data.furthestChapter && Object.hasOwn(CHAPTER_SHARDS, data.furthestChapter) ? data.furthestChapter : 1) as Chapter,
     };
   } catch {
     return null;
@@ -1643,6 +1636,14 @@ function randInt(min: number, max: number): number {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
+function ownedEquipment(equipped: Equipped | undefined, items: string[]): Equipped {
+  const owned = (slot: GearSlot) => {
+    const item = equipped?.[slot];
+    return typeof item === 'string' && GEAR[item]?.slot === slot && items.includes(item) ? item : null;
+  };
+  return { weapon: owned('weapon'), armor: owned('armor'), accessory: owned('accessory') };
+}
+
 /** 纯函数：所有属性增减、物品得失都经由这里，不直接改原对象 */
 function applyEffects(hero: Hero, effects?: Effects): Hero {
   if (!effects) return hero;
@@ -1663,6 +1664,7 @@ function applyEffects(hero: Hero, effects?: Effects): Hero {
     chivalry: clamp(hero.chivalry + (effects.chivalry ?? 0), 0, 100),
     silver: Math.max(0, hero.silver + (effects.silver ?? 0)),
     items,
+    equipped: ownedEquipment(hero.equipped, items),
   };
 }
 
@@ -1904,9 +1906,13 @@ export function JianghuGame() {
   const [endingKey, setEndingKey] = useState<EndingKey | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [showLog, setShowLog] = useState(false);
+  const [panelNotice, setPanelNotice] = useState<LogEntry | null>(null);
   const [videoOpen, setVideoOpen] = useState<{ src: string; title: string } | null>(null);
   const [worldOpen, setWorldOpen] = useState(false);
   const [collectedSpots, setCollectedSpots] = useState<string[]>([]);
+  const [furthestChapter, setFurthestChapter] = useState<Chapter>(1);
+  const [craftTier, setCraftTier] = useState(1);
+  const [openTier, setOpenTier] = useState(0);
 
   const [typedLen, setTypedLen] = useState(0);
   const [typingDone, setTypingDone] = useState(false);
@@ -2023,6 +2029,7 @@ export function JianghuGame() {
       prison,
       companions,
       collectedSpots,
+      furthestChapter,
     };
     try {
       window.localStorage.setItem(SAVE_KEY, JSON.stringify(data));
@@ -2031,7 +2038,7 @@ export function JianghuGame() {
       setSaveIssue('自动存档失败，请检查浏览器存储空间再继续。');
       recordDiagnostic('game-save-error', { feature: 'game', reason: 'storage' });
     }
-  }, [phase, hero, nodeId, cleared, battle, event, playerName, avatarKey, originKey, questProgress, activeQuestId, treasure, prison, companions, collectedSpots]);
+  }, [phase, hero, nodeId, cleared, battle, event, playerName, avatarKey, originKey, questProgress, activeQuestId, treasure, prison, companions, collectedSpots, furthestChapter]);
 
   // 走到结局即清档，避免读档回到结局前一幕
   useEffect(() => {
@@ -2049,7 +2056,10 @@ export function JianghuGame() {
     logSeq.current += 1;
     const entry: LogEntry = { id: logSeq.current, text, tone };
     setLogs((prev) => [...prev, entry].slice(-80));
+    if (panel) setPanelNotice(entry);
   };
+
+  useEffect(() => setPanelNotice(null), [panel]);
 
   // ——— 开局 ———
 
@@ -2086,6 +2096,7 @@ export function JianghuGame() {
     setPrison(defaultPrison());
     setCompanions(defaultCompanions());
     setCollectedSpots([]);
+    setFurthestChapter(1);
     setWorldOpen(false);
     setActiveQuestId(null);
     travelCount.current = 0;
@@ -2136,6 +2147,7 @@ export function JianghuGame() {
     setPrison(refreshDaily(saveData.prison ?? defaultPrison()));
     setCompanions(saveData.companions ?? defaultCompanions());
     setCollectedSpots(saveData.collectedSpots ?? []);
+    setFurthestChapter(saveData.furthestChapter ?? NODES[saveData.nodeId].chapter);
     setPhase('play');
     setEvent(null);
     setBattle(null);
@@ -2215,6 +2227,7 @@ export function JianghuGame() {
     const node = NODES[id];
     if (!node) return;
     setNodeId(id);
+    setFurthestChapter((previous) => node.chapter > previous ? node.chapter : previous);
     pushLog(`— ${node.title} —`, 'info');
     if (node.ending === 'judge') {
       setPhase('end');
@@ -2297,7 +2310,7 @@ export function JianghuGame() {
   const learnManual = (m: Manual) => {
     if (!hero) return;
     const cur = manualOf(hero);
-    if (cur && GRADE_INDEX[cur.grade] >= GRADE_INDEX[m.grade]) {
+    if (!improvesManual(m, cur)) {
       pushLog(`已习得同级或更高的${SCHOOLS[hero.school].name}秘籍，无需再学《${m.name}》`, 'lose');
       return;
     }
@@ -2347,6 +2360,10 @@ export function JianghuGame() {
       pushLog(`《${i.name}》为${sectName}心法，须先拜入${sectName}方能修习。`, 'lose');
       return;
     }
+    if (!manualGradeAllowed(hero.sectRank, i.grade)) {
+      pushLog('【内功】需先晋升门派身份，才能修习这部心法。', 'lose');
+      return;
+    }
     const need = GRADE_CONTRIB[i.grade];
     const have = hero.contribution ?? 0;
     if (have < need) {
@@ -2359,7 +2376,7 @@ export function JianghuGame() {
 
   /** 装备：同槽位自动替换 */
   const equipItem = (name: string) => {
-    if (!hero) return;
+    if (!hero?.items.includes(name)) return;
     const gear = GEAR[name];
     if (!gear) return;
     const prev = hero.equipped[gear.slot];
@@ -2485,7 +2502,7 @@ export function JianghuGame() {
   const claimSectManual = () => {
     if (!hero) return;
     const s = sectOf(hero);
-    if (!s) return;
+    if (!s || !manualGradeAllowed(hero.sectRank, 'S')) return;
     const target = MANUALS.find((m) => m.school === hero.school && m.grade === 'S');
     const cur = manualOf(hero);
     if (!target) return;
@@ -2505,7 +2522,7 @@ export function JianghuGame() {
   const claimSectInner = () => {
     if (!hero) return;
     const s = sectOf(hero);
-    if (!s) return;
+    if (!s || !manualGradeAllowed(hero.sectRank, 'S')) return;
     const target = INNERS.find((i) => i.grade === 'S');
     const cur = innerOf(hero);
     if (!target) return;
@@ -2524,6 +2541,11 @@ export function JianghuGame() {
 
   // ——— 悬赏任务：除害 / 护送打一场，寻物直接跑腿；链式按步骤推进 ———
 
+  const awardMapFragments = (amount: number) => {
+    setTreasure((previous) => ({ ...previous, shards: previous.shards + amount }));
+    pushLog('【藏宝图】获得 ' + amount + ' 点秘藏碎片。', 'win');
+  };
+
   const grantQuestReward = (q: Quest, base: Hero) => {
     let next = grantExp({ ...base, silver: base.silver + q.reward.silver }, q.reward.exp);
     if (q.reward.contribution) next = { ...next, contribution: (next.contribution ?? 0) + q.reward.contribution };
@@ -2535,8 +2557,9 @@ export function JianghuGame() {
       'win',
     );
     if (!cleared.includes(q.id)) setCleared((prev) => [...prev, q.id]);
+    if (!cleared.includes(q.id) && !questProgress[q.id]?.done) awardMapFragments(q.steps ? 20 : 10);
     setQuestProgress((prev) => ({ ...prev, [q.id]: { step: q.steps?.length ?? 0, done: true } }));
-    setActiveQuestId(q.nextQuestId ?? null);
+    if (q.steps) setActiveQuestId((current) => current === q.id ? q.nextQuestId ?? null : current);
     return gainWine(next, 2);
   };
 
@@ -2553,32 +2576,21 @@ export function JianghuGame() {
 
     // 链式任务
     if (q.steps?.length) {
-      const st = questProgress[q.id] ?? { step: 0 };
-      if (st.done) {
+      if (questProgress[q.id]?.done) {
         pushLog(`【悬赏·${q.title}】此链已完成。`, 'info');
         return;
       }
-      // 步骤已齐 → 领奖
-      if (st.step >= q.steps.length) {
-        // 交付类：消耗对应物品
-        if (q.id === 'q-fuzhou-chain') {
-          const purple = TREASURE_POOL.find((n) => hero.items.includes(n));
-          if (!purple) {
-            pushLog('【榕城三残图】交还需消耗一件紫装，行囊中暂无。', 'lose');
-            return;
-          }
-          setHero(grantQuestReward(q, applyEffects(hero, { removeItems: [purple] })));
-          return;
-        }
-        if (q.id === 'q-valley-herb') {
-          if (itemCount(hero, '草药') < 5) {
-            pushLog('【药王谷急采】草药不足 5 株。', 'lose');
-            return;
-          }
-          const rem = Array.from({ length: 5 }, () => '草药');
-          setHero(grantQuestReward(q, applyEffects(hero, { removeItems: rem })));
-          return;
-        }
+      const step = questStep(q, questProgress);
+      const handover = step?.handover ?? (!step ? q.steps.at(-1)?.handover : undefined);
+      const proof = step?.requires;
+      const removed = handover ? questItems(handover, hero.items, Object.values(hero.equipped)) : [];
+      if (!removed || (proof && !questItems(proof, hero.items))) {
+        const required = !removed ? handover : proof;
+        if (required) pushLog('【悬赏】需要 ' + required.count + ' 件指定物品：' + required.names.join('、'), 'lose');
+        return;
+      }
+      const lastStep = (questProgress[q.id]?.step ?? 0) === q.steps.length - 1;
+      if (!step || (['deliver', 'talk'].includes(step.action) && lastStep)) {
         if (q.id === 'q-shandao') {
           const r = recruitCompanion(companions, 'shen-qingyi');
           if (r.recruited) {
@@ -2586,17 +2598,23 @@ export function JianghuGame() {
             pushLog(`【同伴】${r.name} 抱拳道：「这条命是你救的，往后我随你走。」`, 'win');
           }
         }
-        setHero(grantQuestReward(q, hero));
+        setHero(grantQuestReward(q, applyEffects(hero, { removeItems: removed })));
         return;
       }
-      const step = q.steps[st.step];
       setActiveQuestId(q.id);
+      if (step.action === 'talk' || step.action === 'deliver') {
+        const result = advanceQuestStep(questProgress, q.id, step.action, ALL_CHAINS);
+        setQuestProgress(result.progress);
+        if (result.message) pushLog(result.message, 'event');
+        return;
+      }
       if (step.action === 'fight' && q.enemy) {
         setPanel(null);
         startBattle({ enemy: q.enemy, difficulty: q.difficulty ?? 10, win: nodeId, lose: nodeId, quest: q.id });
         return;
       }
-      pushLog(`【悬赏·${q.title}】已接取。${questStepHint(q as never, questProgress)}`, 'event');
+      if ((step.action === 'forge' || step.action === 'brew') && activeQuestId === q.id) setPanel('bag');
+      pushLog(`【悬赏·${q.title}】已追踪。${questStepHint(q, questProgress)}`, 'event');
       return;
     }
 
@@ -2614,12 +2632,12 @@ export function JianghuGame() {
     startBattle({ enemy: q.enemy, difficulty: q.difficulty ?? 10, win: nodeId, lose: nodeId, quest: q.id });
   };
 
-  const bumpQuest = (action: 'explore' | 'fight' | 'deliver' | 'craft' | 'talk') => {
-    const id = activeQuestId;
+  const bumpQuest = (actions: QuestAction[], id = activeQuestId) => {
     if (!id) return;
     const q = QUESTS.find((x) => x.id === id);
-    if (!q?.steps) return;
-    const result = advanceQuestStep(questProgress, id, action, ALL_CHAINS);
+    const step = q && questStep(q, questProgress);
+    if (!step || !actions.includes(step.action)) return;
+    const result = advanceQuestStep(questProgress, id, step.action, ALL_CHAINS);
     setQuestProgress(result.progress);
     if (result.message) pushLog(result.message, 'event');
   };
@@ -2661,6 +2679,7 @@ export function JianghuGame() {
 
   // ——— 藏宝图 ———
   const claimTreasureChapter = (chapter: number) => {
+    if (chapter > furthestChapter) return;
     const r = claimChapterShards(treasure, chapter);
     if (r.gained === 0) { pushLog(r.message, 'lose'); return; }
     setTreasure(r.state);
@@ -2668,7 +2687,7 @@ export function JianghuGame() {
   };
 
   const craftTreasureMaps = () => {
-    const r = craftMaps(treasure);
+    const r = craftMaps(treasure, craftTier);
     if (r.made === 0) { pushLog('【藏宝图】碎片不足，凑满 100 微单位才能拼出一张。', 'lose'); return; }
     setTreasure(r.state);
     pushLog(`【藏宝图】碎片拼合，得到 ${r.made} 张藏宝图。`, 'win');
@@ -2677,16 +2696,14 @@ export function JianghuGame() {
   const openTreasureMap = () => {
     if (!hero) return;
     const skills = hero.lifeSkills ?? defaultLifeSkills();
-    const r = openTreasure(treasure, hero.level, skills as unknown as Record<string, { level: number }>);
+    const r = openTreasure(treasure, hero.level, skills, treasure.maps.includes(openTier) ? openTier : treasure.maps[0]);
     if (!r.ok) { pushLog(r.message, 'lose'); return; }
     setTreasure(r.state);
     const rw = r.rewards!;
-    let next = applyEffects(hero, { items: rw.items });
-    next = { ...next, exp: next.exp, silver: next.silver + rw.silver };
+    const next = grantExp(applyEffects(hero, { items: rw.items, silver: rw.silver }), rw.exp);
     setHero(gainWine(next, 1));
     pushLog(r.message, 'win');
     pushLog(`【宝藏】经验 +${rw.exp} · 银两 +${rw.silver} · ${rw.items.join('、')}`, 'win');
-    bumpQuest('deliver');
   };
 
   const exploreHerbs = () => {
@@ -2704,7 +2721,7 @@ export function JianghuGame() {
     if (lucky) next = applyEffects(next, { items: ['金创药'] });
     pushLog(`【探索·采药 Lv.${lv}】采得草药 ${herbs} 株${lucky ? '，还顺手挖到一瓶金创药' : ''}。`, 'win');
     setHero(gainWine(next, 1));
-    bumpQuest('explore');
+    bumpQuest(['gather']);
   };
 
   const exploreTreasure = () => {
@@ -2721,21 +2738,21 @@ export function JianghuGame() {
     };
     const roll = Math.random();
     const mineLv = skills.mine.level;
+    const actions: QuestAction[] = ['explore'];
     if (roll < 0.4 + mineLv * 0.02) {
       next = applyEffects(next, { items: ['藏宝图碎片'] });
       pushLog('【探索·打探】酒肆里有人说漏了嘴，你拾得一片藏宝残图。', 'win');
     } else if (roll < 0.75) {
       const ores = 1 + (mineLv >= 5 ? 1 : 0);
       next = applyEffects(next, { items: Array.from({ length: ores }, () => '矿石') });
+      actions.push('mine');
       pushLog(`【探索·挖矿 Lv.${mineLv}】收得矿石 ×${ores}。`, 'info');
     } else {
       next = grantExp({ ...next, silver: next.silver + 25 }, 8);
       pushLog('【探索·打探】没打听到宝藏，倒接了个跑腿活，挣得 25 两。', 'info');
     }
-    // 破庙场景探索推进「血书真伪」问老者
-    if (NODE_SCENE[nodeId] === 'temple') bumpQuest('talk');
     setHero(gainWine(next, 1));
-    bumpQuest('explore');
+    bumpQuest(actions);
   };
 
   const digTreasure = () => {
@@ -2762,7 +2779,7 @@ export function JianghuGame() {
       'win',
     );
     setHero(gainWine(next, 1));
-    bumpQuest('explore');
+    bumpQuest(['dig']);
   };
 
   const craftMed = (name: string) => {
@@ -2781,7 +2798,6 @@ export function JianghuGame() {
     if (Math.random() > chance) {
       pushLog(`【炼丹】丹炉炸烟，${recipe.herbs} 株草药化作一缕青烟（成功率 ${Math.round(chance * 100)}%）。`, 'lose');
       setHero(next);
-      bumpQuest('craft');
       return;
     }
     if (name === '剑意丸') {
@@ -2795,7 +2811,7 @@ export function JianghuGame() {
       pushLog(`【炼丹】${recipe.herbs} 株草药炼成一剂${name}。`, 'win');
     }
     setHero(next);
-    bumpQuest('craft');
+    bumpQuest(['brew']);
   };
 
   /** 锻造：消耗矿石+银两，强化全局词条 */
@@ -2832,6 +2848,7 @@ export function JianghuGame() {
     );
     pushLog(`【锻造】锤声落定：${tip}（累计 暴${forge.crit}/吸${forge.lifesteal}/速${forge.speed}/力${forge.power}）。`, 'win');
     setHero(next);
+    bumpQuest(['forge']);
   };
 
   /** 点亮经脉穴位 */
@@ -3307,6 +3324,7 @@ export function JianghuGame() {
         const r = recordVictory(prison, combat.prison);
         setPrison(r.state);
         pushLog(r.message, r.granted ? 'win' : 'event');
+        if (r.granted) awardMapFragments(5);
         setBattle(null);
         setHero(gainWine(next, 1));
         return;
@@ -3316,29 +3334,14 @@ export function JianghuGame() {
       const quest = combat.quest ? QUESTS.find((q) => q.id === combat.quest) ?? null : null;
       if (quest) {
         if (quest.steps?.length) {
-          bumpQuest('fight');
+          bumpQuest(['fight'], quest.id);
           setBattle(null);
           setHero(gainWine(next, 2));
           pushLog(`【悬赏·${quest.title}】战斗环节已过。`, 'win');
           return;
         }
-        if (quest.reward.exp > 0) next = grantExp(next, quest.reward.exp);
-        next = { ...next, silver: next.silver + quest.reward.silver };
-        if (quest.reward.contribution) {
-          next = { ...next, contribution: (next.contribution ?? 0) + quest.reward.contribution };
-        }
-        if (quest.reward.items && quest.reward.items.length > 0) {
-          next = applyEffects(next, { items: quest.reward.items });
-        }
-        const extra = [
-          `银两 ${quest.reward.silver}`,
-          quest.reward.contribution ? `门派贡献 ${quest.reward.contribution}` : '',
-          quest.reward.items?.length ? `得「${quest.reward.items.join('、')}」` : '',
-        ].filter(Boolean).join('、');
-        pushLog(`【悬赏·${quest.title}】事成：${extra}`, 'win');
-        if (!cleared.includes(quest.id)) setCleared((prev) => [...prev, quest.id]);
         setBattle(null);
-        setHero(gainWine(next, 2));
+        setHero(grantQuestReward(quest, next));
         return;
       }
 
@@ -3349,7 +3352,7 @@ export function JianghuGame() {
         const inner = INNERS.find((i) => i.grade === town.grade);
         const curM = manualOf(hero);
         const curI = innerOf(hero);
-        if (manual && (!curM || GRADE_INDEX[curM.grade] < GRADE_INDEX[manual.grade])) {
+        if (manual && improvesManual(manual, curM)) {
           next = { ...next, manualId: manual.id };
           gained.push(`秘籍《${manual.name}》`);
         }
@@ -3363,7 +3366,10 @@ export function JianghuGame() {
           next = { ...next, silver: next.silver + 150 };
           pushLog(`【${town.name}战利】武学已臻此境，得银两 150`, 'win');
         }
-        if (!cleared.includes(town.key)) setCleared((prev) => [...prev, town.key]);
+        if (!cleared.includes(town.key)) {
+          setCleared((prev) => [...prev, town.key]);
+          awardMapFragments(15);
+        }
         setBattle(null);
         setHero(next);
         return;
@@ -3375,7 +3381,7 @@ export function JianghuGame() {
       const survived = { ...hero, hp: Math.max(1, Math.round(hero.maxHp * 0.15)), atkBuff: 0 };
       pushLog(`【战斗失利】败给${combat.enemy}，侥幸捡回一条命。`, 'lose');
       setBattle(null);
-      if (combat.town || combat.quest) {
+      if (combat.town || combat.quest || combat.prison) {
         // 城镇挑战 / 悬赏任务失败：退守客栈养伤，剧情不推进
         setHero(survived);
         return;
@@ -3398,6 +3404,8 @@ export function JianghuGame() {
   // ——— 渲染 ———
 
   const node = NODES[nodeId];
+  const trackedQuest = activeQuestId ? QUESTS.find((quest) => quest.id === activeQuestId) : undefined;
+  const completedQuests = QUESTS.filter((quest) => cleared.includes(quest.id) || questProgress[quest.id]?.done).length;
   const selectedOrigin = originKey ? ORIGINS.find((o) => o.key === originKey) ?? null : null;
   const sceneKey =
     NODE_SCENE[nodeId] ??
@@ -3746,18 +3754,38 @@ export function JianghuGame() {
               </button>
             </div>}
           </div>
+          {phase === 'play' && trackedQuest && (
+            <button type="button" onClick={() => { setFocusedQuest(trackedQuest.id); setPanel('quest'); }}
+              className="mb-3 flex w-full flex-wrap items-center gap-x-2 rounded-lg border border-accent/40 bg-accent/10 p-2 text-left text-xs">
+              <span className="font-semibold text-accent">{trackedQuest.title}</span>
+              <span className="text-muted">{questStepHint(trackedQuest, questProgress)}</span>
+            </button>
+          )}
           {phase === 'play' && moreOptions && (
-            <div id="jianghu-more-options" className="mb-3 flex flex-wrap gap-1.5 rounded-lg border border-white/12 bg-black/55 p-2">
+            <section id="jianghu-more-options" aria-label="江湖总览" className="mb-3 rounded-lg border border-white/12 bg-black/55 p-3">
+              <h2 className="text-sm font-semibold text-content">江湖总览</h2>
+              <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
               {([
-                ['town', '行程'], ['quest', '悬赏'], ['sect', '门派'], ['meridian', '经脉'],
-                ['treasure', '宝藏'], ['prison', '天牢'], ['companions', '同伴'],
-              ] as const).map(([key, label]) => (
-                <button key={key} type="button" className="btn-ghost btn-sm" onClick={() => {
+                ['town', '行程', '已平定 ' + TOWNS.filter((town) => cleared.includes(town.key)).length + '/' + TOWNS.length + ' 城'],
+                ['quest', '悬赏', '已完成 ' + completedQuests + '/' + QUESTS.length],
+                ['sect', '门派', sectOf(hero)?.name ?? '可拜师学艺'],
+                ['meridian', '经脉', '已点亮 ' + (hero.meridians?.length ?? 0) + '/' + MERIDIANS.length],
+                ['treasure', '宝藏', treasure.shards + ' 点碎片 · ' + treasure.maps.length + ' 张图'],
+                ['prison', '天牢', '已合成 ' + prison.crafted.length + ' 部秘籍'],
+                ['companions', '同伴', Object.keys(companions.roster).length + ' 位在册'],
+                ['martial', '武学', manualOf(hero)?.name ?? '可习秘籍与内功'],
+                ['bag', '行囊与生活技能', itemCount(hero, '草药') + ' 株草药 · ' + itemCount(hero, '矿石') + ' 块矿石'],
+              ] as const).map(([key, label, summary]) => (
+                <button key={key} type="button" className="rounded-md border border-line p-2 text-left hover:border-accent/60" onClick={() => {
                   setFocusedQuest(null);
                   setPanel(key);
-                }}>{label}</button>
+                }}>
+                  <span className="block text-xs font-semibold text-content">{label}</span>
+                  <span className="mt-0.5 block text-[11px] text-muted">{summary}</span>
+                </button>
               ))}
-            </div>
+              </div>
+            </section>
           )}
 
           {/* 场景图（实物） */}
@@ -4075,7 +4103,7 @@ export function JianghuGame() {
       {/* ════ 藏宝图与江湖秘藏 ════ */}
       {panel === 'treasure' && hero && (() => {
         const dex = treasureDex(treasure);
-        const nextTier = treasure.maps[0];
+        const nextTier = treasure.maps.includes(openTier) ? openTier : treasure.maps[0];
         const nextDef = TREASURE_TIERS.find((t) => t.tier === nextTier);
         return (
           <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm" onClick={() => setPanel(null)}>
@@ -4107,17 +4135,36 @@ export function JianghuGame() {
                     <button
                       key={ch}
                       type="button"
-                      disabled={claimed}
+                      disabled={claimed || ch > furthestChapter}
                       onClick={() => claimTreasureChapter(ch)}
                       className="rounded-lg border border-line px-1 py-1.5 text-[10px] text-muted hover:text-content disabled:opacity-40"
                     >
-                      第{ch}章<br />{claimed ? '已领' : '+' + CHAPTER_SHARDS[ch]}
+                      第{ch}章<br />{claimed ? '已领' : ch > furthestChapter ? '未到达' : '+' + CHAPTER_SHARDS[ch]}
                     </button>
                   );
                 })}
               </div>
 
               {/* 合成与开启 */}
+              <div className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
+                <label>拼合等级
+                  <select value={craftTier} onChange={(event) => setCraftTier(Number(event.target.value))}
+                    className="mt-1 block w-full rounded border border-line bg-surface p-2 text-content">
+                    {TREASURE_TIERS.map((tier) => <option key={tier.tier} value={tier.tier}>
+                      {tier.name} · 需 Lv.{tier.minLevel}
+                    </option>)}
+                  </select>
+                </label>
+                <label>选择已有地图
+                  <select value={nextTier ?? ''} onChange={(event) => setOpenTier(Number(event.target.value))}
+                    disabled={!nextTier} className="mt-1 block w-full rounded border border-line bg-surface p-2 text-content">
+                    {!nextTier && <option value="">暂无地图</option>}
+                    {[...new Set(treasure.maps)].map((tier) => <option key={tier} value={tier}>
+                      {TREASURE_TIERS.find((entry) => entry.tier === tier)?.name} ×{treasure.maps.filter((entry) => entry === tier).length}
+                    </option>)}
+                  </select>
+                </label>
+              </div>
               <div className="mt-3 flex gap-2">
                 <button
                   type="button"
@@ -4192,7 +4239,7 @@ export function JianghuGame() {
             <div className="mt-1.5 space-y-1.5">
               {MANUALS.filter((m) => m.school === hero.school).map((m) => {
                 const owned = hero.manualId === m.id;
-                const lower = manualOf(hero) ? GRADE_INDEX[manualOf(hero)!.grade] >= GRADE_INDEX[m.grade] : false;
+                const lower = !improvesManual(m, manualOf(hero));
                 return (
                   <div key={m.id} className="flex items-start gap-2 rounded-lg border border-line p-2">
                     <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[11px] font-bold ${GRADE_STYLE[m.grade]}`}>{m.grade}</span>
@@ -4204,7 +4251,9 @@ export function JianghuGame() {
                     </div>
                     <button
                       type="button"
-                      disabled={owned || lower || (m.prison ? !prison.crafted.includes(m.prison) : false)}
+                      disabled={owned || lower || (m.prison ? !prison.crafted.includes(m.prison)
+                        : hero.sectKey !== MANUAL_SECT[m.id] || !manualGradeAllowed(hero.sectRank, m.grade) ||
+                          (hero.contribution ?? 0) < GRADE_CONTRIB[m.grade])}
                       onClick={() => learnManual(m)}
                       className="shrink-0 rounded border border-line px-2 py-1 text-[10px] text-muted hover:text-content disabled:opacity-40"
                     >
@@ -4244,7 +4293,8 @@ export function JianghuGame() {
                     </div>
                     <button
                       type="button"
-                      disabled={owned || lower}
+                      disabled={owned || lower || hero.sectKey !== INNER_SECT[i.id] || !manualGradeAllowed(hero.sectRank, i.grade) ||
+                        (hero.contribution ?? 0) < GRADE_CONTRIB[i.grade]}
                       onClick={() => learnInner(i)}
                       className="shrink-0 rounded border border-line px-2 py-1 text-[10px] text-muted hover:text-content disabled:opacity-40"
                     >
@@ -4397,7 +4447,7 @@ export function JianghuGame() {
               <span className="chip border border-line text-muted">残图 {itemCount(hero, '藏宝图碎片')}/3</span>
               <span className="chip border border-line text-muted">草药 {itemCount(hero, '草药')}</span>
               {activeQuestId && (
-                <span className="chip border border-accent/40 text-accent">进行中 · {activeQuestId}</span>
+                <span className="chip border border-accent/40 text-accent">进行中 · {trackedQuest?.title}</span>
               )}
             </div>
 
@@ -4406,7 +4456,8 @@ export function JianghuGame() {
                 const locked = hero.level < q.minLevel;
                 const done = cleared.includes(q.id) || questProgress[q.id]?.done;
                 const info = SCENES[q.scene] ?? SCENES.huashan;
-                const hint = q.steps ? questStepHint(q as never, questProgress) : q.desc;
+                const hint = q.steps ? questStepHint(q, questProgress) : q.desc;
+                const action = questBoardAction(q, questProgress, activeQuestId === q.id);
                 return (
                   <div
                     key={q.id}
@@ -4436,11 +4487,11 @@ export function JianghuGame() {
                       </div>
                       <button
                         type="button"
-                        disabled={locked || !!done}
+                        disabled={locked || !!done || action === '已追踪'}
                         onClick={() => acceptQuest(q)}
                         className="shrink-0 rounded border border-line px-2 py-1 text-[10px] text-muted hover:text-content disabled:opacity-40"
                       >
-                        {locked ? '等级不足' : done ? '已了结' : q.kind === '寻物' ? '跑一趟' : q.kind === '链式' ? '推进' : '接取'}
+                        {locked ? '等级不足' : done ? '已了结' : action}
                       </button>
                     </div>
                     <p className="mt-1 text-[10px] leading-snug text-faint">{hint}</p>
@@ -4511,7 +4562,7 @@ export function JianghuGame() {
                   </button>
                   <button
                     type="button"
-                    disabled={(hero.contribution ?? 0) < SECT_MANUAL_COST}
+                    disabled={(hero.contribution ?? 0) < SECT_MANUAL_COST || !manualGradeAllowed(hero.sectRank, 'S')}
                     onClick={claimSectManual}
                     className="rounded border border-accent/50 px-2 py-1 text-[10px] text-accent hover:bg-accent/10 disabled:opacity-40"
                   >
@@ -4519,7 +4570,7 @@ export function JianghuGame() {
                   </button>
                   <button
                     type="button"
-                    disabled={(hero.contribution ?? 0) < SECT_INNER_COST}
+                    disabled={(hero.contribution ?? 0) < SECT_INNER_COST || !manualGradeAllowed(hero.sectRank, 'S')}
                     onClick={claimSectInner}
                     className="rounded border border-accent/50 px-2 py-1 text-[10px] text-accent hover:bg-accent/10 disabled:opacity-40"
                   >
@@ -4883,12 +4934,14 @@ export function JianghuGame() {
               const next = applyEffects({ ...hero, lifeSkills: gainLifeSkill(hero.lifeSkills ?? defaultLifeSkills(), 'herb', 6) }, { items: ['草药', '草药'] });
               setHero(gainWine(next, 1));
               pushLog('【采集】在草丛里寻到两株草药。', 'win');
+              bumpQuest(['gather']);
               return '采得草药 ×2';
             }
             if (kind === 'mine') {
               const next = applyEffects({ ...hero, lifeSkills: gainLifeSkill(hero.lifeSkills ?? defaultLifeSkills(), 'mine', 6) }, { items: ['矿石'] });
               setHero(next);
               pushLog('【采矿】敲下一块矿石。', 'win');
+              bumpQuest(['mine']);
               return '采得矿石 ×1';
             }
             const next = applyEffects({ ...hero, silver: hero.silver + 30 }, { items: ['金创药'] });
@@ -4897,6 +4950,12 @@ export function JianghuGame() {
             return '银两 +30 · 金创药 ×1';
           }}
         />
+      )}
+
+      {panel && panelNotice && !battle && (
+        <p role="status" className={'pointer-events-none fixed inset-x-4 bottom-5 z-[75] mx-auto max-w-md rounded-lg border border-line bg-surface-raised p-3 text-sm shadow-lg ' + LOG_TONE[panelNotice.tone]}>
+          {panelNotice.text}
+        </p>
       )}
 
       {/* ════ 战斗界面（弹层）：双方人头 + 血条 + 回合战报 ════ */}

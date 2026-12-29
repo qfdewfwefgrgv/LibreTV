@@ -39,6 +39,15 @@ describe('藏宝图 · 碎片与合成', () => {
     expect(r.made).toBe(0);
     expect(r.state.shards).toBe(60);
   });
+
+  it('可以选低阶地图先开启，保留背包里的高阶地图', () => {
+    const st = { ...defaultTreasure(), shards: 200, maps: [6] };
+    const craft = craftMaps(st, 1);
+    expect(craft).toMatchObject({ made: 1, state: { shards: 100, maps: [6, 1] } });
+    const opened = openTreasure(craft.state, 2, undefined, 1);
+    expect(opened).toMatchObject({ ok: true, state: { maps: [6] }, rewards: { exp: 40 } });
+    expect(craftMaps(st, 7)).toEqual({ state: st, made: 0 });
+  });
 });
 
 describe('藏宝图 · 开启条件', () => {

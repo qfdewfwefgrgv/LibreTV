@@ -132,10 +132,12 @@ export function claimChapterShards(
 }
 
 /** 碎片合成藏宝图，返回可合成的张数 */
-export function craftMaps(state: TreasureState): { state: TreasureState; made: number } {
-  const made = Math.floor(state.shards / SHARD_PER_MAP);
+export function craftMaps(state: TreasureState, chosenTier?: number): { state: TreasureState; made: number } {
+  const affordable = Math.floor(state.shards / SHARD_PER_MAP);
+  const made = chosenTier === undefined ? affordable : Math.min(1, affordable);
   if (made <= 0) return { state, made: 0 };
-  const tier = Math.min(6, 1 + Math.floor(state.claimedChapters.length / 1.2));
+  const tier = chosenTier ?? Math.min(6, 1 + Math.floor(state.claimedChapters.length / 1.2));
+  if (!TREASURE_TIERS.some((entry) => entry.tier === tier)) return { state, made: 0 };
   const maps = [...state.maps];
   for (let i = 0; i < made; i++) maps.push(tier);
   return { state: { ...state, shards: state.shards - made * SHARD_PER_MAP, maps }, made };
@@ -153,10 +155,13 @@ export type OpenResult = {
 export function openTreasure(
   state: TreasureState,
   level: number,
-  skills: Record<string, { level: number }> | undefined
+  skills: Record<string, { level: number }> | undefined,
+  chosenTier = state.maps[0],
 ): OpenResult {
   if (!state.maps.length) return { ok: false, message: '你手上还没有合成好的藏宝图。', state };
-  const tier = state.maps[0];
+  const tier = chosenTier;
+  const mapIndex = state.maps.indexOf(tier);
+  if (mapIndex < 0) return { ok: false, message: '你手上没有选中的藏宝图。', state };
   const def = TREASURE_TIERS.find((t) => t.tier === tier);
   if (!def) return { ok: false, message: '这张图的字迹已经看不清了。', state };
 
@@ -179,7 +184,7 @@ export function openTreasure(
     rewards: def.rewards,
     state: {
       ...state,
-      maps: state.maps.slice(1),
+      maps: state.maps.filter((_, index) => index !== mapIndex),
       opened: [...state.opened, key],
     },
   };
