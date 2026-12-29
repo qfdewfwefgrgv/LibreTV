@@ -5,9 +5,12 @@ import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
+import { ConfirmDialog } from '@/components/confirm-dialog';
 import { useHideCornerActions } from '@/components/hide-corner';
 import { isSfxMuted, subscribeSfxMuted, toggleSfxMuted } from '@/lib/game-sfx';
 import { recordMemory } from '@/lib/user-memory';
+import { JIANGHU_NAME, JIANGHU_SAVE_CHANGED, JIANGHU_SAVE_KEY } from '@/lib/jianghu-meta';
+import { recordDiagnostic } from '@/lib/diagnostic-log';
 import { GameCover, type CoverKind } from './game-cover';
 
 /** 江湖风云录 dynamic 加载骨架：拳剑刀氛围 + 进度提示 */
@@ -20,8 +23,8 @@ function JianghuLoading() {
           <span className="absolute inset-0 animate-pulse bg-[#B91C1C]/10" />
         </div>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-bold text-[#f5e6d3]">江湖风云录</p>
-          <p className="mt-0.5 text-[11px] text-[#c4a484]">第四章 · 余烬 · 拳剑刀入局中…</p>
+          <p className="text-sm font-bold text-[#f5e6d3]">{JIANGHU_NAME}</p>
+          <p className="mt-0.5 text-[11px] text-[#c4a484]">正在载入江湖…</p>
         </div>
       </div>
       <div className="mt-4 space-y-2">
@@ -148,7 +151,7 @@ const CATEGORIES: Category[] = [
   { id: 'parkour', name: '跑酷',       emoji: '🏃', desc: '无尽跑酷 · 二段跳滑铲 · 道具冲刺' },
   { id: 'tower',   name: '塔防',       emoji: '🏰', desc: '保卫萝卜 · 三大地图 · 拆障藏塔' },
   { id: 'auto',    name: '自走棋',     emoji: '♟️', desc: '摆阵对战 · 自动战斗 · 吃鸡' },
-  { id: 'story',   name: '剧情 RPG',   emoji: '📖', desc: '江湖风云录 · 文字冒险 · 分支选择' },
+  { id: 'story',   name: '剧情 RPG',   emoji: '📖', desc: '沧澜风云志 · 文字冒险 · 分支选择' },
   { id: 'action',  name: '肉鸽动作',   emoji: '🔥', desc: '星火突围 · 弹幕割草 · 三选一构筑' },
 ];
 
@@ -174,7 +177,7 @@ const GAMES: GameDef[] = [
   { id: 'autochess',  name: '云顶自走棋', emoji: '♟️', desc: '8 人竞技场 · 羁绊装备 · 云顶玩法', accent: '#8B5CF6', category: 'auto', status: 'live', Renderer: AutoChess, tags: ['自走棋', '策略', '摆阵'], rating: 8.9, heat: 145000 },
 
   // —— 剧情 RPG ——
-  { id: 'jianghu',    name: '江湖风云录', emoji: '🗡️', desc: '第四章·余烬 · 经脉锻造 · 连招 Boss · 拳剑刀入世', accent: '#B91C1C', category: 'story', status: 'live', Renderer: Jianghu, tags: ['武侠', '剧情', '回合制', 'RPG', '养成'], rating: 9.2, heat: 356000 },
+  { id: 'jianghu',    name: JIANGHU_NAME, emoji: '🗡️', desc: '五章主线 · 拳剑刀三系 · 经脉锻造 · 回合制战斗', accent: '#B91C1C', category: 'story', status: 'live', Renderer: Jianghu, tags: ['武侠', '剧情', '回合制', 'RPG', '养成'], rating: 9.2, heat: 356000 },
 
   // —— 肉鸽动作 ——
   { id: 'survivor',   name: '星火突围', emoji: '🔥', desc: '暗夜古院轻肉鸽割草 · 5 种武学自动施放 · 升级三选一 + 统领 Boss', accent: '#EA580C', category: 'action', status: 'live', Renderer: Survivor, tags: ['肉鸽', '割草', '动作', '生存'], rating: 9.1, heat: 168000 },
@@ -217,7 +220,6 @@ interface ZoneContent {
   gifts: GiftPack[];
 }
 
-const JIANGHU_SAVE_KEY = 'jianghu.save.v1';
 const JIANGHU_GIFTS_KEY = 'jianghu.gifts.v1';
 
 type JianghuPendingReward = {
@@ -257,7 +259,8 @@ const JIANGHU_NODE_TITLES: Record<string, string> = {
 };
 
 function jianghuChapterLabel(nodeId: string): string {
-  if (nodeId.startsWith('d') || nodeId.startsWith('e-') || nodeId.includes('ash') || nodeId.includes('ember')) {
+  if (/^e\d/.test(nodeId)) return '第五章 · 九州风雷';
+  if (/^d\d/.test(nodeId) || nodeId.includes('ash') || nodeId.includes('ember')) {
     return '第四章 · 余烬';
   }
   if (nodeId.startsWith('o-') || /^a\d/.test(nodeId)) return '第一章 · 初入江湖';
@@ -354,11 +357,11 @@ function defaultZone(g: GameDef): ZoneContent {
 const ZONE_CONTENT: Partial<Record<CoverKind, ZoneContent>> = {
   // —— 江湖风云录：门户主推专区，攻略与礼包按 4399 专区结构编排 ——
   jianghu: {
-    slogan: '水墨江湖，拳剑刀并立。四章主线（含第四章·余烬）、经脉与锻造、生活技能与连招 Boss，一个存档走遍江湖。',
+    slogan: '水墨江湖，拳剑刀并立。五章主线，从初入江湖走到九州风雷。',
     publisher: 'Libre 武侠工作室',
     platform: '网页 / 手机浏览器',
     features: [
-      '四章主线：初入江湖 → 名动一方 → 风云际会 → 第四章·余烬，多分支结局',
+      '五章主线：初入江湖 → 名动一方 → 风云际会 → 余烬 → 九州风雷，多分支结局',
       '拳 / 剑 / 刀三系开局，经脉打通与锻造词条养成战力',
       '生活技能：炼丹、酿酒、挖宝；悬赏任务与江湖奇遇',
       '回合制战斗：连招释放、Boss 阶段转换，眩晕 / 反伤 / 免伤完整判定',
@@ -717,6 +720,7 @@ export default function GameClient() {
   const [sfxMuted, setSfxMutedState] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [jhSave, setJhSave] = useState<JianghuSaveSummary | null>(null);
+  const [jhImport, setJhImport] = useState<{ raw: string; name: string; level: number } | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -839,24 +843,35 @@ export default function GameClient() {
     showToast('存档已导出为 JSON');
   };
 
-  const importJhSave = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const text = String(reader.result || '');
-        const data = JSON.parse(text) as { v?: number; hero?: unknown; nodeId?: string };
-        if (!data || data.v !== 1 || !data.hero || !data.nodeId) {
-          showToast('存档格式无效（需要 v:1）');
-          return;
-        }
-        window.localStorage.setItem(JIANGHU_SAVE_KEY, JSON.stringify(data));
-        refreshJhSave();
-        showToast('存档已导入，可点「开始游戏」继续');
-      } catch {
-        showToast('导入失败：JSON 无法解析');
+  const writeJhSave = (raw: string) => {
+    try {
+      window.localStorage.setItem(JIANGHU_SAVE_KEY, raw);
+      window.dispatchEvent(new Event(JIANGHU_SAVE_CHANGED));
+      refreshJhSave();
+      showToast('存档已导入，可点「开始游戏」继续');
+    } catch {
+      showToast('导入失败，无法写入浏览器存储');
+      recordDiagnostic('game-save-error', { feature: 'game', reason: 'storage' });
+    }
+  };
+
+  const importJhSave = async (file: File) => {
+    try {
+      const [text, { parseJianghuSave }] = await Promise.all([file.text(), import('@/components/jianghu')]);
+      const save = parseJianghuSave(text);
+      if (!save) {
+        showToast('导入失败，请选择有效的沧澜风云志存档');
+        return;
       }
-    };
-    reader.readAsText(file);
+      const raw = JSON.stringify(save);
+      if (window.localStorage.getItem(JIANGHU_SAVE_KEY)) {
+        setJhImport({ raw, name: save.playerName, level: save.hero.level });
+      } else {
+        writeJhSave(raw);
+      }
+    } catch {
+      showToast('导入失败，无法读取存档文件');
+    }
   };
 
   const openZone = (id: CoverKind, tab: ZoneTab = 'home') => {
@@ -946,7 +961,7 @@ export default function GameClient() {
   useEffect(() => {
     if (!playingGame) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !document.querySelector('[role="alertdialog"][aria-modal="true"]')) {
         setOpenId(null);
         setZoomed(false);
       }
@@ -1779,6 +1794,14 @@ export default function GameClient() {
 
   return (
     <div className="min-h-screen flex flex-col">
+      <ConfirmDialog open={jhImport !== null} danger title="用导入的存档覆盖当前进度？"
+        message={jhImport && '即将导入「' + jhImport.name + '」 · Lv.' + jhImport.level}
+        confirmLabel="覆盖存档"
+        onCancel={() => setJhImport(null)}
+        onConfirm={() => {
+          if (jhImport) writeJhSave(jhImport.raw);
+          setJhImport(null);
+        }} />
       <Header showSearch />
 
       {/* 4399 风格门户导航 */}

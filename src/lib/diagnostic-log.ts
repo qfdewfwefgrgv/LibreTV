@@ -26,6 +26,7 @@ export const diagnosticLabels = {
   'source-switch-error': '获取换源列表失败',
   'download-error': '下载失败',
   'sync-error': '账号数据同步失败',
+  'game-save-error': '游戏存档读取或保存失败',
   'manual-broken': '手动记录 · 功能无法使用',
   'manual-unexpected': '手动记录 · 操作结果异常',
   'manual-slow': '手动记录 · 响应缓慢',
@@ -34,7 +35,7 @@ export const diagnosticLabels = {
 type DiagnosticKind = keyof typeof diagnosticLabels;
 const PAGES = ['/', '/watch', '/downloads', '/live', '/platform-live', '/login', '/client',
   '/map', '/space', '/game', '/comic', '/music', '/ai', '/memory', '/github', '/admin', '/diagnostics', 'other'] as const;
-const FEATURES = ['search', 'playback', 'download', 'sync', 'login', 'live', 'other'] as const;
+const FEATURES = ['search', 'playback', 'download', 'sync', 'login', 'live', 'game', 'other'] as const;
 const API_GROUPS = ['status', 'auth', 'search', 'detail', 'sync', 'source', 'source-list',
   'quality', 'client', 'live', 'map', 'users', 'admin', 'douban', 'local-list', 'other'] as const;
 const REASONS = ['network', 'timeout', 'storage', 'decode', 'unsupported', 'type', 'reference', 'syntax', 'unknown'] as const;

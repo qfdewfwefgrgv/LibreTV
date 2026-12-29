@@ -1,6 +1,9 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { ConfirmDialog } from '@/components/confirm-dialog';
+import { recordDiagnostic } from '@/lib/diagnostic-log';
+import { JIANGHU_SAVE_CHANGED, JIANGHU_SAVE_KEY as SAVE_KEY } from '@/lib/jianghu-meta';
 import {
   MERIDIANS,
   RECIPES_EXT,
@@ -84,7 +87,7 @@ import {
 const ALL_CHAINS = [...QUEST_CHAINS, ...STORY_QUESTS];
 
 /**
- * 江湖风云录：四章文字冒险 + 回合制战斗。
+ * 沧澜风云志：五章文字冒险 + 回合制战斗。
  * 养成 / 战斗扩展模块见 src/components/jianghu/*
  */
 
@@ -612,7 +615,6 @@ const SHOP: { name: string; price: number; note: string }[] = [
 ];
 
 /** 本地存档：只存主线状态，战斗与奇遇的临时局面不入档 */
-const SAVE_KEY = 'jianghu.save.v1';
 /** 大厅礼包：claimedIds + pendingRewards，进游发放一次 */
 const GIFTS_KEY = 'jianghu.gifts.v1';
 type SaveData = {
@@ -635,6 +637,7 @@ type SaveData = {
   prison?: PrisonState;
   /** 同伴名册 */
   companions?: CompanionState;
+  collectedSpots?: string[];
 };
 
 type PendingGiftReward = {
@@ -1528,31 +1531,74 @@ function makeHero(origin: Origin, school: SchoolKey): Hero {
 
 /** 读档兼容：补齐养成字段 */
 function normalizeHero(h: Hero): Hero {
-  const meridians = h.meridians ?? [];
-  const mb = meridianBonuses(meridians);
-  const baseMax = Math.max(h.maxHp, originishMaxHp(h));
-  const maxHp = baseMax + mb.maxHp + (h.capacity ?? 0) * 3;
+  const meridians = MERIDIANS.filter(({ key }) => h.meridians?.includes(key)).map(({ key }) => key);
+  const lifeSkills = defaultLifeSkills();
+  for (const key of Object.keys(lifeSkills) as (keyof LifeSkills)[]) {
+    const skill = h.lifeSkills?.[key];
+    if (skill && Number.isSafeInteger(skill.level) && skill.level >= 1 && skill.level <= 10 &&
+      Number.isSafeInteger(skill.exp) && skill.exp >= 0) lifeSkills[key] = skill;
+  }
+  const forge = defaultForge();
+  for (const key of Object.keys(forge) as (keyof ForgeBoost)[]) {
+    const value = h.forge?.[key];
+    if (typeof value === 'number' && Number.isFinite(value)) forge[key] = value;
+  }
   return {
     ...h,
-    items: Array.isArray(h.items) ? h.items : [],
+    items: Array.isArray(h.items) ? h.items.filter((item) => typeof item === 'string') : [],
     equipped: {
-      weapon: h.equipped?.weapon ?? null,
-      armor: h.equipped?.armor ?? null,
-      accessory: h.equipped?.accessory ?? null,
+      weapon: typeof h.equipped?.weapon === 'string' ? h.equipped.weapon : null,
+      armor: typeof h.equipped?.armor === 'string' ? h.equipped.armor : null,
+      accessory: typeof h.equipped?.accessory === 'string' ? h.equipped.accessory : null,
     },
     meridians,
-    lifeSkills: h.lifeSkills ?? defaultLifeSkills(),
-    forge: h.forge ?? defaultForge(),
-    manualLevel: h.manualLevel ?? 1,
-    atkBuff: h.atkBuff ?? 0,
-    qi: h.qi + (h.meridians ? 0 : 0) + (meridians.length && !h.meridians ? mb.qi : 0),
-    maxHp,
-    hp: Math.min(h.hp, maxHp),
+    lifeSkills,
+    forge,
+    manualLevel: Number.isSafeInteger(h.manualLevel) ? h.manualLevel : 1,
+    atkBuff: Number.isFinite(h.atkBuff) ? h.atkBuff : 0,
+    // 存档的气血上限已包含升级、经脉和酒量的加成。
+    hp: Math.min(h.hp, h.maxHp),
   };
 }
 
-function originishMaxHp(h: Hero): number {
-  return Math.max(80, h.maxHp - meridianBonuses(h.meridians ?? []).maxHp);
+/** 大厅导入与游戏读档共用校验，旧档缺少的养成字段按初始状态补齐。 */
+export function parseJianghuSave(raw: string): SaveData | null {
+  try {
+    const data = JSON.parse(raw) as SaveData;
+    if (data?.v !== 1 || typeof data.nodeId !== 'string' || !Object.hasOwn(NODES, data.nodeId) ||
+      NODES[data.nodeId].ending) return null;
+    const hero = data.hero;
+    if (!hero || typeof hero.origin !== 'string' || typeof hero.school !== 'string' ||
+      !Object.hasOwn(SCHOOLS, hero.school) || ![hero.hp, hero.maxHp, hero.qi, hero.wit, hero.chivalry, hero.silver, hero.exp]
+        .every((value) => Number.isFinite(value) && value >= 0) || hero.hp === 0 || hero.maxHp === 0 ||
+      !Number.isSafeInteger(hero.level) || hero.level < 1 || hero.exp >= expNeed(hero.level)) return null;
+    const questProgress = Object.fromEntries(ALL_CHAINS.flatMap(({ id, steps }) => {
+      const progress = data.questProgress?.[id];
+      return progress && Number.isSafeInteger(progress.step) && progress.step >= 0 && progress.step <= (steps?.length ?? 0)
+        ? [[id, { step: progress.step, done: progress.done === true }]]
+        : [];
+    }));
+    return {
+      ...data,
+      hero: normalizeHero({
+        ...hero,
+        meridians: Array.isArray(hero.meridians) ? hero.meridians : [],
+      }),
+      playerName: typeof data.playerName === 'string' && data.playerName.trim() ? data.playerName : '无名侠客',
+      avatarKey: AVATARS.some(({ key }) => key === data.avatarKey) ? data.avatarKey : hero.school,
+      originKey: ORIGINS.some(({ key }) => key === data.originKey) ? data.originKey : '',
+      cleared: Array.isArray(data.cleared) ? data.cleared.filter((id) => typeof id === 'string') : [],
+      lastIdle: typeof data.lastIdle === 'number' && Number.isFinite(data.lastIdle) && data.lastIdle > 0 ? data.lastIdle : undefined,
+      questProgress,
+      activeQuestId: ALL_CHAINS.some(({ id }) => id === data.activeQuestId) ? data.activeQuestId : null,
+      treasure: normalizeTreasure(data.treasure),
+      prison: normalizePrison(data.prison),
+      companions: normalizeCompanions(data.companions),
+      collectedSpots: Array.isArray(data.collectedSpots) ? data.collectedSpots.filter((id) => typeof id === 'string') : [],
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** 升到下一级所需经验 */
@@ -1859,15 +1905,15 @@ export function JianghuGame() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [showLog, setShowLog] = useState(false);
   const [videoOpen, setVideoOpen] = useState<{ src: string; title: string } | null>(null);
-  // 对白逐字显示：模拟游戏对话框
   const [worldOpen, setWorldOpen] = useState(false);
-  const worldAutoOpened = useRef(false);
-  // 世界内对话：剧情以浮层显示，城市保持可见
-  const [talkOpen, setTalkOpen] = useState(false);
+  const [collectedSpots, setCollectedSpots] = useState<string[]>([]);
 
   const [typedLen, setTypedLen] = useState(0);
   const [typingDone, setTypingDone] = useState(false);
+  const typingTimer = useRef<number | undefined>(undefined);
   const [panel, setPanel] = useState<null | 'martial' | 'town' | 'bag' | 'quest' | 'sect' | 'meridian' | 'treasure' | 'prison' | 'companions'>(null);
+  const [moreOptions, setMoreOptions] = useState(false);
+  const [focusedQuest, setFocusedQuest] = useState<string | null>(null);
   const [cleared, setCleared] = useState<string[]>([]);
   const [questProgress, setQuestProgress] = useState<QuestProgress>({});
   const [treasure, setTreasure] = useState<TreasureState>(defaultTreasure());
@@ -1876,6 +1922,8 @@ export function JianghuGame() {
   const guardUsedRef = useRef(false);
   const [activeQuestId, setActiveQuestId] = useState<string | null>(null);
   const [saveData, setSaveData] = useState<SaveData | null>(null);
+  const [saveIssue, setSaveIssue] = useState('');
+  const [saveAction, setSaveAction] = useState<'discard' | 'replace' | 'restart' | null>(null);
   /** 读档时算出的离线挂机收益，供开局界面展示 */
   const [idlePreview, setIdlePreview] = useState<{ minutes: number; exp: number; silver: number } | null>(null);
   const logSeq = useRef(0);
@@ -1922,32 +1970,44 @@ export function JianghuGame() {
 
   // 进入页面时读档，供开局界面显示「继续上次」
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(SAVE_KEY);
-      if (!raw) return;
-      const data = JSON.parse(raw) as SaveData;
-      if (data && data.v === 1 && data.hero && NODES[data.nodeId]) {
+    if (phase !== 'origin') return;
+    const refresh = () => {
+      try {
+        const raw = window.localStorage.getItem(SAVE_KEY);
+        const data = raw ? parseJianghuSave(raw) : null;
         setSaveData(data);
-        // 离线挂机：按存档时间到现在折算，读档时发放
-        const minutes = data.lastIdle ? (Date.now() - data.lastIdle) / 60000 : 0;
-        const gain = idleGain(minutes, data.hero);
-        if (minutes >= 1 && (gain.exp > 0 || gain.silver > 0)) {
-          setIdlePreview({ minutes: Math.floor(minutes), ...gain });
+        setIdlePreview(null);
+        if (raw && !data) {
+          setSaveIssue('当前存档无法读取，可以返回游戏专区导入备份。');
+          recordDiagnostic('game-save-error', { feature: 'game', reason: 'unsupported' });
         }
-        if (data.questProgress) setQuestProgress(data.questProgress);
-        if (data.activeQuestId) setActiveQuestId(data.activeQuestId);
-      setTreasure(normalizeTreasure(data.treasure));
-      setPrison(refreshDaily(normalizePrison(data.prison)));
-      setCompanions(normalizeCompanions(data.companions));
+        if (data?.lastIdle) {
+          const minutes = (Date.now() - data.lastIdle) / 60000;
+          const gain = idleGain(minutes, data.hero);
+          if (minutes >= 1 && (gain.exp > 0 || gain.silver > 0)) {
+            setIdlePreview({ minutes: Math.floor(minutes), ...gain });
+          }
+        }
+      } catch {
+        setSaveIssue('无法读取浏览器存储。');
+        recordDiagnostic('game-save-error', { feature: 'game', reason: 'storage' });
       }
-    } catch {
-      // 存档损坏或不可读时当作没有存档
-    }
-  }, []);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === SAVE_KEY || event.key === null) refresh();
+    };
+    refresh();
+    window.addEventListener(JIANGHU_SAVE_CHANGED, refresh);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(JIANGHU_SAVE_CHANGED, refresh);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [phase]);
 
   // 主界面自动存档：战斗与奇遇的临时局面不入档
   useEffect(() => {
-    if (phase !== 'play' || !hero || battle) return;
+    if (phase !== 'play' || !hero || battle || event) return;
     const data: SaveData = {
       v: 1,
       playerName,
@@ -1962,13 +2022,16 @@ export function JianghuGame() {
       treasure,
       prison,
       companions,
+      collectedSpots,
     };
     try {
       window.localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+      setSaveIssue('');
     } catch {
-      // 存储不可用时静默跳过
+      setSaveIssue('自动存档失败，请检查浏览器存储空间再继续。');
+      recordDiagnostic('game-save-error', { feature: 'game', reason: 'storage' });
     }
-  }, [phase, hero, nodeId, cleared, battle, playerName, avatarKey, originKey, questProgress, activeQuestId, treasure, prison, companions]);
+  }, [phase, hero, nodeId, cleared, battle, event, playerName, avatarKey, originKey, questProgress, activeQuestId, treasure, prison, companions, collectedSpots]);
 
   // 走到结局即清档，避免读档回到结局前一幕
   useEffect(() => {
@@ -1976,7 +2039,8 @@ export function JianghuGame() {
     try {
       window.localStorage.removeItem(SAVE_KEY);
     } catch {
-      // 忽略存储异常
+      setSaveIssue('结局已达成，浏览器存储无法更新。');
+      recordDiagnostic('game-save-error', { feature: 'game', reason: 'storage' });
     }
     setSaveData(null);
   }, [phase]);
@@ -2021,9 +2085,8 @@ export function JianghuGame() {
     setTreasure(defaultTreasure());
     setPrison(defaultPrison());
     setCompanions(defaultCompanions());
-    worldAutoOpened.current = true;
-    setWorldOpen(true);
-    setTalkOpen(false);
+    setCollectedSpots([]);
+    setWorldOpen(false);
     setActiveQuestId(null);
     travelCount.current = 0;
     logSeq.current = 2 + gifted.lines.length;
@@ -2034,19 +2097,24 @@ export function JianghuGame() {
     ]);
   };
 
-  const clearSave = () => {
+  const clearSave = (): boolean => {
     try {
       window.localStorage.removeItem(SAVE_KEY);
     } catch {
-      // 忽略存储异常
+      setSaveIssue('无法删除存档，请检查浏览器存储权限。');
+      recordDiagnostic('game-save-error', { feature: 'game', reason: 'storage' });
+      return false;
     }
     setSaveData(null);
+    setIdlePreview(null);
+    setSaveIssue('');
+    return true;
   };
 
   /** 读档回到主界面：战斗与奇遇不恢复，节点重新抉择 */
   const continueSave = () => {
     if (!saveData) return;
-    const restored = normalizeHero(saveData.hero);
+    const restored = saveData.hero;
     // 离线挂机结算：先补经验与银两，再进入江湖
     const gain = idlePreview;
     let resumed = restored;
@@ -2064,13 +2132,16 @@ export function JianghuGame() {
     setCleared(saveData.cleared ?? []);
     setQuestProgress(saveData.questProgress ?? {});
     setActiveQuestId(saveData.activeQuestId ?? null);
+    setTreasure(saveData.treasure ?? defaultTreasure());
+    setPrison(refreshDaily(saveData.prison ?? defaultPrison()));
+    setCompanions(saveData.companions ?? defaultCompanions());
+    setCollectedSpots(saveData.collectedSpots ?? []);
     setPhase('play');
     setEvent(null);
     setBattle(null);
     setEndingKey(null);
     setPanel(null);
-    worldAutoOpened.current = true;
-    setWorldOpen(true);
+    setWorldOpen(false);
     travelCount.current = 0;
     logSeq.current = 1;
     setLogs([{ id: 1, text: `续接江湖录 · ${NODES[saveData.nodeId].title}`, tone: 'info' }]);
@@ -2088,7 +2159,7 @@ export function JianghuGame() {
   };
 
   const restart = () => {
-    clearSave();
+    if (!clearSave()) return;
     setPhase('origin');
     setOrigin(null);
     setOriginKey(null);
@@ -2098,6 +2169,7 @@ export function JianghuGame() {
     setBattle(null);
     setEndingKey(null);
     setPanel(null);
+    setWorldOpen(false);
     setCleared([]);
     setLogs([]);
     travelCount.current = 0;
@@ -2107,20 +2179,14 @@ export function JianghuGame() {
     setChapterIntro(null);
   };
 
-  // 选完出身 / 重开后，自动落地世界，避免一上来就是文字页
-  useEffect(() => {
-    if (worldAutoOpened.current) return;
-    if (phase !== 'play' || !hero || !originKey) return;
-    worldAutoOpened.current = true;
-    setWorldOpen(true);
-  }, [phase, hero, originKey]);
-
   // 逐字显示当前节点正文；切换节点时重置
   useEffect(() => {
-    const text = NODES[nodeId]?.text ?? "";
-    setTypedLen(0);
-    setTypingDone(text.length === 0);
-    if (!text.length) return;
+    if (phase !== 'play') return;
+    const text = NODES[nodeId]?.text ?? '';
+    const reveal = !text.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    setTypedLen(reveal ? text.length : 0);
+    setTypingDone(reveal);
+    if (reveal) return;
     let i = 0;
     const timer = window.setInterval(() => {
       i += 1;
@@ -2130,8 +2196,9 @@ export function JianghuGame() {
         setTypingDone(true);
       }
     }, 22);
+    typingTimer.current = timer;
     return () => window.clearInterval(timer);
-  }, [nodeId]);
+  }, [nodeId, phase]);
 
   // ——— 剧情推进 ———
 
@@ -2178,12 +2245,6 @@ export function JianghuGame() {
       setHero(next);
       setEvent({ ev, next: choice.next });
       return;
-    }
-    const tgt = NODES[choice.next];
-    // 世界优先：没有战斗、不是结局，选完就回城继续走
-    if (tgt && !tgt.ending) {
-      setTalkOpen(false);
-      setWorldOpen(true);
     }
     enter(choice.next, next);
   };
@@ -3386,6 +3447,22 @@ export function JianghuGame() {
 
   return (
     <div className="w-full max-w-3xl mx-auto">
+      <ConfirmDialog open={saveAction !== null} danger
+        title={saveAction === 'discard' ? '弃用当前存档？' : '开始新的一局？'}
+        message={saveAction === 'replace' ? '选定武学后，新角色会覆盖当前存档。' : '当前冒险进度将被清除。'}
+        confirmLabel={saveAction === 'discard' ? '弃档' : '开始新的一局'}
+        onCancel={() => setSaveAction(null)}
+        onConfirm={() => {
+          setSaveAction(null);
+          if (saveAction === 'discard') clearSave();
+          else if (saveAction === 'replace' && selectedOrigin) pickOrigin(selectedOrigin);
+          else if (saveAction === 'restart') restart();
+        }} />
+      {saveIssue && (
+        <p role="status" className="mx-auto mb-3 max-w-md rounded-lg border border-warning/40 bg-warning/10 p-2 text-sm text-warning">
+          {saveIssue}
+        </p>
+      )}
       <style>{`
         @keyframes jh-fx-rise {
           0% { opacity: 0; transform: translateY(8px) scale(0.7); }
@@ -3466,7 +3543,7 @@ export function JianghuGame() {
                   </button>
                   <button
                     type="button"
-                    onClick={clearSave}
+                    onClick={() => setSaveAction('discard')}
                     className="border border-[#8a8175] px-3 py-1 text-[11px] text-[#3a352d] hover:bg-black/5"
                   >
                     弃档
@@ -3547,8 +3624,9 @@ export function JianghuGame() {
                 type="button"
                 disabled={!originKey || !playerName.trim()}
                 onClick={() => {
-                  const o = ORIGINS.find((x) => x.key === originKey);
-                  if (o) pickOrigin(o);
+                  if (!selectedOrigin) return;
+                  if (saveData || saveIssue) setSaveAction('replace');
+                  else pickOrigin(selectedOrigin);
                 }}
                 className="border-2 border-[#c9bfa8] bg-[#201d19] px-12 py-2 text-base font-bold tracking-[0.4em] text-[#e8dfc8] shadow-md transition-opacity disabled:opacity-40"
               >
@@ -3605,14 +3683,8 @@ export function JianghuGame() {
       )}
 
       {/* ════ 游戏主界面 ════ */}
-      {(phase === 'play' || phase === 'end') && hero && node && (talkOpen || !worldOpen) && (
-        <div
-          className={
-            talkOpen
-              ? 'fixed inset-0 z-[90] overflow-y-auto bg-black/55 p-3 backdrop-blur-[2px] sm:p-6'
-              : 'min-h-full bg-[#0b0d10] p-3 sm:p-6'
-          }
-        >
+      {(phase === 'play' || phase === 'end') && hero && node && !worldOpen && (
+        <div className="min-h-full bg-[#0b0d10] p-3 sm:p-6">
           {/* 人物状态条：人头 + 属性（手游式顶部状态栏） */}
           <div className="mb-2 flex items-center gap-2.5 rounded-xl border border-white/12 bg-black/55 p-2 backdrop-blur-sm">
             <Portrait name={avatarKey} size={52} ring="border-accent/50" />
@@ -3654,42 +3726,39 @@ export function JianghuGame() {
                 <span>🗺️ 残图 {itemCount(hero, '藏宝图碎片')}/3</span>
               </div>
             </div>
-            <div className="flex shrink-0 flex-col gap-1">
+            {phase === 'play' && <div className="flex shrink-0 flex-col gap-1">
               <button type="button" onClick={() => setShowLog((v) => !v)} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
                 {showLog ? '收起记录' : '江湖行录'}
               </button>
               <button type="button" onClick={() => setPanel('martial')} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
                 武学
               </button>
-              <button type="button" onClick={() => setPanel('town')} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
-                行程
-              </button>
               <button type="button" onClick={() => setPanel('bag')} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
                 行囊
               </button>
-              <button type="button" onClick={() => setPanel('meridian')} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
-                经脉
-              </button>
-              <button type="button" onClick={() => setPanel('quest')} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
-                悬赏
-              </button>
-              <button type="button" onClick={() => setPanel('sect')} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
-                门派
-              </button>
-              <button type="button" onClick={() => setPanel('treasure')} className="rounded-md border border-warning/50 bg-warning/10 px-2 py-1 text-[10px] text-warning hover:bg-warning/20">
-                宝藏
-              </button>
-              <button type="button" onClick={() => setPanel('prison')} className="rounded-md border border-danger/50 bg-danger/10 px-2 py-1 text-[10px] text-danger hover:bg-danger/20">
-                天牢
-              </button>
-              <button type="button" onClick={() => setPanel('companions')} className="rounded-md border border-success/50 bg-success/10 px-2 py-1 text-[10px] text-success hover:bg-success/20">
-                同伴
-              </button>
               <button type="button" onClick={() => setWorldOpen(true)} className="rounded-md border border-accent/50 bg-accent/10 px-2 py-1 text-[10px] text-accent hover:bg-accent/20">
-                世界
+                进城探索
               </button>
-            </div>
+              <button type="button" onClick={() => setMoreOptions((open) => !open)}
+                aria-expanded={moreOptions} aria-controls="jianghu-more-options"
+                className="rounded-md border border-line px-2 py-1 text-[10px] text-muted">
+                {moreOptions ? '收起玩法' : '更多玩法'}
+              </button>
+            </div>}
           </div>
+          {phase === 'play' && moreOptions && (
+            <div id="jianghu-more-options" className="mb-3 flex flex-wrap gap-1.5 rounded-lg border border-white/12 bg-black/55 p-2">
+              {([
+                ['town', '行程'], ['quest', '悬赏'], ['sect', '门派'], ['meridian', '经脉'],
+                ['treasure', '宝藏'], ['prison', '天牢'], ['companions', '同伴'],
+              ] as const).map(([key, label]) => (
+                <button key={key} type="button" className="btn-ghost btn-sm" onClick={() => {
+                  setFocusedQuest(null);
+                  setPanel(key);
+                }}>{label}</button>
+              ))}
+            </div>
+          )}
 
           {/* 场景图（实物） */}
           <div className="relative mb-3 overflow-hidden rounded-xl border border-line">
@@ -3809,7 +3878,11 @@ export function JianghuGame() {
                 {/* 正文：点击跳过打字机 */}
                 <button
                   type="button"
-                  onClick={() => { if (!typingDone) setTypedLen(node.text.length); setTypingDone(true); }}
+                  onClick={() => {
+                    window.clearInterval(typingTimer.current);
+                    setTypedLen(node.text.length);
+                    setTypingDone(true);
+                  }}
                   className="block w-full px-3.5 py-3 text-left"
                 >
                   <p className="text-[14px] leading-[1.85] text-white/92 sm:text-[15px]">
@@ -3824,6 +3897,7 @@ export function JianghuGame() {
                     <button
                       key={i}
                       type="button"
+                      disabled={!typingDone}
                       onClick={() => choose(c)}
                       className={"group flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-[13px] transition-all hover:translate-x-0.5 " + (c.combat ? "border-danger/45 bg-danger/12 text-white/95 hover:border-danger/75" : "border-white/15 bg-white/5 text-white/92 hover:border-accent/60 hover:bg-white/10")}
                     >
@@ -3860,18 +3934,11 @@ export function JianghuGame() {
             </div>
           )}
 
-          <div className="mt-3 flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => { setTalkOpen(false); setWorldOpen(true); }}
-              className="rounded-lg border border-accent/50 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent/20"
-            >
-              🗺️ 回到城中
+          {phase === 'play' && (
+            <button type="button" onClick={() => setSaveAction('restart')} className="mt-3 text-xs text-faint hover:text-content">
+              重开一局
             </button>
-            <button type="button" onClick={restart} className="text-xs text-faint hover:text-content">
-              ↻ 重开一局
-            </button>
-          </div>
+          )}
         </div>
       )}
 
@@ -4335,7 +4402,7 @@ export function JianghuGame() {
             </div>
 
             <div className="mt-3 space-y-2">
-              {QUESTS.map((q) => {
+              {(focusedQuest ? QUESTS.filter((q) => q.id === focusedQuest) : QUESTS).map((q) => {
                 const locked = hero.level < q.minLevel;
                 const done = cleared.includes(q.id) || questProgress[q.id]?.done;
                 const info = SCENES[q.scene] ?? SCENES.huashan;
@@ -4388,6 +4455,9 @@ export function JianghuGame() {
               })}
             </div>
 
+            {focusedQuest && (
+              <button type="button" className="btn-ghost btn-sm mt-2" onClick={() => setFocusedQuest(null)}>查看全部悬赏</button>
+            )}
             <div className="mt-4 text-[11px] font-semibold text-content">场景探索 · 福州挖宝</div>
             <div className="mt-1.5 grid grid-cols-3 gap-2">
               <button type="button" onClick={exploreHerbs} className="rounded-lg border border-line p-2 text-left text-[10px] text-muted hover:text-content">
@@ -4794,14 +4864,21 @@ export function JianghuGame() {
       )}
 
       {/* ════ 可自由行走的世界层 ════ */}
-      {worldOpen && (
+      {phase === 'play' && worldOpen && hero && node && (
         <WorldScene
-          onClose={() => { setWorldOpen(false); setTalkOpen(false); }}
-          school={hero?.school ?? "dao"}
+          onClose={() => setWorldOpen(false)}
+          story={{ id: node.id, title: node.title }}
+          onViewQuest={(id) => {
+            setFocusedQuest(id);
+            setPanel('quest');
+            setWorldOpen(false);
+          }}
+          school={hero.school}
           npcQuests={worldNpcQuests}
           hud={worldHud}
-          onCollect={(kind) => {
-            if (!hero) return '';
+          collectedSpots={collectedSpots}
+          onCollect={(kind, id) => {
+            setCollectedSpots((spots) => [...spots, id]);
             if (kind === 'herb') {
               const next = applyEffects({ ...hero, lifeSkills: gainLifeSkill(hero.lifeSkills ?? defaultLifeSkills(), 'herb', 6) }, { items: ['草药', '草药'] });
               setHero(gainWine(next, 1));
@@ -4818,10 +4895,6 @@ export function JianghuGame() {
             setHero(next);
             pushLog('【宝箱】箱底压着些碎银和一瓶金创药。', 'win');
             return '银两 +30 · 金创药 ×1';
-          }}
-          onEnterNode={(id) => {
-            setTalkOpen(true);
-            if (hero && NODES[id]) enter(id, hero);
           }}
         />
       )}

@@ -18,6 +18,7 @@
 
 import { db } from './db';
 import { buildWatchUrl } from './utils';
+import { JIANGHU_NAME, JIANGHU_SAVE_KEY } from './jianghu-meta';
 
 export type MemoryKind = 'watch' | 'game' | 'download' | 'favorite' | 'search' | 'map' | 'note';
 
@@ -307,7 +308,7 @@ const GAME_NAME_MAP: Record<string, string> = {
   runner: '奶龙快跑',
   carrot: '保卫萝卜',
   autochess: '云顶自走棋',
-  jianghu: '江湖风云录',
+  jianghu: JIANGHU_NAME,
   survivor: '星火突围',
 };
 
@@ -406,14 +407,14 @@ export async function hydrateMemoryFromExistingStores(): Promise<MemoryEvent[]> 
       }
     }
 
-    const jhRaw = window.localStorage.getItem('jianghu.save.v1');
+    const jhRaw = window.localStorage.getItem(JIANGHU_SAVE_KEY);
     if (jhRaw) {
       const jh = JSON.parse(jhRaw) as { playerName?: string; hero?: { level?: number }; lastIdle?: number };
       if (jh?.hero) {
         addIfMissing({
           id: 'game:jianghu',
           kind: 'game',
-          title: '江湖风云录',
+          title: JIANGHU_NAME,
           detail: `${jh.playerName || '侠客'} · Lv.${jh.hero.level ?? 1}`,
           tag: '剧情 RPG',
           href: '/game?play=jianghu',

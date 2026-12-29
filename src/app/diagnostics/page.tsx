@@ -12,7 +12,7 @@ import {
 
 const FEATURES = {
   search: '搜索', playback: '播放与换源', download: '下载', sync: '账号同步',
-  login: '登录', live: '直播', other: '其他',
+  login: '登录', live: '直播', game: '游戏', other: '其他',
 } as const;
 
 const ISSUE_TYPES = ['manual-broken', 'manual-unexpected', 'manual-slow'] as const;
