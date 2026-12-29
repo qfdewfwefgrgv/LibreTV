@@ -1,9 +1,13 @@
 export const DIAGNOSTICS_KEY = 'libretv:diagnostics:v1';
 export const DIAGNOSTICS_CHANGED = 'libretv:diagnostics-changed';
 export const DIAGNOSTICS_LIMIT = 80;
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const DIAGNOSTICS_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const DIAGNOSTICS_BATCH_LIMIT = 10;
+export const DIAGNOSTICS_UPLOAD_KEY = 'libretv:diagnostics-auto-upload';
 const MERGE_WINDOW_MS = 10_000;
 const MAX_STORAGE_CHARS = 64_000;
+const CHUNK_HASH = /^[a-f\d]{8,32}$/i;
+const REPORT_ID = /^[a-f\d]{32}$/;
 
 export const diagnosticLabels = {
   'page-render': '页面渲染异常',
@@ -57,8 +61,16 @@ export interface DiagnosticEntry {
 type DiagnosticContext = Pick<DiagnosticEntry, 'feature' | 'api' | 'reason' | 'status' | 'affected' |
   'digest' | 'asset' | 'line' | 'column'>;
 
-let memory: DiagnosticEntry[] = [];
+type LocalEntry = DiagnosticEntry & { reportId?: string; uploadedCount?: number };
+export type DiagnosticReport = Omit<DiagnosticEntry, 'asset'> & { id: string; chunk?: string };
+
+let memory: LocalEntry[] = [];
 let usingMemory = false;
+let uploadPreference: boolean | undefined;
+let uploadTimer: ReturnType<typeof setTimeout> | undefined;
+let uploading = false;
+let nextUploadAt = 0;
+let retryDelay = 5_000;
 
 function oneOf<T extends string>(values: readonly T[], value: unknown): T | undefined {
   return typeof value === 'string' ? values.find((item) => item === value) : undefined;
@@ -89,14 +101,25 @@ function parseEntry(raw: unknown, now: number): DiagnosticEntry | null {
   const input = raw as Record<string, unknown>;
   const kind = oneOf(Object.keys(diagnosticLabels) as DiagnosticKind[], input.kind);
   const page = oneOf(PAGES, input.page);
-  const at = integer(input.at, now - MAX_AGE_MS, now + 60_000);
+  const at = integer(input.at, now - DIAGNOSTICS_MAX_AGE_MS, now + 60_000);
   const firstAt = at === undefined ? undefined : integer(input.firstAt, 0, at);
   const count = integer(input.count, 1, 9999);
   if (!kind || !page || at === undefined || firstAt === undefined || count === undefined) return null;
   return { kind, page, at, firstAt, count, ...safeContext(input) };
 }
 
-export function readDiagnostics(now = Date.now()): DiagnosticEntry[] {
+export function parseDiagnosticReport(raw: unknown, now = Date.now()): DiagnosticReport | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const input = raw as Record<string, unknown>;
+  if (typeof input.id !== 'string' || !REPORT_ID.test(input.id)) return null;
+  const parsed = parseEntry(input, now);
+  if (!parsed) return null;
+  const chunk = typeof input.chunk === 'string' && CHUNK_HASH.test(input.chunk) ? input.chunk : undefined;
+  delete parsed.asset;
+  return { ...parsed, id: input.id, chunk, line: chunk ? parsed.line : undefined, column: chunk ? parsed.column : undefined };
+}
+
+function readLocalEntries(now = Date.now(), includeUpload = true): LocalEntry[] {
   if (typeof window === 'undefined') return [];
   let rows: unknown = memory;
   try {
@@ -108,11 +131,20 @@ export function readDiagnostics(now = Date.now()): DiagnosticEntry[] {
   if (!Array.isArray(rows)) return [];
   return rows.slice(-DIAGNOSTICS_LIMIT).flatMap((row) => {
     const entry = parseEntry(row, now);
-    return entry ? [entry] : [];
+    if (!entry) return [];
+    if (!includeUpload) return [entry];
+    const { reportId, uploadedCount } = row as LocalEntry;
+    return typeof reportId === 'string' && REPORT_ID.test(reportId)
+      ? [{ ...entry, reportId, uploadedCount: integer(uploadedCount, 0, entry.count) ?? 0 }]
+      : [entry];
   });
 }
 
-function writeDiagnostics(entries: DiagnosticEntry[]): void {
+export function readDiagnostics(now = Date.now()): DiagnosticEntry[] {
+  return readLocalEntries(now, false);
+}
+
+function writeDiagnostics(entries: LocalEntry[]): void {
   memory = entries;
   try {
     if (entries.length) window.localStorage.setItem(DIAGNOSTICS_KEY, JSON.stringify(entries));
@@ -120,6 +152,89 @@ function writeDiagnostics(entries: DiagnosticEntry[]): void {
     usingMemory = false;
   } catch { usingMemory = true; }
   window.dispatchEvent(new Event(DIAGNOSTICS_CHANGED));
+}
+
+export function diagnosticsUploadEnabled(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (uploadPreference !== undefined) return uploadPreference;
+  try { return window.localStorage.getItem(DIAGNOSTICS_UPLOAD_KEY) !== 'off'; }
+  catch { return false; }
+}
+
+export function setDiagnosticsUploadEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DIAGNOSTICS_UPLOAD_KEY, enabled ? 'on' : 'off');
+    uploadPreference = undefined;
+  }
+  catch { uploadPreference = enabled; }
+  if (enabled) resumeDiagnosticUploads();
+  else writeDiagnostics(readDiagnostics());
+}
+
+function newReportId(): string | undefined {
+  if (!diagnosticsUploadEnabled() || typeof crypto === 'undefined') return;
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export function resumeDiagnosticUploads(): void {
+  if (!diagnosticsUploadEnabled() || uploadTimer !== undefined || uploading) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  uploadTimer = setTimeout(() => {
+    uploadTimer = undefined;
+    void uploadDiagnostics();
+  }, Math.max(3_000, nextUploadAt - Date.now()));
+}
+
+async function uploadDiagnostics(): Promise<void> {
+  if (!diagnosticsUploadEnabled() || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+  const batch = readLocalEntries()
+    .filter((entry) => entry.reportId && entry.count > (entry.uploadedCount ?? 0))
+    .slice(0, DIAGNOSTICS_BATCH_LIMIT)
+    .flatMap((entry) => {
+      const chunk = entry.asset?.match(/(?:^|[-/.])([a-f\d]{8,32})\.js$/i)?.[1];
+      const report = parseDiagnosticReport({ ...entry, id: entry.reportId, chunk });
+      return report ? [report] : [];
+    });
+  if (!batch.length) return;
+
+  uploading = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  try {
+    // 同站匿名发送。使用原生 fetch，避免上报接口自身失败触发新的诊断。
+    const response = await fetch('/api/diagnostics', {
+      method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entries: batch }),
+      keepalive: true,
+      signal: controller.signal,
+    });
+    if (response.status !== 204 && ![400, 413, 415].includes(response.status)) {
+      const wait = Number(response.headers.get('Retry-After'));
+      if (Number.isFinite(wait) && wait > 0) retryDelay = Math.max(retryDelay, Math.min(wait * 1000, 300_000));
+      throw new Error('Diagnostic upload failed');
+    }
+    const sent = new Map(batch.map((entry) => [entry.id, entry.count]));
+    writeDiagnostics(readLocalEntries().map((entry) => {
+      const count = entry.reportId ? sent.get(entry.reportId) : undefined;
+      return count === undefined ? entry : { ...entry, uploadedCount: Math.max(entry.uploadedCount ?? 0, count) };
+    }));
+    retryDelay = 5_000;
+    nextUploadAt = Date.now() + 5_000;
+  } catch {
+    nextUploadAt = Date.now() + retryDelay;
+    retryDelay = Math.min(retryDelay * 2, 300_000);
+  } finally {
+    clearTimeout(timeout);
+    uploading = false;
+    if (readLocalEntries().some((entry) => entry.reportId && entry.count > (entry.uploadedCount ?? 0))) {
+      resumeDiagnosticUploads();
+    }
+  }
 }
 
 function pageOf(pathname: string): DiagnosticEntry['page'] {
@@ -138,22 +253,32 @@ export function recordDiagnostic(kind: DiagnosticKind, context: DiagnosticContex
   try {
     const at = Date.now();
     const entry = { kind, page: pageOf(window.location.pathname), ...safeContext({ ...context, build: currentBuild() }) };
-    const previous = readDiagnostics(at);
+    const previous = readLocalEntries(at);
     const last = previous.at(-1);
+    const enabled = diagnosticsUploadEnabled();
     if (last) {
-      const { at: lastAt, firstAt, count, ...same } = last;
-      if (at >= lastAt && at - lastAt <= MERGE_WINDOW_MS && JSON.stringify(same) === JSON.stringify(entry)) {
-        previous[previous.length - 1] = { ...entry, at, firstAt, count: Math.min(count + 1, 9999) };
+      const { at: lastAt, firstAt, count, reportId, uploadedCount, ...same } = last;
+      if ((!enabled || reportId) && at >= lastAt && at - lastAt <= MERGE_WINDOW_MS &&
+        JSON.stringify(same) === JSON.stringify(entry)) {
+        previous[previous.length - 1] = {
+          ...entry, at, firstAt, count: Math.min(count + 1, 9999), reportId: enabled ? reportId : undefined, uploadedCount,
+        };
         writeDiagnostics(previous);
+        resumeDiagnosticUploads();
         return;
       }
     }
-    previous.push({ ...entry, at, firstAt: at, count: 1 });
+    previous.push({ ...entry, at, firstAt: at, count: 1, reportId: newReportId() });
     writeDiagnostics(previous.slice(-DIAGNOSTICS_LIMIT));
+    resumeDiagnosticUploads();
   } catch { /* 诊断失败不影响当前功能 */ }
 }
 
 export function clearDiagnostics(): void {
+  clearTimeout(uploadTimer);
+  uploadTimer = undefined;
+  nextUploadAt = 0;
+  retryDelay = 5_000;
   writeDiagnostics([]);
 }
 
@@ -205,6 +330,7 @@ export function recordAssetDiagnostic(url: string): void {
 export function recordApiDiagnostic(kind: 'api-network' | 'api-response' | 'api-json', url: string, status?: number): void {
   if (!url.startsWith('/api/')) return;
   const group = url.split(/[/?#]/)[2];
+  if (group === 'diagnostics' || (group === 'admin' && url.startsWith('/api/admin/diagnostics'))) return;
   recordDiagnostic(kind, { api: oneOf(API_GROUPS, group) ?? 'other', status });
 }
 

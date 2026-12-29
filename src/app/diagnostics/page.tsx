@@ -6,7 +6,8 @@ import { ConfirmDialog } from '@/components/confirm-dialog';
 import { copyToClipboard } from '@/lib/clipboard';
 import {
   clearDiagnostics, DIAGNOSTICS_CHANGED, DIAGNOSTICS_KEY, diagnosticLabels,
-  exportDiagnostics, readDiagnostics, recordDiagnostic, serializeDiagnostics, type DiagnosticEntry,
+  DIAGNOSTICS_UPLOAD_KEY, diagnosticsUploadEnabled, exportDiagnostics, readDiagnostics, recordDiagnostic,
+  serializeDiagnostics, setDiagnosticsUploadEnabled, type DiagnosticEntry,
 } from '@/lib/diagnostic-log';
 
 const FEATURES = {
@@ -20,12 +21,16 @@ export default function DiagnosticsPage() {
   const [entries, setEntries] = useState<DiagnosticEntry[]>([]);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const [message, setMessage] = useState('');
+  const [autoUpload, setAutoUpload] = useState<boolean | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
   useEffect(() => {
-    const refresh = () => setEntries(readDiagnostics().reverse());
+    const refresh = () => {
+      setEntries(readDiagnostics().reverse());
+      setAutoUpload(diagnosticsUploadEnabled());
+    };
     const onStorage = (event: StorageEvent) => {
-      if (event.key === DIAGNOSTICS_KEY || event.key === null) refresh();
+      if (event.key === DIAGNOSTICS_KEY || event.key === DIAGNOSTICS_UPLOAD_KEY || event.key === null) refresh();
     };
     refresh();
     window.addEventListener(DIAGNOSTICS_CHANGED, refresh);
@@ -53,7 +58,8 @@ export default function DiagnosticsPage() {
       ? chosenFeature as keyof typeof FEATURES : 'other';
     const issue = ISSUE_TYPES.find((kind) => kind === form.get('issue')) ?? 'manual-broken';
     recordDiagnostic(issue, { feature });
-    download();
+    if ((event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'export') download();
+    else setMessage(diagnosticsUploadEnabled() ? '问题已记录，将在后台自动上报。' : '问题已记录到本机。');
   }
 
   return (
@@ -61,8 +67,23 @@ export default function DiagnosticsPage() {
       <Link href="/" className="btn-ghost btn-sm">返回首页</Link>
       <h1 className="mt-4 text-xl font-semibold text-content">诊断日志</h1>
       <p className="mt-1 text-sm text-muted">
-        可查看最近 7 天的日志，最多 80 条。自动记录保存在本机，报告由你主动导出。
+        本机最多保留最近 7 天的 80 条日志。
       </p>
+
+      <section className="card mt-5 p-4" aria-label="自动上报">
+        <label className="flex items-center justify-between gap-3 font-semibold text-content">
+          自动上报诊断
+          <input type="checkbox" checked={autoUpload === true} disabled={autoUpload === null}
+            onChange={(event) => {
+              setDiagnosticsUploadEnabled(event.target.checked);
+              setAutoUpload(event.target.checked);
+            }} />
+        </label>
+        <p className="mt-2 text-sm text-muted">
+          开启后，检测到的错误和你主动标记的问题会在后台发送到本站，仅管理员和开发者可查看。
+          上报包含功能、错误类别及版本等诊断信息。复现步骤仅随本地导出或复制。
+        </p>
+      </section>
 
       <section className="card mt-5 p-4" aria-label="记录功能异常">
         <h2 className="font-semibold text-content">记录功能异常</h2>
@@ -82,13 +103,14 @@ export default function DiagnosticsPage() {
             </label>
           </div>
           <label className="block text-sm text-muted">
-            复现步骤（可选，随这次导出）
+            复现步骤（可选，随本地导出或复制）
             <textarea className="mt-1 block w-full rounded-md border border-line bg-surface p-2 text-content"
               placeholder="点了哪里、预期结果和实际结果。请勿填写账号密码、验证码或含令牌的链接。"
               maxLength={500} rows={3} ref={noteRef} />
           </label>
           <div className="flex flex-wrap gap-2">
-            <button type="submit" className="btn-primary btn-sm">记录并导出</button>
+            <button type="submit" className="btn-primary btn-sm">记录问题</button>
+            <button type="submit" value="export" className="btn-ghost btn-sm">记录并导出</button>
             <button type="button" className="btn-ghost btn-sm" onClick={download} disabled={!entries.length}>导出已有日志</button>
             <button type="button" className="btn-ghost btn-sm" onClick={() => void copyReport()} disabled={!entries.length}>复制报告</button>
           </div>

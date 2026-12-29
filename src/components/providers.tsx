@@ -15,7 +15,7 @@ import { CloudSyncBridge } from './cloud-sync';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
 import { api, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
-import { recordAssetDiagnostic, recordRuntimeDiagnostic } from '@/lib/diagnostic-log';
+import { recordAssetDiagnostic, recordRuntimeDiagnostic, resumeDiagnosticUploads } from '@/lib/diagnostic-log';
 
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
@@ -40,9 +40,12 @@ export function Providers({ children }: { children: ReactNode }) {
     const onRejection = (event: PromiseRejectionEvent) => recordRuntimeDiagnostic('promise-error', event.reason);
     window.addEventListener('error', onError, true);
     window.addEventListener('unhandledrejection', onRejection);
+    window.addEventListener('online', resumeDiagnosticUploads);
+    resumeDiagnosticUploads();
     return () => {
       window.removeEventListener('error', onError, true);
       window.removeEventListener('unhandledrejection', onRejection);
+      window.removeEventListener('online', resumeDiagnosticUploads);
     };
   }, []);
 

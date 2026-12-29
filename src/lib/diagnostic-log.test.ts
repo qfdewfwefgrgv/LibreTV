@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   clearDiagnostics, DIAGNOSTICS_KEY, DIAGNOSTICS_LIMIT, readDiagnostics, recordApiDiagnostic,
-  recordDiagnostic, recordRuntimeDiagnostic,
+  recordDiagnostic, recordRuntimeDiagnostic, resumeDiagnosticUploads, setDiagnosticsUploadEnabled,
 } from './diagnostic-log';
 
 const now = new Date('2026-05-01T12:00:00Z');
@@ -69,4 +69,54 @@ it('keeps a usable session log when persistent storage is full', () => {
   expect(readDiagnostics()).toMatchObject([{ kind: 'download-error', reason: 'storage' }]);
   clearDiagnostics();
   expect(readDiagnostics()).toEqual([]);
+});
+
+it('uploads only sanitized entries and retries the same report after a transient failure', async () => {
+  const send = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': '10' } }))
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', send);
+  recordRuntimeDiagnostic('runtime-error', new Error('private message'), {
+    filename: 'https://tv.example/_next/static/chunks/app/private-12345678.js?token=private',
+    line: 9,
+  });
+
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(send).toHaveBeenCalledTimes(1);
+  const [url, options] = send.mock.calls[0];
+  expect(url).toBe('/api/diagnostics');
+  expect(options).toMatchObject({ credentials: 'omit', referrerPolicy: 'no-referrer' });
+  expect(String(options?.body)).not.toContain('private');
+  expect(JSON.parse(String(options?.body)).entries[0]).toMatchObject({
+    kind: 'runtime-error', page: '/watch', chunk: '12345678', line: 9,
+  });
+  await vi.advanceTimersByTimeAsync(9999);
+  expect(send).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1][1]?.body).toBe(options?.body);
+  resumeDiagnosticUploads();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it('uploads after coming online and leaves entries recorded while disabled on the device', async () => {
+  const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
+  const network = { onLine: false };
+  vi.stubGlobal('fetch', send);
+  vi.stubGlobal('navigator', network);
+  recordDiagnostic('manual-broken', { feature: 'login' });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(send).not.toHaveBeenCalled();
+  network.onLine = true;
+  resumeDiagnosticUploads();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(send).toHaveBeenCalledTimes(1);
+
+  setDiagnosticsUploadEnabled(false);
+  recordDiagnostic('manual-unexpected', { feature: 'sync' });
+  setDiagnosticsUploadEnabled(true);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(readDiagnostics()).toHaveLength(2);
 });

@@ -128,6 +128,13 @@ function createSchema(database: AccountDatabase) {
       PRIMARY KEY (user_id, kind, item_id)
     );
     CREATE INDEX IF NOT EXISTS user_sync_user ON user_sync(user_id, kind, updated_at);
+    CREATE TABLE IF NOT EXISTS diagnostic_reports (
+      id TEXT PRIMARY KEY,
+      received_at INTEGER NOT NULL,
+      count INTEGER NOT NULL,
+      report TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS diagnostic_reports_recent ON diagnostic_reports(received_at DESC, id DESC);
   `);
   // 旧库升级：访客记录新增设备信息列，不重建表、不丢历史数据。
   const visitColumns = database.prepare('PRAGMA table_info(visits)').all() as { name: string }[];

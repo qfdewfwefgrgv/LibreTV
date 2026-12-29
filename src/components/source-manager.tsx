@@ -143,7 +143,7 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
       {current === 'io' && <ConfigIoPanel />}
       {current === 'diagnostics' && (
         <div className="space-y-3">
-          <SectionTitle title="诊断日志" hint="查看运行错误、记录功能异常并导出报告" />
+          <SectionTitle title="诊断日志" hint="查看运行错误、管理自动上报并记录功能异常" />
           <Link href="/diagnostics" className="btn-primary btn-sm" onClick={onClose}>打开诊断日志</Link>
         </div>
       )}
