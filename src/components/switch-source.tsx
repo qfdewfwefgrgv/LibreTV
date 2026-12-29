@@ -8,6 +8,7 @@ import { buildWatchUrl, cn } from '@/lib/utils';
 import { formatProbeEta, formatProbeKbps, formatProbeSize, probeStream } from '@/lib/stream-probe';
 import { useAppStore, resolveSource } from '@/lib/store';
 import { findSwitchEpisode, pickSwitchTitle } from '@/lib/source-switch';
+import { diagnosticReason, recordDiagnostic } from '@/lib/diagnostic-log';
 import { Icon } from './icon';
 import { SmartImage } from './smart-image';
 import { EmptyState, LoadingState } from './states';
@@ -160,6 +161,7 @@ export function SwitchSourceModal({
         // 主动中止不算失败，不提示
         const aborted = err instanceof DOMException && err.name === 'AbortError';
         if (!cancelled && !aborted) {
+          recordDiagnostic('source-switch-error', { feature: 'playback', reason: diagnosticReason(err) });
           setSearchError(true);
           setPhase('done');
         }

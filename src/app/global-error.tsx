@@ -1,5 +1,8 @@
 'use client';
 
+import { useEffect, useState } from 'react';
+import { exportDiagnostics, recordRuntimeDiagnostic } from '@/lib/diagnostic-log';
+
 /**
  * 根布局级错误兜底：layout 本身崩溃时启用，必须自带 <html>/<body>。
  * 此时主题脚本等均已失效，用内联样式保证基本可读。
@@ -11,6 +14,11 @@ export default function GlobalError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const [exportFailed, setExportFailed] = useState(false);
+  useEffect(() => {
+    recordRuntimeDiagnostic('root-render', error, { digest: error.digest });
+  }, [error]);
+
   return (
     <html lang="zh-CN">
       <body
@@ -43,6 +51,8 @@ export default function GlobalError({
         >
           刷新
         </button>
+        <button type="button" onClick={() => setExportFailed(!exportDiagnostics())}>导出诊断日志</button>
+        {exportFailed && <p role="alert">导出失败，请刷新后在设置里重试。</p>}
         {/* digest 用于线上日志定位，不含敏感信息，展示无妨 */}
         {error.digest && (
           <p style={{ margin: 0, fontSize: 11, color: '#6b7f99' }}>错误编号：{error.digest}</p>

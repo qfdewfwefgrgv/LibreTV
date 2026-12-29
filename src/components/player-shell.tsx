@@ -12,6 +12,7 @@ import {
 } from '@/lib/video-prefetcher';
 import { loadCacheSettings } from '@/lib/video-cache';
 import { formatTime } from '@/lib/utils';
+import { recordDiagnostic } from '@/lib/diagnostic-log';
 import { prefersTouchPointer } from '@/lib/touch-pointer';
 import {
   ART_DEFAULT_CONTROL_HIDE_MS,
@@ -342,6 +343,10 @@ export function PlayerShell({
           break;
         }
         case 'switch-source': {
+          recordDiagnostic('playback-error', {
+            feature: 'playback', reason: data.type === 'networkError' ? 'network'
+              : data.type === 'mediaError' ? 'decode' : 'unknown',
+          });
           // 覆盖播放开始后的场景：起播失败走 setError 遮罩；
           // 播放中失败走回调弹换源面板（父级未提供回调时同样 setError）
           const message = `${describeHlsError(data.type, data.details)}：${decision.reason}`;
@@ -529,6 +534,10 @@ export function PlayerShell({
         setupHls(art.video, currentMediaUrlRef.current, true);
         return;
       }
+      const code = art.video.error?.code;
+      recordDiagnostic('playback-error', {
+        feature: 'playback', reason: code === 2 ? 'network' : code === 3 ? 'decode' : code === 4 ? 'unsupported' : 'unknown',
+      });
       setError('视频播放失败，请尝试其他视频源');
     });
     art.on('video:timeupdate', () => {
@@ -582,7 +591,10 @@ export function PlayerShell({
       stallTimer.current = setTimeout(() => {
         stallTimer.current = undefined;
         if (isCurrentEpisode() && !art.video.paused && !art.video.seeking && art.video.readyState < 3 &&
-            art.video.currentTime - position < 0.25) setStalled(true);
+            art.video.currentTime - position < 0.25) {
+          recordDiagnostic('playback-stall', { feature: 'playback' });
+          setStalled(true);
+        }
       }, 8_000);
     });
     art.on('video:playing', () => {

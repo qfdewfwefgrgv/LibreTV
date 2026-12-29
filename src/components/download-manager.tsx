@@ -45,6 +45,7 @@ import {
 import { Switch } from './settings-shared';
 import { useHideCornerActions } from './hide-corner';
 import { recordMemory } from '@/lib/user-memory';
+import { diagnosticReason, recordDiagnostic } from '@/lib/diagnostic-log';
 
 /**
  * 全局下载管理器（UI 采用本站 Drawer 模式）：
@@ -262,6 +263,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       toast(`《${entry.title}》${where}`, 'success');
     } catch (err) {
       if (!abort.signal.aborted) {
+        recordDiagnostic('download-error', { feature: 'download', reason: diagnosticReason(err) });
         const reason = friendlyError(err);
         await updateDownloadRun(entry.id, runId, {
           status: 'error', errorMsg: reason, runId: undefined, leaseUntil: undefined,

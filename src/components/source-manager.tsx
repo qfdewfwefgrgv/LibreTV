@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { Drawer } from './drawer';
 import { useHideCornerActions } from './hide-corner';
 import { ConfirmDialog } from './confirm-dialog';
@@ -41,7 +42,7 @@ import { syncNow, useSyncStore } from '@/lib/cloud-sync';
  */
 
 type PrimaryTab = 'sources' | 'prefs' | 'data';
-type SecondaryTab = 'vod' | 'live' | 'subs' | 'playback' | 'image' | 'home' | 'io';
+type SecondaryTab = 'vod' | 'live' | 'subs' | 'playback' | 'image' | 'home' | 'io' | 'diagnostics';
 
 const PRIMARY_TABS: { id: PrimaryTab; label: string; icon: IconName }[] = [
   { id: 'sources', label: '源管理', icon: 'link' },
@@ -60,7 +61,7 @@ const SECONDARY_TABS: Record<PrimaryTab, { id: SecondaryTab; label: string }[]> 
     { id: 'image', label: '封面图加载' },
     { id: 'home', label: '首页与内容' },
   ],
-  data: [{ id: 'io', label: '配置导入导出' }],
+  data: [{ id: 'io', label: '配置导入导出' }, { id: 'diagnostics', label: '诊断日志' }],
 };
 
 const TAB_STORAGE_KEY = 'libretv-settings-tab';
@@ -140,6 +141,12 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
       {current === 'home' && <HomePanel />}
       {current === 'subs' && <SourceSubscriptions />}
       {current === 'io' && <ConfigIoPanel />}
+      {current === 'diagnostics' && (
+        <div className="space-y-3">
+          <SectionTitle title="诊断日志" hint="查看运行错误、记录功能异常并导出报告" />
+          <Link href="/diagnostics" className="btn-primary btn-sm" onClick={onClose}>打开诊断日志</Link>
+        </div>
+      )}
     </Drawer>
   );
 }

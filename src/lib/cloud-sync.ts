@@ -16,6 +16,7 @@ import { WATCH_SKIP_CHANGED_EVENT, WATCH_SKIP_STORAGE_KEY } from './watch-skip';
 import { USER_MEMORY_CHANGED_EVENT, USER_MEMORY_STORAGE_KEY } from './user-memory';
 import { applyBookmarkRows, BOOKMARK_CHANGED_EVENT, BOOKMARK_SYNC_BATCH, collectBookmarkSnapshot } from './watch-bookmark-store';
 import { applyWatchlistRows, collectWatchlistSnapshot, WATCHLIST_CHANGED_EVENT, WATCHLIST_SYNC_BATCH } from './watchlist-store';
+import { diagnosticReason, recordDiagnostic } from './diagnostic-log';
 
 /**
  * 账号云同步引擎：
@@ -529,6 +530,7 @@ export async function syncNow(): Promise<boolean> {
     return true;
   } catch (err) {
     if (identity?.userId !== userId) return false;
+    recordDiagnostic('sync-error', { feature: 'sync', reason: diagnosticReason(err) });
     const message = err instanceof Error ? err.message : '同步失败';
     useSyncStore.getState().patch({ state: 'error', error: message });
     return false;

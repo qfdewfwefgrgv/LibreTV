@@ -31,6 +31,7 @@ import { useAuth } from '@/components/auth';
 import { downloadAccountId } from '@/lib/download-storage';
 import { addToWatchlist, listWatchlist } from '@/lib/watchlist-store';
 import { watchlistItemId } from '@/lib/watchlist';
+import { diagnosticReason, recordDiagnostic } from '@/lib/diagnostic-log';
 
 /**
  * 首页：搜索（URL ?s= 驱动，可后退/分享）+ 豆瓣推荐。
@@ -243,6 +244,14 @@ function HomeContent() {
   );
   const failures = searchQuery.data?.failures ?? streamedResults.failures;
   const incomplete = searchQuery.data?.incomplete;
+  const finalFailedSources = searchQuery.data?.failures.length ?? 0;
+  useEffect(() => {
+    if (searchQuery.isError || incomplete) {
+      recordDiagnostic('search-error', { feature: 'search', reason: diagnosticReason(searchQuery.error) });
+    } else if (finalFailedSources) {
+      recordDiagnostic('search-partial', { feature: 'search', affected: finalFailedSources });
+    }
+  }, [searchQuery.error, searchQuery.errorUpdatedAt, searchQuery.isError, searchQuery.dataUpdatedAt, incomplete, finalFailedSources]);
   const retrySearch = () => {
     if (selectedSources.length && !searchQuery.isFetching) void searchQuery.refetch();
   };

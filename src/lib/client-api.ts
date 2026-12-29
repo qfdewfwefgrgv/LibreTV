@@ -3,6 +3,7 @@
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, SessionUser, ManagedUser, AdminOverview } from './types';
 import type { SyncChange, SyncRow } from './sync-types';
 import { aggregateSearchOutcomes } from './search-results';
+import { recordApiDiagnostic } from './diagnostic-log';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -92,8 +93,12 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     res = await fetch(url, init);
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    if (init?.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) throw err;
+    recordApiDiagnostic('api-network', url);
     throw new ApiError('网络请求失败，请检查网络连接', 0);
+  }
+  if (res.status >= 500 || res.status === 429 || (res.status === 404 && url.startsWith('/api/detail?'))) {
+    recordApiDiagnostic('api-response', url, res.status);
   }
   throwForAuthStatus(res);
   if (!res.ok) {
@@ -104,7 +109,12 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     } catch { /* 忽略解析失败 */ }
     throw new ApiError(msg, res.status);
   }
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch (error) {
+    if (!init?.signal?.aborted) recordApiDiagnostic('api-json', url, res.status);
+    throw error;
+  }
 }
 
 export const api = {
