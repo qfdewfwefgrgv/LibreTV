@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import Script from 'next/script';
 import './globals.css';
 import './wallpaper.css';
 import { Providers } from '@/components/providers';
@@ -73,8 +74,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <div className="aurora-layer" aria-hidden />
         <WallpaperLayer />
         <Providers>{children}</Providers>
-        <script src="/space/game-fullnav.js?v=20261223a" defer></script>
-        <script src="/space/ui-enhance.js?v=20261225a" defer></script>
+        <Script src="/space/game-fullnav.js?v=20261223a" strategy="afterInteractive" />
+        <Script src="/space/ui-enhance.js?v=20261225a" strategy="afterInteractive" />
       </body>
     </html>
   );

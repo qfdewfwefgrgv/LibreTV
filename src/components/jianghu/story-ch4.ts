@@ -12,7 +12,7 @@ export const CHAPTER4_NODES: Record<string, StoryNode> = {
     chapter: 4,
     title: '余烬初燃',
     text:
-      '华山论剑的鼓声还在耳边回响，山脚下却传来急报：魔教残党在雁荡旧址竖起半截黑旗，扬言「教主未死，规矩未定」。苏挽递来一封血书——落款竟是殷无咎的刀印。',
+      '华山的盟书还未收起，山下又竖起半截黑旗。苏挽送来一封血书，印是殷无咎旧用的，墨迹却避开了原先那一道缺口。「雁荡没找着尸首，」她说，「但这封信未必是活着的那个人写的。先想明白，谁最希望我们信以为真。」',
     choices: [
       { label: '率轻骑再探雁荡', effects: { chivalry: 3, silver: -20 }, next: 'd02' },
       { label: '先安抚三十六派，稳住人心', effects: { wit: 4, chivalry: 2 }, next: 'd02' },
@@ -55,7 +55,7 @@ export const CHAPTER4_NODES: Record<string, StoryNode> = {
     chapter: 4,
     title: '门派裂隙',
     text:
-      '回程路上，少林与武当的使者拦路：有人说你偏袒魔教降众，有人说你心怀魔教旧怨。华山石上的盟约墨迹未干，裂隙却已从人心里长出来。',
+      '从断桥捎回的旗布，背面缝着两份不同的名册。一份是被逐下山的旧部，一份是说服他们领粮的船帮。少林、武当都有人要你即刻办残党，也都有人认出了名单上的本门人。你决定先叫诸派给个交代，再去问破庙里记名字的人。',
     choices: [
       { label: '公开责难，重申三规', effects: { chivalry: 6, wit: 2 }, next: 'd04' },
       { label: '私下调和，各退一步', effects: { wit: 7, silver: -30 }, next: 'd04' },
@@ -67,7 +67,7 @@ export const CHAPTER4_NODES: Record<string, StoryNode> = {
     chapter: 4,
     title: '破庙重逢',
     text:
-      '洛阳郊外那座破庙，檐下又坐着灰衣老者。他膝前仍是那柄无鞘旧剑：「娃娃，华山的风吹过了，可沈家的债，还没算完。」火光一晃，他袖口那半枚暗纹——竟与血手堂同源。',
+      '破庙里有人用剑鞘压着一本薄册。灰衣老者自称曾替血手堂记名，早年也给沈家的镖队验过印。他不求你原谅，只指着最早的一页：「假印刻齐三齿，用来冒领；旧印缺一齿。前些日子冒教主名写信的人，去药王谷买过伤药。」',
     choices: [
       { label: '追问暗纹来历', effects: { wit: 6 }, next: 'd05' },
       { label: '拱手致谢，不问旧事', effects: { chivalry: 4 }, next: 'd05' },
@@ -79,7 +79,7 @@ export const CHAPTER4_NODES: Record<string, StoryNode> = {
     chapter: 4,
     title: '药谷密信',
     text:
-      '药王谷传来密信：谷中有人炼出「忘忧散」，可抹去恩怨记忆。苏挽看着信纸，声音很轻：「若能忘了雁荡那一夜……你想不想试？」窗外药香与雨味缠在一起。',
+      '药王谷的回信说，一名右手无伤的客人拿着教主的信物来买药。苏挽记得，雁荡那一战殷无咎的右手已经握不住刀。药婆把两人的药单分开写好，又添了一包留作路上救急的草药：「忘忧散谁都能求，伤在哪一只手可不是药能改的。」',
     choices: [
       { label: '拒绝忘忧，记住一切', effects: { chivalry: 5, wit: 3 }, next: 'd06' },
       { label: '收下一剂，以备不时', effects: { items: ['还魂草'], silver: -15 }, next: 'd06' },
@@ -91,11 +91,11 @@ export const CHAPTER4_NODES: Record<string, StoryNode> = {
     chapter: 4,
     title: '残影殷无咎',
     text:
-      '绝顶旧址，石阶上的血痕早已被雨洗淡。一个穿着教主旧袍的人背对你站着——身形极像殷无咎，出手却虚了一分。他低声说：「我是替身。真身……在更深的地方等你。」',
+      '雁荡旧阶上，穿教主旧袍的人转过来，右手好端端地握着刀。他自承是替身，说黑旗要的是一个能叫旧部低头的名字。说话间他把写着地宫方位的牌子放在阶前：「真身还在华山北麓。你若愿到那里问，就别拿我当他。」',
     choices: [
       {
         label: '拆穿替身，逼问真身所在',
-        combat: { enemy: '殷无咎', difficulty: 58, win: 'd07', lose: 'd06b', loseHp: 30 },
+        combat: { enemy: '黑旗替身', difficulty: 58, win: 'd07', lose: 'd06b', loseHp: 30 },
         next: 'd07',
       },
       { label: '放他走，换一句实话', effects: { wit: 5, chivalry: 2 }, next: 'd07' },
@@ -119,7 +119,7 @@ export const CHAPTER4_NODES: Record<string, StoryNode> = {
     chapter: 4,
     title: '地宫终局',
     text:
-      '华山北麓地宫烛火摇曳。真·殷无咎坐在白骨椅上，刀横膝上：「沈家小子，华山那一战我认了。可这江湖——你真能守得住？」他起身，刀光终于不再虚。',
+      '北麓地宫冷得能看见呼出的白气。殷无咎把刀横在膝上，右手两指仍拢不住。他认得雁荡的伤，也认得谁肯借他的名号换粮。「我治不得他们了，」他说，「你若也只打算换旗，半年后死在台阶上的还是这些人。」',
     choices: [
       {
         label: '以盟主之名，再战一刀',
@@ -131,7 +131,7 @@ export const CHAPTER4_NODES: Record<string, StoryNode> = {
         combat: { enemy: '殷无咎', difficulty: 68, win: 'd08', lose: 'd07b', loseHp: 35 },
         next: 'd08',
       },
-      { label: '提出共立规矩，刀下留人', effects: { chivalry: 6, wit: 4 }, next: 'd08' },
+      { label: '提出共立规矩，刀下留人', effects: { chivalry: 6, wit: 4 }, remembers: 'spared-yin', next: 'd08' },
     ],
   },
   d07b: {
@@ -148,7 +148,7 @@ export const CHAPTER4_NODES: Record<string, StoryNode> = {
         next: 'd08',
       },
       { label: '接受魔教收编', effects: { chivalry: -22 }, next: 'end-demon' },
-      { label: '弃刀爬出，从此不问', effects: { hp: -18 }, next: 'end-hermit' },
+      { label: '弃刀爬出，从此不问', next: 'end-hermit' },
     ],
   },
   d08: {
@@ -156,7 +156,8 @@ export const CHAPTER4_NODES: Record<string, StoryNode> = {
     chapter: 4,
     title: '余烬落定',
     text:
-      '地宫的灯灭了。殷无咎或倒或退，黑旗终于倒下。山外传来三十六派的鼓声——他们在等你给出余烬之后的答案：继续执令，归隐，还是另立山头。',
+      '黑旗暂时撤下，随旗来的船却趁夜卸完货走了。苏挽在栈桥捡到一张盖了北运官印的路凭，背面还有补刻的三齿印。无论地宫里那个人能不能再掌事，肯替这套假账放船的人都还在。华山的鼓已经响了，朝廷的使者也在山前等你。',
+    echoes: [{ flag: 'spared-yin', text: '你留了殷无咎一命。他依约叫余部撤掉两处截人的哨口，还托人捎来一句话：「替人开口时，先问他愿不愿你替他说。」' }],
     choices: [
       { label: '执令回华山，先看朝廷怎么说', effects: { chivalry: 8 }, next: 'e01' },
       { label: '把令交还群雄，抽身而去', next: 'end-hermit' },

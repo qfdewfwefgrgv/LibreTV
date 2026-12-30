@@ -129,6 +129,7 @@ interface GameDef {
   category: CategoryId;
   status: GameStatus;
   Renderer?: GameComp;
+  illustrationOnly?: boolean;
   /** 未来游戏占位用的提示 */
   comingSoon?: string;
   tags: string[];
@@ -180,7 +181,7 @@ const GAMES: GameDef[] = [
   { id: 'jianghu',    name: JIANGHU_NAME, emoji: '🗡️', desc: '六章主线 · 照夜渡委托 · 拳剑刀三系 · 回合制战斗', accent: '#B91C1C', category: 'story', status: 'live', Renderer: Jianghu, tags: ['武侠', '剧情', '回合制', 'RPG', '养成'], rating: 9.2, heat: 356000 },
 
   // —— 肉鸽动作 ——
-  { id: 'survivor',   name: '星火突围', emoji: '🔥', desc: '暗夜古院轻肉鸽割草 · 5 种武学自动施放 · 升级三选一 + 统领 Boss', accent: '#EA580C', category: 'action', status: 'live', Renderer: Survivor, tags: ['肉鸽', '割草', '动作', '生存'], rating: 9.1, heat: 168000 },
+  { id: 'survivor',   name: '星火突围', emoji: '🔥', desc: '暗夜古院轻肉鸽割草 · 5 种武学自动施放 · 升级三选一 + 统领 Boss', accent: '#EA580C', category: 'action', status: 'live', Renderer: Survivor, illustrationOnly: true, tags: ['肉鸽', '割草', '动作', '生存'], rating: 9.1, heat: 168000 },
 ];
 
 /* —— 专区内容 —— */
@@ -573,6 +574,7 @@ function rankBadge(i: number) {
 
 /** 游戏实景封面：AI 生成的 WebP 图，加载失败时回退到内置 SVG 插画 */
 function GameArt({ game, eager }: { game: GameDef; eager?: boolean }) {
+  if (game.illustrationOnly) return <GameCover kind={game.id} accent={game.accent} />;
   return (
     <>
       <GameCover kind={game.id} accent={game.accent} />
@@ -1548,8 +1550,16 @@ export default function GameClient() {
                 🎬 游戏截图
               </h2>
               <div className="grid gap-2 sm:grid-cols-2">
-                <ZoneShot src={`/game/covers/${g.id}.webp`} alt={`${g.name} 封面`} label="游戏封面" />
-                <ZoneShot src={`/game/shots/${g.id}.webp`} alt={`${g.name} 实机画面`} label="实机画面" />
+                {g.illustrationOnly ? (
+                  <div className="relative aspect-video overflow-hidden rounded-lg border border-line">
+                    <GameArt game={g} />
+                  </div>
+                ) : (
+                  <>
+                    <ZoneShot src={`/game/covers/${g.id}.webp`} alt={`${g.name} 封面`} label="游戏封面" />
+                    <ZoneShot src={`/game/shots/${g.id}.webp`} alt={`${g.name} 实机画面`} label="实机画面" />
+                  </>
+                )}
                 {g.id === 'jianghu' && (
                   <>
                     <ZoneShot src="/game/promo/schools.jpg" alt="拳法剑法刀法" label="拳 · 剑 · 刀" />

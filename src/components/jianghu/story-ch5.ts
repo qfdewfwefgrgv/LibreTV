@@ -15,7 +15,7 @@ export const CHAPTER5_NODES: Record<string, StoryNode> = {
     chapter: 5,
     title: '紫禁来使',
     text:
-      '华山事了不到一月，山门前停了八匹枣红马。钦差捧着明黄卷轴，说朝廷愿授你「护国」二字，条件是江湖盟约即日解散，各路掌门入京待诏。随行的内侍低声补了一句：「雁门外的狼，比江湖上的刀快。」',
+      '朝廷的钦差带着两份文书上华山。头一份封你护国，条件是解散诸派盟约；第二份是雁门缺粮的急报，纸角就盖着北运官印。苏挽把从黑旗船上拾来的路凭并在一旁：「这回既要救急，也得问问官船为何用着私印。」',
     choices: [
       { label: '接旨，换江湖一个太平', effects: { chivalry: -3, silver: 40 }, next: 'e02' },
       { label: '当众斥退，江湖不奉诏', effects: { chivalry: 5, wit: 2 }, next: 'e02' },
@@ -27,7 +27,7 @@ export const CHAPTER5_NODES: Record<string, StoryNode> = {
     chapter: 5,
     title: '北地狼烟',
     text:
-      '三日之内，雁门三封急报送到案上：北骑破关，边军缺粮，守将闭门不出。送信的驿卒跪在雪里，手上还缠着渗血的布。屋里没人说话，只有炭火噼啪。',
+      '雁门三封急报，一封说北骑破关，一封说边军缺粮，最后一封写着「已收齐，照常发放」。递第三封的驿卒嘴唇发白，袖里藏了半块给他孩子的硬饼。你眼下可以去救关门，也可以追回填报的人；两件事都拖不得。',
     choices: [
       { label: '点齐盟众，即刻北上', effects: { chivalry: 6, hp: -6 }, next: 'e03' },
       { label: '先遣斥候，摸清虚实', effects: { wit: 4, silver: -15 }, next: 'e03' },
@@ -72,7 +72,7 @@ export const CHAPTER5_NODES: Record<string, StoryNode> = {
     chapter: 5,
     title: '粮道暗账',
     text:
-      '你翻边军的粮册，发现三个月的军粮只到了四成。守仓的老吏跪着不敢抬头，账页边角却有新墨——有人在粮车出关前，把它们折进了黑市，换成了银子与地契。',
+      '老吏把三个月的回单摊开，北运官印压着三齿假印。少的粮被账房拆成小批，写给了死人；剩下一批顺水倒回南边。老吏愿按指印作证，只求先把今夜还能送到关上的粮放出去。',
     choices: [
       { label: '暗查账册，顺藤摸瓜', effects: { wit: 6 }, next: 'e05' },
       { label: '当众揭发，立威军中', effects: { chivalry: 5, hp: -8 }, next: 'e05' },
@@ -84,7 +84,7 @@ export const CHAPTER5_NODES: Record<string, StoryNode> = {
     chapter: 5,
     title: '军中内鬼',
     text:
-      '黑心粮官带人堵住仓门，身后是二十名弓箭手。他笑得发颤：「盟主，边关要的是粮，不是道理。你查下去，这百人谁来喂？」箭已上弦。',
+      '粮官带弓手堵住仓门，亲手把卸货票撕了一半。「军里要粮，过路要钱，」他瞥了一眼弓手说，「跟了我才有饭吃。」仓里有人指认北运官印来自中军大帐。你得决定是先夺人、先夺粮，还是把弓手劝离这宗案子。',
     choices: [
       {
         label: '拔刀拿下他',
@@ -100,7 +100,7 @@ export const CHAPTER5_NODES: Record<string, StoryNode> = {
     chapter: 5,
     title: '刀下留人',
     text:
-      '粮官跪在雪里，膝盖陷下去一寸。他抬头看你：「粮是被上面调的，我不过签个字。你杀我，账还在。」',
+      '粮官的人把你按倒，却忽听仓外有人报了十几个欠粮户的姓名。弓手听见自家名字，先放了弓。苏挽趁他们迟疑救下你，回过来时粮官只剩一名亲信。他主动交出半张转运票，求你别当场杀他。',
     choices: [
       { label: '放他走，换一份口供', effects: { wit: 5, chivalry: -2 }, next: 'e06' },
       { label: '就地正法，以正军心', effects: { chivalry: -4, qi: 4 }, next: 'e06' },
@@ -112,7 +112,7 @@ export const CHAPTER5_NODES: Record<string, StoryNode> = {
     chapter: 5,
     title: '镇北侯',
     text:
-      '中军大帐里，镇北侯把一枚玉印放在案上：「粮是我调的。北廷退兵，靠的不是刀，是银子。」他抬眼看你，「你要公道，还是要雁门的十万百姓？」帐外风雪大作，刀斧手已列成两排。',
+      '中军大帐里，镇北侯承认他默许过一次调粮，用作换北骑退兵的筹码。后来三齿印就被借去转手卖粮，他仍不肯查。「我可以让关内先吃上饭，」他说，「但你要翻开南去的账，他们会来找你。」外头弓已上弦，账册和守军都在等你的决定。',
     choices: [
       {
         label: '当面对质，不走退路',
@@ -145,7 +145,7 @@ export const CHAPTER5_NODES: Record<string, StoryNode> = {
     chapter: 5,
     title: '黄河解冻',
     text:
-      '春汛来时，北骑退了。雁门关的雪化成泥，军粮的账终于补平。朝廷的诏书又来一封：这一次，写的是「护国真人，兼领江湖」。钦差笑意温和：「接了吧，都是你的。」',
+      '春汛到时，关内的仓终于开了一次。驿卒家的孩子分到第一碗粥，北骑退到关外。钦差拿来封诏，苏挽却留下三张未签收的船票：「这三条船沿旧路南下，到照夜渡便没了信。雁门能吃一季，那里的人还得想法过今晚。」',
     choices: [
       { label: '受封领职，以庙堂护江湖', effects: { chivalry: 4, silver: 80 }, next: 'e08' },
       { label: '辞爵归山，把令交还群雄', effects: { chivalry: 6, wit: 2 }, next: 'end-hermit' },
@@ -158,7 +158,7 @@ export const CHAPTER5_NODES: Record<string, StoryNode> = {
     chapter: 5,
     title: '江湖夜雨',
     text:
-      '你回到华山。石阶上还留着去年论剑时的刻痕，松风照旧。三十六派的旗子在雨里垂着，等你给出最后一个字：是坐在庙堂上管江湖，还是把刀插回土里，做一个寻常人。',
+      '你带着诏书回到华山。三十六派等你给新盟约画押，席上已有人教你把粮案写成「边事已结」。雨里，苏挽把一张照夜渡的舵工名帖递来。人也好，一纸封诏也好，谁该在这次决定里先被听见，由你定。',
     choices: [
       { label: '「江湖自有江湖的规矩。」', effects: { chivalry: 8 }, next: 'end-judge' },
       { label: '「我守过一回，够了。」', effects: { wit: 3 }, next: 'end-hermit' },

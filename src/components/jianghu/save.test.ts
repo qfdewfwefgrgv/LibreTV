@@ -20,8 +20,22 @@ describe('沧澜风云志存档', () => {
     const loaded = parseJianghuSave(JSON.stringify({ ...save, collectedSpots: ['sp-c1'] }));
     expect(loaded).toMatchObject({
       nodeId: 'e01', collectedSpots: ['sp-c1'], avatarKey: 'jian',
+      story: { flags: [], visited: ['e01'] },
       hero: { items: ['青铜剑'], lifeSkills: { herb: { level: 1, exp: 0 } } },
     });
+  });
+
+  it('保存剧情选择并清理重复或无效的行录节点', () => {
+    const story = {
+      flags: ['su-trust', 'unknown', 'shared-names', 'su-trust'],
+      visited: ['o-escort', 'a03', 'a03', 'constructor', 7, 'f01'],
+    };
+    const loaded = parseJianghuSave(JSON.stringify({ ...save, nodeId: 'f03', story }));
+    expect(loaded?.story).toEqual({
+      flags: ['su-trust', 'shared-names'],
+      visited: ['o-escort', 'a03', 'f01', 'f03'],
+    });
+    expect(parseJianghuSave(JSON.stringify(loaded))).toEqual(loaded);
   });
 
   it('照夜渡落脚点和委托战绩可以跟随存档恢复', () => {
