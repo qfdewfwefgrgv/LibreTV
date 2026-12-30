@@ -6,6 +6,7 @@ import {
   craftFromShards,
   defaultPrison,
   normalizePrison,
+  prisonChallengeBlock,
   prisonSummary,
   recordVictory,
   refreshDaily,
@@ -85,7 +86,7 @@ describe('天牢 · 存档兜底与统计', () => {
     const n = normalizePrison({ shards: { a: -3, b: 2.7 }, floor: 9, crafted: null as unknown as string[] });
     expect(n.shards.a).toBe(0);
     expect(n.shards.b).toBe(2);
-    expect(n.floor).toBe(5);
+    expect(n.floor).toBe(2);
     expect(n.crafted).toEqual([]);
   });
 
@@ -95,5 +96,48 @@ describe('天牢 · 存档兜底与统计', () => {
     const sum = prisonSummary(st);
     expect(sum.doneToday).toBe(1);
     expect(sum.total).toBe(PRISONERS.length);
+  });
+});
+
+describe('天牢 · 沉铁狱', () => {
+  const gateIds = ['p-l3-fist', 'p-l3-sword'];
+  const boss = PRISONERS.find((p) => p.id === 'p-l3-warden')!;
+  const legacy = {
+    shards: { 'shard-xuanyin': 1, 'shard-wujian': 1 },
+    crafted: ['shard-sect'],
+  };
+
+  it('从旧档残页和已合成秘籍恢复二层胜绩，不能仅用旧层数解锁', () => {
+    const restored = normalizePrison(legacy);
+    expect(restored.floor).toBe(3);
+    expect(prisonSummary(restored).secondFloorClears).toBe(3);
+    expect(canChallenge(restored, gateIds[0])).toBe(true);
+    expect(canChallenge(normalizePrison({ floor: 3 }), gateIds[0])).toBe(false);
+    expect(recordVictory(defaultPrison(), gateIds[0], DAY1).granted).toBe(false);
+  });
+
+  it('二层胜绩可跨天累计，首次赢完三人后开放第三层', () => {
+    let st = recordVictory(defaultPrison(), 'p-l2-xuanyin', DAY1).state;
+    st = recordVictory(st, 'p-l2-sword', DAY2).state;
+    expect(st.floor).toBe(2);
+    const last = recordVictory(st, 'p-l2-elder', DAY2);
+    expect(last.state.floor).toBe(3);
+    expect(last.message).toContain('第三层');
+  });
+
+  it('守关胜绩跨日保留，Boss 首胜奖励只发一次，残页隔日可再获得', () => {
+    let st = normalizePrison(legacy);
+    expect(prisonChallengeBlock(st, boss, 16)).toBe('需先击败三层两名守关人');
+    for (const id of gateIds) st = recordVictory(st, id, DAY1).state;
+    expect(prisonChallengeBlock(st, boss, 15)).toBe('等级不足');
+    expect(prisonChallengeBlock(st, boss, 16)).toBeNull();
+    const first = recordVictory(st, boss.id, DAY1);
+    expect(first.firstReward).toMatchObject({ items: ['沉铁令'], fragments: 60 });
+    expect(recordVictory(first.state, boss.id, DAY1).granted).toBe(false);
+    const next = recordVictory(first.state, boss.id, DAY2);
+    expect(next.state.cleared).toContain(boss.id);
+    expect(next.firstReward).toBeUndefined();
+    expect(next.state.shards[boss.shard]).toBe(4);
+    expect(craftFromShards(next.state, boss.shard).ok).toBe(true);
   });
 });

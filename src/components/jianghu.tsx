@@ -27,6 +27,7 @@ import {
   bossPhaseLabel,
   phasePowerMul,
   pickEnemyAction,
+  prisonBossAction,
   schoolSkills,
   type BossPhase,
   type SkillId,
@@ -67,10 +68,11 @@ import {
 import {
   PRISONERS,
   SHARD_RECIPES,
-  canChallenge,
+  DEEP_PRISON_BOSS,
   craftFromShards,
   defaultPrison,
   normalizePrison,
+  prisonChallengeBlock,
   prisonSummary,
   recordVictory,
   refreshDaily,
@@ -323,6 +325,7 @@ const SECT_ART: Record<string, string> = {
 const PRISON_SCENE: Record<number, string> = {
   1: '/game/scenes/prison-l1.webp',
   2: '/game/scenes/prison-l2.webp',
+  3: '/game/scenes/dungeon.webp',
 };
 
 const NODE_VIDEO: Record<string, { src: string; title: string }> = {
@@ -437,6 +440,18 @@ type EnemyDef = {
 };
 
 const ENEMIES: Record<string, EnemyDef> = {
+  秦砚: {
+    name: '秦砚', school: 'quan', qi: 62, wit: 35, power: 1.08, hpBase: 100, hpPerDiff: 2.2,
+    intro: '断链绕拳，连击容易震乱气息。',
+  },
+  叶寻潮: {
+    name: '叶寻潮', school: 'jian', qi: 52, wit: 72, power: 1.12, hpBase: 92, hpPerDiff: 2.15,
+    intro: '随滴水声换步，身法快，擅长闪避。',
+  },
+  [DEEP_PRISON_BOSS]: {
+    name: DEEP_PRISON_BOSS, school: 'dao', qi: 67, wit: 47, power: 1.17, hpBase: 120, hpPerDiff: 2.45,
+    intro: '越近败局，刀势越沉。留三点内息，在他蓄势时护体。',
+  },
   鞑靼千夫长: {
     name: '鞑靼千夫长', school: 'dao', qi: 40, wit: 26, power: 0.95, hpBase: 70, hpPerDiff: 1.9,
     intro: '北地悍将，甲胄结冰，一柄弯刀专砍马腿与人颈。',
@@ -468,6 +483,10 @@ const ENEMIES: Record<string, EnemyDef> = {
   山贼头目: {
     name: '山贼头目', school: 'dao', qi: 22, wit: 24, power: 0.75, hpBase: 45, hpPerDiff: 1.5,
     intro: '黑风寨小头目，一柄缺口砍刀，欺软怕硬，下手却黑。',
+  },
+  刀客: {
+    name: '刀客', school: 'dao', qi: 30, wit: 29, power: 0.83, hpBase: 56, hpPerDiff: 1.65,
+    intro: '一把磨薄了的旧刀，招式朴实，专等对手露破绽。',
   },
   独眼掌柜: {
     name: '独眼掌柜', school: 'quan', qi: 38, wit: 30, power: 0.9, hpBase: 65, hpPerDiff: 1.7,
@@ -513,6 +532,7 @@ const GEAR: Record<string, GearDef> = {
   软甲: { slot: 'armor', power: 10, speed: -2, desc: '贴身软甲，可卸去两成刀伤，只是略碍身法。' },
   青玉哨: { slot: 'accessory', power: 2, crit: 3, speed: 4, desc: '青玉小哨，吹响时能定神提气。' },
   盟主令: { slot: 'accessory', power: 6, crit: 5, speed: 6, desc: '号令群雄的信物，佩之则气势自生。' },
+  沉铁令: { slot: 'accessory', power: 9, crit: 4, speed: 2, desc: '开启天牢深层的旧令牌，背面留着三道刀痕。' },
   // ── 福州藏宝与各地奇珍（原作紫装）：三词条优先 暴击 / 吸血 / 速度 ──
   青冥剑: { slot: 'weapon', power: 34, crit: 8, lifesteal: 12, speed: 3, desc: '剑身幽青如夜，出鞘时似有鬼泣；紫装中少见的吸血剑。' },
   支离: { slot: 'weapon', power: 30, crit: 4, lifesteal: 10, speed: 2, desc: '断而复续的残剑，剑意支离，反能饮血自补。' },
@@ -1102,6 +1122,9 @@ const MANUALS: Manual[] = [
   { id: 'mp-wujian', name: '无名剑法', school: 'jian', grade: 'C', atk: 0.14, desc: '无名剑客的剑没有名字，招式也没有。', prison: 'shard-wujian' },
   { id: 'mp-xuanyin', name: '玄阴内功', school: 'jian', grade: 'A', atk: 0.24, desc: '玄阴老人半辈子积下的阴寒真气，入体如附骨之疽。', prison: 'shard-xuanyin' },
   { id: 'mp-sect', name: '门派高阶心法', school: 'quan', grade: 'A', atk: 0.25, desc: '叛门长老带走的那半卷心法，余下的一半没人敢补。', prison: 'shard-sect' },
+  { id: 'mp-chain', name: '锁澜掌', school: 'quan', grade: 'S', atk: 0.39, desc: '借铁链之势搅乱架势，掌落时才收回劲力。', prison: 'shard-chain' },
+  { id: 'mp-tide', name: '听潮剑', school: 'jian', grade: 'S', atk: 0.39, desc: '听敌移步，循倒影出剑。', prison: 'shard-tide' },
+  { id: 'mp-breakwater', name: '断潮刀', school: 'dao', grade: 'S', atk: 0.39, desc: '第一刀稳立脚下，第二刀截断来势。', prison: 'shard-breakwater' },
 ];
 
 /** 内功：加攻击力 + 每次调息回复气血 */
@@ -1759,6 +1782,7 @@ type BattleState = {
   phase: BossPhase;
   /** 敌人蓄力中 */
   enemyCharged: boolean;
+  announcedPhase?: BossPhase;
   /** 震屏标记 */
   shake?: boolean;
 };
@@ -1924,6 +1948,7 @@ export function JianghuGame() {
   const [questProgress, setQuestProgress] = useState<QuestProgress>({});
   const [treasure, setTreasure] = useState<TreasureState>(defaultTreasure());
   const [prison, setPrison] = useState<PrisonState>(defaultPrison());
+  const [prisonResult, setPrisonResult] = useState('');
   const [companions, setCompanions] = useState<CompanionState>(defaultCompanions());
   const guardUsedRef = useRef(false);
   const [activeQuestId, setActiveQuestId] = useState<string | null>(null);
@@ -2094,6 +2119,7 @@ export function JianghuGame() {
     setQuestProgress({});
     setTreasure(defaultTreasure());
     setPrison(defaultPrison());
+    setPrisonResult('');
     setCompanions(defaultCompanions());
     setCollectedSpots([]);
     setFurthestChapter(1);
@@ -2145,6 +2171,7 @@ export function JianghuGame() {
     setActiveQuestId(saveData.activeQuestId ?? null);
     setTreasure(saveData.treasure ?? defaultTreasure());
     setPrison(refreshDaily(saveData.prison ?? defaultPrison()));
+    setPrisonResult('');
     setCompanions(saveData.companions ?? defaultCompanions());
     setCollectedSpots(saveData.collectedSpots ?? []);
     setFurthestChapter(saveData.furthestChapter ?? NODES[saveData.nodeId].chapter);
@@ -2651,14 +2678,12 @@ export function JianghuGame() {
     if (!p) return;
     const st = refreshDaily(prison);
     setPrison(st);
-    if (hero.level < p.minLevel) {
-      pushLog(`【天牢】${p.name}不是你现在能动的人（需 ${p.minLevel} 级）。`, 'lose');
+    const blocked = prisonChallengeBlock(st, p, hero.level);
+    if (blocked) {
+      pushLog('【天牢】' + blocked + '。', 'lose');
       return;
     }
-    if (!canChallenge(st, id)) {
-      pushLog(`【天牢】今日已从${p.name}身上取过东西，明日再来。`, 'lose');
-      return;
-    }
+    setPrisonResult('');
     pushLog(`【天牢·第${p.floor}层】${p.taunt}`, 'event');
     startBattle({
       enemy: p.enemy,
@@ -2982,6 +3007,9 @@ export function JianghuGame() {
     const skillCd = { ...(battle.skillCd ?? {}) };
     let phase = battle.phase ?? 1;
     let enemyCharged = battle.enemyCharged ?? false;
+    let announcedPhase = battle.announcedPhase ?? 1;
+    let guarding = false;
+    const deepPrisonBoss = enemyDef.name === DEEP_PRISON_BOSS;
     let shake = false;
     let nextHero = hero;
     let done = false;
@@ -3000,7 +3028,7 @@ export function JianghuGame() {
 
     const finish = (over: 'win' | 'lose') => {
       done = true;
-      setBattle((prev) => (prev ? { ...prev, enemyHp, playerHp, over, combo, breath, skillCd, phase, enemyCharged, shake } : prev));
+      setBattle((prev) => (prev ? { ...prev, enemyHp, playerHp, over, combo, breath, skillCd, phase, enemyCharged, announcedPhase, shake } : prev));
     };
 
     const applyHitEffects = (result: StrikeResult, statusMul: number, skillKind: SkillId) => {
@@ -3056,6 +3084,7 @@ export function JianghuGame() {
         }
         breath -= sk.cost;
         skillCd.inner = sk.cd;
+        guarding = true;
         const heal = 18 + Math.round(hero.qi * 0.2);
         playerHp = Math.min(hero.maxHp, playerHp + heal);
         addFx([{ side: 'player', text: `+${heal}`, tone: 'heal' }]);
@@ -3149,7 +3178,8 @@ export function JianghuGame() {
       }
       const isBoss = BOSS_NAMES.has(enemyDef.name);
       const hpRatio = enemyHp / battle.enemyMaxHp;
-      const ai = pickEnemyAction(hpRatio, isBoss, enemyCharged);
+      const forced = deepPrisonBoss ? prisonBossAction(phase, announcedPhase, enemyCharged) : undefined;
+      const ai = forced ?? pickEnemyAction(hpRatio, isBoss, enemyCharged);
       const armor = (hero.equipped.armor ? 0.82 : 1) * (sectOf(hero)?.armor ?? 1);
       const phaseMul = phasePowerMul(phase);
 
@@ -3162,14 +3192,17 @@ export function JianghuGame() {
         return;
       }
       if (ai === 'charge') {
+        if (forced === 'charge') announcedPhase = phase;
         enemyCharged = true;
-        pushBattleLine(`${enemyDef.name}沉肩蓄势，下一招必是杀招！`, 'event');
+        pushBattleLine(deepPrisonBoss ? '【拖刀蓄势】封门客下一回合出重刀，可用护体挡招。'
+          : `${enemyDef.name}沉肩蓄势，下一招必是杀招！`, 'event');
         return;
       }
 
-      const rageMul = ai === 'rage' ? 1.6 : 1;
+      const parriedCharge = ai === 'rage' && deepPrisonBoss && guarding;
+      const rageMul = ai !== 'rage' ? 1 : parriedCharge ? 0.64 : 1.6;
       if (ai === 'rage') {
-        pushBattleLine(`${enemyDef.name}蓄力尽出！`, 'lose');
+        pushBattleLine(parriedCharge ? '【挡住重刀】护体化去六成刀劲。' : `${enemyDef.name}蓄力尽出！`, parriedCharge ? 'win' : 'lose');
         shake = true;
         enemyCharged = false;
       }
@@ -3223,7 +3256,9 @@ export function JianghuGame() {
 
     const pSpeed = heroSpeed(hero) + meridianBonuses(hero.meridians ?? []).dodge;
     const eSpeed = enemySpeed(enemyDef) + (phase - 1) * 2;
-    const playerFirst = rollFirst(pSpeed, eSpeed);
+    const guardFirst = deepPrisonBoss && enemyCharged && action === 'inner' &&
+      playerStun === 0 && breath >= skills.inner.cost && (skillCd.inner ?? 0) === 0;
+    const playerFirst = guardFirst || rollFirst(pSpeed, eSpeed);
     pushBattleLine(
       `第${battle.round}回合 · ${playerFirst ? '你' : enemyDef.name}抢得先机（速度 ${pSpeed} : ${eSpeed}）· 连招 ${combo}/${COMBO_MAX} · 内息 ${breath}`,
       'info',
@@ -3288,6 +3323,7 @@ export function JianghuGame() {
             skillCd,
             phase,
             enemyCharged,
+            announcedPhase,
             shake,
             round: prev.round + 1,
           }
@@ -3325,6 +3361,17 @@ export function JianghuGame() {
         setPrison(r.state);
         pushLog(r.message, r.granted ? 'win' : 'event');
         if (r.granted) awardMapFragments(5);
+        const reward = r.firstReward;
+        let result = r.message;
+        if (reward) {
+          next = applyEffects(next, { silver: reward.silver, items: reward.items });
+          awardMapFragments(reward.fragments);
+          result += ' 首胜另得银两 ' + reward.silver + ' 两、秘藏碎片 ' + reward.fragments + ' 点' +
+            (reward.items?.length ? '、' + reward.items.join('、') : '') + '。';
+          pushLog(result, 'win');
+        }
+        setPrisonResult(result);
+        setPanel('prison');
         setBattle(null);
         setHero(gainWine(next, 1));
         return;
@@ -3381,6 +3428,10 @@ export function JianghuGame() {
       const survived = { ...hero, hp: Math.max(1, Math.round(hero.maxHp * 0.15)), atkBuff: 0 };
       pushLog(`【战斗失利】败给${combat.enemy}，侥幸捡回一条命。`, 'lose');
       setBattle(null);
+      if (combat.prison) {
+        setPrisonResult('已败退回天牢，可以补给后再战。');
+        setPanel('prison');
+      }
       if (combat.town || combat.quest || combat.prison) {
         // 城镇挑战 / 悬赏任务失败：退守客栈养伤，剧情不推进
         setHero(survived);
@@ -3771,7 +3822,7 @@ export function JianghuGame() {
                 ['sect', '门派', sectOf(hero)?.name ?? '可拜师学艺'],
                 ['meridian', '经脉', '已点亮 ' + (hero.meridians?.length ?? 0) + '/' + MERIDIANS.length],
                 ['treasure', '宝藏', treasure.shards + ' 点碎片 · ' + treasure.maps.length + ' 张图'],
-                ['prison', '天牢', '已合成 ' + prison.crafted.length + ' 部秘籍'],
+                ['prison', '天牢', '已开启 ' + prison.floor + ' 层 · 已合成 ' + prison.crafted.length + ' 部'],
                 ['companions', '同伴', Object.keys(companions.roster).length + ' 位在册'],
                 ['martial', '武学', manualOf(hero)?.name ?? '可习秘籍与内功'],
                 ['bag', '行囊与生活技能', itemCount(hero, '草药') + ' 株草药 · ' + itemCount(hero, '矿石') + ' 块矿石'],
@@ -4024,7 +4075,8 @@ export function JianghuGame() {
 
       {/* ════ 天牢 · 江湖群雄 ════ */}
       {panel === 'prison' && hero && (() => {
-        const sum = prisonSummary(refreshDaily(prison));
+        const current = refreshDaily(prison);
+        const sum = prisonSummary(current);
         return (
           <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm" onClick={() => setPanel(null)}>
             <div className="max-h-[86vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-line bg-surface p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
@@ -4035,17 +4087,28 @@ export function JianghuGame() {
               <div className="text-[10px] text-faint">
                 今日 {sum.day || '—'} · 已取 {sum.doneToday}/{sum.total} · 已合成 {sum.crafted} 部
               </div>
+              {prisonResult && (
+                <p role="status" className="mt-2 rounded-lg border border-line bg-surface-raised p-2 text-xs text-content">
+                  {prisonResult}
+                </p>
+              )}
 
-              {[1, 2].map((floor) => (
-                <div key={floor} className="mt-3">
-                  <div className="text-[11px] font-semibold text-content">第{floor === 1 ? '一' : '二'}层 · {floor === 1 ? '普通江湖罪犯' : '江湖高手'}</div>
+              {['第一层 · 江湖罪犯', '第二层 · 江湖高手', '第三层 · 沉铁狱'].map((title, index) => (
+                <div key={title} className="mt-3">
+                  <h3 className="text-sm font-semibold text-content">{title}</h3>
+                  {index === 2 && (
+                    <p className="mt-1 text-xs text-muted">
+                      {sum.floor < 3 ? '击败第二层三人后开启 · ' + sum.secondFloorClears + '/3'
+                        : '已首胜 ' + sum.thirdFloorClears + '/3 · 两名守关人都战胜后可挑战封门客'}
+                    </p>
+                  )}
                   <div className="mt-1.5 space-y-1.5">
-                    {PRISONERS.filter((p) => p.floor === floor).map((p) => {
-                      const done = !canChallenge(refreshDaily(prison), p.id);
-                      const lowLv = hero.level < p.minLevel;
+                    {PRISONERS.filter((p) => p.floor === index + 1).map((p) => {
+                      const blocked = prisonChallengeBlock(current, p, hero.level);
+                      const first = p.firstReward && !current.cleared.includes(p.id) ? p.firstReward : null;
                       return (
-                        <div key={p.id} className={`rounded-lg border p-2 ${done ? 'border-line/50 opacity-60' : 'border-line'}`}>
-                          <div className="flex items-start gap-2">
+                        <div key={p.id} className={`rounded-lg border p-2 ${blocked === '今日已取' ? 'border-line/50 opacity-60' : 'border-line'}`}>
+                          <div className="flex flex-wrap items-start gap-2">
                             <div className="min-w-0 flex-1">
                               <div className="text-[12px] font-semibold text-content">
                                 {p.name}
@@ -4053,14 +4116,19 @@ export function JianghuGame() {
                               </div>
                               <p className="text-[10px] leading-snug text-faint">{p.story}</p>
                               <div className="mt-0.5 text-[10px] text-white/40">掉落《{p.shardName}》×{p.shardCount} · 需 {p.minLevel} 级</div>
+                              {first && (
+                                <p className="mt-0.5 text-xs text-warning">
+                                  首胜 · {first.silver} 两 · {first.fragments} 点秘藏碎片{first.items?.length ? ' · ' + first.items.join('、') : ''}
+                                </p>
+                              )}
                             </div>
                             <button
                               type="button"
-                              disabled={done || lowLv}
+                              disabled={!!blocked}
                               onClick={() => challengePrisoner(p.id)}
                               className="shrink-0 rounded border border-danger/50 bg-danger/10 px-2 py-1 text-[10px] text-danger hover:bg-danger/20 disabled:opacity-40"
                             >
-                              {done ? '今日已取' : lowLv ? '等级不足' : '提审'}
+                              {blocked ?? (p.floor === 3 ? '挑战' : '提审')}
                             </button>
                           </div>
                         </div>
@@ -4082,11 +4150,14 @@ export function JianghuGame() {
                       <span className="shrink-0 text-[10px] text-faint">{have}/{r.need}</span>
                       <button
                         type="button"
-                        disabled={crafted || have < r.need}
-                        onClick={() => craftPrisonManual(r.key)}
+                        disabled={crafted ? !MANUALS.some((item) => item.prison === r.key && item.school === hero.school) : have < r.need}
+                        onClick={() => {
+                          if (crafted) setPanel('martial');
+                          else craftPrisonManual(r.key);
+                        }}
                         className="shrink-0 rounded border border-accent/50 px-2 py-0.5 text-[10px] text-accent disabled:opacity-40"
                       >
-                        {crafted ? '已成' : '合成'}
+                        {crafted ? (MANUALS.some((item) => item.prison === r.key && item.school === hero.school) ? '前往武学' : '已合成') : '合成'}
                       </button>
                     </div>
                   );
@@ -4994,7 +5065,7 @@ export function JianghuGame() {
               {/* 顶部信息条 */}
               <div className="absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-2.5">
                 <span className="rounded bg-black/55 px-2 py-0.5 text-[10px] font-semibold text-white/90 backdrop-blur-sm">
-                  ⚔️ {scene.label}
+                  ⚔️ {battle.combat.prison ? '天牢' : scene.label}
                   {BOSS_NAMES.has(battle.enemyDef.name) ? ' · Boss 阶段 ' + (battle.phase ?? 1) : ''}
                 </span>
                 <div className="flex flex-col items-end gap-1">
@@ -5006,6 +5077,11 @@ export function JianghuGame() {
                   </span>
                 </div>
               </div>
+              {battle.enemyDef.name === DEEP_PRISON_BOSS && battle.enemyCharged && !battle.over && (
+                <p role="status" className="absolute inset-x-3 bottom-2 rounded bg-black/85 p-1.5 text-center text-xs text-warning">
+                  封门客正在蓄势，下一回合可用护体挡招
+                </p>
+              )}
 
               {/* 双方立绘 */}
               <div className="absolute inset-x-0 bottom-10 flex items-end justify-between px-4 pb-1">
@@ -5169,7 +5245,7 @@ export function JianghuGame() {
                     disabled={(battle.breath ?? 0) < battleSkills.inner.cost || (battle.skillCd?.inner ?? 0) > 0}
                     className="rounded-lg border border-line px-2 py-2 text-xs text-muted disabled:opacity-40"
                   >
-                    护体
+                    {battle.enemyDef.name === DEEP_PRISON_BOSS && battle.enemyCharged ? '护体挡招' : '护体'}
                   </button>
                   {MED_ORDER.filter((med) => itemCount(hero, med) > 0).map((med) => (
                     <button
@@ -5196,8 +5272,8 @@ export function JianghuGame() {
                   className={`btn-primary flex-1 ${battle.over === 'lose' ? '!bg-danger' : ''}`}
                 >
                   {battle.over === 'win'
-                    ? battle.combat.town ? '✓ 取胜，收兵回城' : '✓ 取胜，继续剧情'
-                    : '✕ 败北，接受后果'}
+                    ? battle.combat.prison ? '✓ 取胜，返回天牢' : battle.combat.town ? '✓ 取胜，收兵回城' : '✓ 取胜，继续剧情'
+                    : battle.combat.prison ? '✕ 败退，返回天牢' : '✕ 败北，接受后果'}
                 </button>
               )}
             </div>
