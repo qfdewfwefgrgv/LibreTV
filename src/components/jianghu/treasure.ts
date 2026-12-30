@@ -2,8 +2,7 @@
  * 藏宝图与江湖秘藏系统（纯数据 + 纯函数，便于测试与存档兼容）
  *
  * 计量方式：1 张完整藏宝图 = 100 「微单位」。
- * 章节首发奖励按实际 5 章重新分配（原方案为 7 章）：
- *   第一章 50 / 第二章 20 / 第三章 10 / 第四章 10 / 第五章 10 = 100
+ * 前五章共 100 点，第六章另有 20 点。
  */
 
 export type TreasureState = {
@@ -25,6 +24,7 @@ export const CHAPTER_SHARDS: Record<number, number> = {
   3: 10,
   4: 10,
   5: 10,
+  6: 20,
 };
 
 export const TREASURE_TIERS: {

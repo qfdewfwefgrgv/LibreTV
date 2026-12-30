@@ -1,43 +1,11 @@
+import type { StoryNode } from './story-types';
+
 /**
  * 第五章 · 九州风雷
  * 华山论剑之后的江湖：朝廷招安、边关烽火、粮道暗账、军中内鬼。
- * 承接 d08「余烬落定」的「执令回华山」分支，最终汇入既有结局。
+ * 承接 d08「余烬落定」的「执令回华山」分支，后段可继续前往照夜渡。
  * 全部为原创剧情，未取自任何既有作品。
  */
-
-export type Chapter = 1 | 2 | 3 | 4 | 5;
-export type EndingKey = 'lord' | 'hermit' | 'demon' | 'death';
-
-export type Effects = {
-  hp?: number;
-  qi?: number;
-  wit?: number;
-  chivalry?: number;
-  silver?: number;
-  items?: string[];
-  removeItems?: string[];
-};
-
-export type Combat = {
-  enemy: string;
-  difficulty: number;
-  win: string;
-  lose: string;
-  loseHp?: number;
-  town?: string;
-  quest?: string;
-};
-
-export type Choice = { label: string; effects?: Effects; combat?: Combat; next: string };
-
-export type StoryNode = {
-  id: string;
-  chapter: Chapter;
-  title: string;
-  text: string;
-  choices: Choice[];
-  ending?: EndingKey | 'judge';
-};
 
 export const CHAPTER5_LABEL = '第五章 · 九州风雷';
 
@@ -182,6 +150,7 @@ export const CHAPTER5_NODES: Record<string, StoryNode> = {
       { label: '受封领职，以庙堂护江湖', effects: { chivalry: 4, silver: 80 }, next: 'e08' },
       { label: '辞爵归山，把令交还群雄', effects: { chivalry: 6, wit: 2 }, next: 'end-hermit' },
       { label: '拥兵自重，另立规矩', effects: { chivalry: -14, qi: 6 }, next: 'end-demon' },
+      { label: '暂缓受封，沿失踪的粮船南下', next: 'f01' },
     ],
   },
   e08: {
@@ -194,6 +163,7 @@ export const CHAPTER5_NODES: Record<string, StoryNode> = {
       { label: '「江湖自有江湖的规矩。」', effects: { chivalry: 8 }, next: 'end-judge' },
       { label: '「我守过一回，够了。」', effects: { wit: 3 }, next: 'end-hermit' },
       { label: '「规矩由我来定。」', effects: { chivalry: -4, qi: 4 }, next: 'end-lord' },
+      { label: '循着粮船的线索去照夜渡', next: 'f01' },
     ],
   },
 };

@@ -9,7 +9,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog';
 import { useHideCornerActions } from '@/components/hide-corner';
 import { isSfxMuted, subscribeSfxMuted, toggleSfxMuted } from '@/lib/game-sfx';
 import { recordMemory } from '@/lib/user-memory';
-import { JIANGHU_NAME, JIANGHU_SAVE_CHANGED, JIANGHU_SAVE_KEY } from '@/lib/jianghu-meta';
+import { JIANGHU_CHAPTER6_LABEL, JIANGHU_CHAPTER6_TITLES, JIANGHU_NAME, JIANGHU_SAVE_CHANGED, JIANGHU_SAVE_KEY } from '@/lib/jianghu-meta';
 import { recordDiagnostic } from '@/lib/diagnostic-log';
 import { GameCover, type CoverKind } from './game-cover';
 
@@ -177,7 +177,7 @@ const GAMES: GameDef[] = [
   { id: 'autochess',  name: '云顶自走棋', emoji: '♟️', desc: '8 人竞技场 · 羁绊装备 · 云顶玩法', accent: '#8B5CF6', category: 'auto', status: 'live', Renderer: AutoChess, tags: ['自走棋', '策略', '摆阵'], rating: 8.9, heat: 145000 },
 
   // —— 剧情 RPG ——
-  { id: 'jianghu',    name: JIANGHU_NAME, emoji: '🗡️', desc: '五章主线 · 拳剑刀三系 · 经脉锻造 · 回合制战斗', accent: '#B91C1C', category: 'story', status: 'live', Renderer: Jianghu, tags: ['武侠', '剧情', '回合制', 'RPG', '养成'], rating: 9.2, heat: 356000 },
+  { id: 'jianghu',    name: JIANGHU_NAME, emoji: '🗡️', desc: '六章主线 · 照夜渡委托 · 拳剑刀三系 · 回合制战斗', accent: '#B91C1C', category: 'story', status: 'live', Renderer: Jianghu, tags: ['武侠', '剧情', '回合制', 'RPG', '养成'], rating: 9.2, heat: 356000 },
 
   // —— 肉鸽动作 ——
   { id: 'survivor',   name: '星火突围', emoji: '🔥', desc: '暗夜古院轻肉鸽割草 · 5 种武学自动施放 · 升级三选一 + 统领 Boss', accent: '#EA580C', category: 'action', status: 'live', Renderer: Survivor, tags: ['肉鸽', '割草', '动作', '生存'], rating: 9.1, heat: 168000 },
@@ -247,6 +247,7 @@ type JianghuSaveSummary = {
 
 /** 节点标题（大厅摘要用，与 jianghu NODES 对齐的精简表） */
 const JIANGHU_NODE_TITLES: Record<string, string> = {
+  ...JIANGHU_CHAPTER6_TITLES,
   'o-noble': '洛阳残雪', 'o-orphan': '青牛村雪', 'o-escort': '威远镖旗',
   a01: '破庙夜雨', a02: '渡口风波', a03: '黑风寨探路', a04: '灯市听棋', a05: '白衣求救',
   a06: '悦来客栈', a07: '夜袭黑风寨', a08: '败走断魂崖', a09: '一鸣洛阳',
@@ -259,6 +260,7 @@ const JIANGHU_NODE_TITLES: Record<string, string> = {
 };
 
 function jianghuChapterLabel(nodeId: string): string {
+  if (Object.hasOwn(JIANGHU_CHAPTER6_TITLES, nodeId)) return JIANGHU_CHAPTER6_LABEL;
   if (/^e\d/.test(nodeId)) return '第五章 · 九州风雷';
   if (/^d\d/.test(nodeId) || nodeId.includes('ash') || nodeId.includes('ember')) {
     return '第四章 · 余烬';
@@ -357,11 +359,11 @@ function defaultZone(g: GameDef): ZoneContent {
 const ZONE_CONTENT: Partial<Record<CoverKind, ZoneContent>> = {
   // —— 江湖风云录：门户主推专区，攻略与礼包按 4399 专区结构编排 ——
   jianghu: {
-    slogan: '水墨江湖，拳剑刀并立。五章主线，从初入江湖走到九州风雷。',
+    slogan: '水墨江湖，拳剑刀并立。沿北地粮船的线索走到照夜渡。',
     publisher: 'Libre 武侠工作室',
     platform: '网页 / 手机浏览器',
     features: [
-      '五章主线：初入江湖 → 名动一方 → 风云际会 → 余烬 → 九州风雷，多分支结局',
+      '六章主线：第五章追查失踪的粮船可进入照夜渡，结案后可留下接渡口委托',
       '拳 / 剑 / 刀三系开局，经脉打通与锻造词条养成战力',
       '生活技能：炼丹、酿酒、挖宝；悬赏任务与江湖奇遇',
       '回合制战斗：连招释放、Boss 阶段转换，眩晕 / 反伤 / 免伤完整判定',

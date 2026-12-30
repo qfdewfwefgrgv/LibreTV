@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { recordDiagnostic } from '@/lib/diagnostic-log';
-import { JIANGHU_SAVE_CHANGED, JIANGHU_SAVE_KEY as SAVE_KEY } from '@/lib/jianghu-meta';
+import { JIANGHU_CHAPTER6_LABEL, JIANGHU_SAVE_CHANGED, JIANGHU_SAVE_KEY as SAVE_KEY } from '@/lib/jianghu-meta';
 import {
   MERIDIANS,
   RECIPES_EXT,
@@ -34,6 +34,10 @@ import {
 } from '@/components/jianghu/combat-ext';
 import { CHAPTER4_LABEL, CHAPTER4_NODES, CHAPTER4_SCENES } from '@/components/jianghu/story-ch4';
 import { CHAPTER5_LABEL, CHAPTER5_NODES, CHAPTER5_SCENES } from '@/components/jianghu/story-ch5';
+import { CHAPTER6_EPILOGUES, CHAPTER6_NODES, CHAPTER6_SCENES, FERRY_STORY_BOSS } from '@/components/jianghu/story-ch6';
+import { missingStoryItems, type Chapter, type Choice, type Combat, type Effects, type EndingKey, type StoryNode } from '@/components/jianghu/story-types';
+import { completeFerryContract, FERRY_CONTRACTS, ferryContractBlock, normalizeFerryState, type FerryContractId, type FerryState } from '@/components/jianghu/ferry-contracts';
+import { FerryPanel } from '@/components/jianghu/ferry-panel';
 import { WORLD_NPC_QUESTS, WorldScene } from '@/components/jianghu/world';
 import { STORY_QUESTS } from '@/components/jianghu/quests-story';
 import {
@@ -94,50 +98,14 @@ import {
 const ALL_CHAINS = [...QUEST_CHAINS, ...STORY_QUESTS];
 
 /**
- * 沧澜风云志：五章文字冒险 + 回合制战斗。
+ * 沧澜风云志：六章文字冒险 + 回合制战斗。
  * 养成 / 战斗扩展模块见 src/components/jianghu/*
  */
 
 // ──────────────────────────── 基础类型 ────────────────────────────
 
-type Chapter = 1 | 2 | 3 | 4 | 5;
-type EndingKey = 'lord' | 'hermit' | 'demon' | 'death';
 type LogTone = 'info' | 'win' | 'lose' | 'event';
 type SchoolKey = 'quan' | 'jian' | 'dao';
-
-type Effects = {
-  hp?: number;
-  qi?: number;
-  wit?: number;
-  chivalry?: number;
-  silver?: number;
-  items?: string[];
-  removeItems?: string[];
-};
-
-type Combat = {
-  enemy: string;
-  difficulty: number;
-  win: string;
-  lose: string;
-  loseHp?: number;
-  /** 城镇挑战战：胜利后按城镇等级发放武学，不推进剧情 */
-  town?: string;
-  /** 悬赏任务战：胜利后发放悬赏奖励，不推进剧情 */
-  quest?: string;
-  /** 天牢挑战战：胜利后结算囚犯掉落 */
-  prison?: string;
-};
-type Choice = { label: string; effects?: Effects; combat?: Combat; next: string };
-
-type StoryNode = {
-  id: string;
-  chapter: Chapter;
-  title: string;
-  text: string;
-  choices: Choice[];
-  ending?: EndingKey | 'judge';
-};
 
 type EventChoice = { label: string; effects?: Effects; combat?: Combat };
 type RandomEvent = { id: string; title: string; text: string; choices: EventChoice[] };
@@ -352,6 +320,7 @@ const NODE_SCENE: Record<string, string> = {
   c06: 'peak', c07: 'peak', c08: 'huashan',
   ...CHAPTER4_SCENES,
   ...CHAPTER5_SCENES,
+  ...CHAPTER6_SCENES,
   'end-judge': 'huashan', 'end-lord': 'huashan', 'end-hermit': 'jiangnan',
   'end-demon': 'dungeon', 'end-death': 'mist',
 };
@@ -440,6 +409,22 @@ type EnemyDef = {
 };
 
 const ENEMIES: Record<string, EnemyDef> = {
+  [FERRY_STORY_BOSS]: {
+    name: FERRY_STORY_BOSS, school: 'jian', qi: 60, wit: 56, power: 1.08, hpBase: 94, hpPerDiff: 2,
+    intro: '借船身摇晃换步，剑势总往舷边走。',
+  },
+  截缆客: {
+    name: '截缆客', school: 'quan', qi: 40, wit: 30, power: 0.9, hpBase: 65, hpPerDiff: 1.8,
+    intro: '拳重，常趁码头昏暗贴近出手。',
+  },
+  水仓监: {
+    name: '水仓监', school: 'jian', qi: 45, wit: 63, power: 0.96, hpBase: 80, hpPerDiff: 1.85,
+    intro: '朴剑出鞘很快，先试对手步法。',
+  },
+  归潮客: {
+    name: '归潮客', school: 'dao', qi: 62, wit: 43, power: 1.12, hpBase: 104, hpPerDiff: 2.15,
+    intro: '惯用长刀压住栈桥，拖刀时便是蓄力。',
+  },
   秦砚: {
     name: '秦砚', school: 'quan', qi: 62, wit: 35, power: 1.08, hpBase: 100, hpPerDiff: 2.2,
     intro: '断链绕拳，连击容易震乱气息。',
@@ -533,6 +518,7 @@ const GEAR: Record<string, GearDef> = {
   青玉哨: { slot: 'accessory', power: 2, crit: 3, speed: 4, desc: '青玉小哨，吹响时能定神提气。' },
   盟主令: { slot: 'accessory', power: 6, crit: 5, speed: 6, desc: '号令群雄的信物，佩之则气势自生。' },
   沉铁令: { slot: 'accessory', power: 9, crit: 4, speed: 2, desc: '开启天牢深层的旧令牌，背面留着三道刀痕。' },
+  巡渡符: { slot: 'accessory', power: 6, lifesteal: 4, speed: 4, desc: '渡会交给夜间巡船人的铜符，背面刻着三道渡线。' },
   // ── 福州藏宝与各地奇珍（原作紫装）：三词条优先 暴击 / 吸血 / 速度 ──
   青冥剑: { slot: 'weapon', power: 34, crit: 8, lifesteal: 12, speed: 3, desc: '剑身幽青如夜，出鞘时似有鬼泣；紫装中少见的吸血剑。' },
   支离: { slot: 'weapon', power: 30, crit: 4, lifesteal: 10, speed: 2, desc: '断而复续的残剑，剑意支离，反能饮血自补。' },
@@ -664,6 +650,7 @@ type SaveData = {
   companions?: CompanionState;
   collectedSpots?: string[];
   furthestChapter?: Chapter;
+  ferry?: FerryState;
 };
 
 type PendingGiftReward = {
@@ -1003,6 +990,7 @@ const NODES: Record<string, StoryNode> = {
   // ───────────────── 第四章 · 余烬 ─────────────────
   ...CHAPTER4_NODES,
   ...CHAPTER5_NODES,
+  ...CHAPTER6_NODES,
 
   // ───────────────── 结局 ─────────────────
   'end-judge': {
@@ -1480,6 +1468,7 @@ const CHAPTER_LABELS: Record<Chapter, string> = {
   3: '第三章 · 风云际会',
   4: CHAPTER4_LABEL,
   5: CHAPTER5_LABEL,
+  6: JIANGHU_CHAPTER6_LABEL,
 };
 
 const ENDINGS: Record<EndingKey, { title: string; text: string; tone: string }> = {
@@ -1502,6 +1491,11 @@ const ENDINGS: Record<EndingKey, { title: string; text: string; tone: string }> 
     title: '身死道消',
     text: '血落在青石上，很快被雨冲淡。你的刀被人捡走，你的名字被人说了一遍，然后忘了。江湖仍然热闹，只是从此少了一个本该走到最后的人。',
     tone: 'text-warning border-warning/40 bg-warning/10',
+  },
+  ferry: {
+    title: '渡灯未熄',
+    text: '你把船篙交到下一个值夜人手里。以后过照夜渡的人，大概不会知道这一夜发生过什么。他们只会记得，水再急，渡头也还有灯。',
+    tone: 'text-accent border-accent/40 bg-accent/10',
   },
 };
 
@@ -1611,6 +1605,7 @@ export function parseJianghuSave(raw: string): SaveData | null {
       collectedSpots: Array.isArray(data.collectedSpots) ? data.collectedSpots.filter((id) => typeof id === 'string') : [],
       furthestChapter: Math.max(NODES[data.nodeId].chapter,
         data.furthestChapter && Object.hasOwn(CHAPTER_SHARDS, data.furthestChapter) ? data.furthestChapter : 1) as Chapter,
+      ferry: normalizeFerryState(data.ferry),
     };
   } catch {
     return null;
@@ -1941,7 +1936,7 @@ export function JianghuGame() {
   const [typedLen, setTypedLen] = useState(0);
   const [typingDone, setTypingDone] = useState(false);
   const typingTimer = useRef<number | undefined>(undefined);
-  const [panel, setPanel] = useState<null | 'martial' | 'town' | 'bag' | 'quest' | 'sect' | 'meridian' | 'treasure' | 'prison' | 'companions'>(null);
+  const [panel, setPanel] = useState<null | 'martial' | 'town' | 'bag' | 'quest' | 'sect' | 'meridian' | 'treasure' | 'prison' | 'companions' | 'ferry'>(null);
   const [moreOptions, setMoreOptions] = useState(false);
   const [focusedQuest, setFocusedQuest] = useState<string | null>(null);
   const [cleared, setCleared] = useState<string[]>([]);
@@ -1949,12 +1944,14 @@ export function JianghuGame() {
   const [treasure, setTreasure] = useState<TreasureState>(defaultTreasure());
   const [prison, setPrison] = useState<PrisonState>(defaultPrison());
   const [prisonResult, setPrisonResult] = useState('');
+  const [ferry, setFerry] = useState<FerryState>({});
+  const [ferryResult, setFerryResult] = useState('');
   const [companions, setCompanions] = useState<CompanionState>(defaultCompanions());
   const guardUsedRef = useRef(false);
   const [activeQuestId, setActiveQuestId] = useState<string | null>(null);
   const [saveData, setSaveData] = useState<SaveData | null>(null);
   const [saveIssue, setSaveIssue] = useState('');
-  const [saveAction, setSaveAction] = useState<'discard' | 'replace' | 'restart' | null>(null);
+  const [saveAction, setSaveAction] = useState<'discard' | 'replace' | 'restart' | 'finish-ferry' | null>(null);
   /** 读档时算出的离线挂机收益，供开局界面展示 */
   const [idlePreview, setIdlePreview] = useState<{ minutes: number; exp: number; silver: number } | null>(null);
   const logSeq = useRef(0);
@@ -2055,6 +2052,7 @@ export function JianghuGame() {
       companions,
       collectedSpots,
       furthestChapter,
+      ferry,
     };
     try {
       window.localStorage.setItem(SAVE_KEY, JSON.stringify(data));
@@ -2063,7 +2061,7 @@ export function JianghuGame() {
       setSaveIssue('自动存档失败，请检查浏览器存储空间再继续。');
       recordDiagnostic('game-save-error', { feature: 'game', reason: 'storage' });
     }
-  }, [phase, hero, nodeId, cleared, battle, event, playerName, avatarKey, originKey, questProgress, activeQuestId, treasure, prison, companions, collectedSpots, furthestChapter]);
+  }, [phase, hero, nodeId, cleared, battle, event, playerName, avatarKey, originKey, questProgress, activeQuestId, treasure, prison, companions, collectedSpots, furthestChapter, ferry]);
 
   // 走到结局即清档，避免读档回到结局前一幕
   useEffect(() => {
@@ -2120,6 +2118,8 @@ export function JianghuGame() {
     setTreasure(defaultTreasure());
     setPrison(defaultPrison());
     setPrisonResult('');
+    setFerry({});
+    setFerryResult('');
     setCompanions(defaultCompanions());
     setCollectedSpots([]);
     setFurthestChapter(1);
@@ -2172,6 +2172,8 @@ export function JianghuGame() {
     setTreasure(saveData.treasure ?? defaultTreasure());
     setPrison(refreshDaily(saveData.prison ?? defaultPrison()));
     setPrisonResult('');
+    setFerry(saveData.ferry ?? {});
+    setFerryResult('');
     setCompanions(saveData.companions ?? defaultCompanions());
     setCollectedSpots(saveData.collectedSpots ?? []);
     setFurthestChapter(saveData.furthestChapter ?? NODES[saveData.nodeId].chapter);
@@ -2268,7 +2270,11 @@ export function JianghuGame() {
   };
 
   const choose = (choice: Choice) => {
-    if (!hero) return;
+    if (!hero || missingStoryItems(choice, hero.items).length) return;
+    if (choice.next === 'f-end-ferry') {
+      setSaveAction('finish-ferry');
+      return;
+    }
     if (choice.combat) {
       startBattle(choice.combat);
       return;
@@ -2280,7 +2286,7 @@ export function JianghuGame() {
     // 25% 概率触发江湖奇遇（结局节点除外）；先落定本次抉择的属性变化，再进奇遇
     const target = NODES[choice.next];
     travelCount.current += 1;
-    if (target && !target.ending && Math.random() < 0.25 && travelCount.current > 1) {
+    if (target && target.chapter < 6 && !target.ending && Math.random() < 0.25 && travelCount.current > 1) {
       const ev = EVENTS[Math.floor(Math.random() * EVENTS.length)];
       setHero(next);
       setEvent({ ev, next: choice.next });
@@ -2469,6 +2475,15 @@ export function JianghuGame() {
       ],
     });
     // 开战消耗虎骨膏临时加成（保留到本场结束由 settle 清）
+  };
+
+  const startFerry = (id: FerryContractId) => {
+    if (!hero || !CHAPTER6_EPILOGUES.includes(nodeId)) return;
+    const contract = FERRY_CONTRACTS.find((entry) => entry.id === id);
+    if (!contract || ferryContractBlock(ferry, contract, hero.level)) return;
+    setFerryResult('');
+    setPanel(null);
+    startBattle({ enemy: contract.enemy, difficulty: contract.difficulty, win: '', lose: '', ferry: contract.id });
   };
 
   const pushBattleLine = (text: string, tone: LogTone) => {
@@ -3336,6 +3351,28 @@ export function JianghuGame() {
   const settleBattle = () => {
     if (!hero || !battle || !battle.over) return;
     const { combat } = battle;
+    if (combat.ferry) {
+      const contract = FERRY_CONTRACTS.find((entry) => entry.id === combat.ferry);
+      const clear = contract && battle.over === 'win' ? completeFerryContract(ferry, contract, hero.level) : null;
+      if (clear && contract) {
+        const { reward } = clear;
+        const recovered = { ...hero, hp: hero.maxHp, atkBuff: 0 };
+        const next = grantExp(applyEffects(recovered, { items: reward.items, silver: reward.silver }), reward.exp);
+        setHero(next);
+        setFerry(clear.state);
+        awardMapFragments(reward.fragments);
+        const result = '【' + contract.title + '】经验 +' + reward.exp + '，银两 +' + reward.silver +
+          '，秘藏碎片 +' + reward.fragments + '，获得' + reward.items.join('、') + '。';
+        setFerryResult(result);
+        pushLog(result, 'win');
+      } else {
+        setHero({ ...hero, hp: Math.max(1, battle.playerHp), atkBuff: 0 });
+        setFerryResult(battle.over === 'lose' ? '已退回渡口，可补给后重新接取。' : '这趟委托的奖励今日已领。');
+      }
+      setBattle(null);
+      setPanel('ferry');
+      return;
+    }
     if (battle.over === 'win') {
       const gain = Math.round(8 + combat.difficulty * 2.2);
       let next = grantExp({ ...hero, hp: hero.maxHp }, gain);
@@ -3455,6 +3492,7 @@ export function JianghuGame() {
   // ——— 渲染 ———
 
   const node = NODES[nodeId];
+  const atFerryEpilogue = CHAPTER6_EPILOGUES.includes(nodeId);
   const trackedQuest = activeQuestId ? QUESTS.find((quest) => quest.id === activeQuestId) : undefined;
   const completedQuests = QUESTS.filter((quest) => cleared.includes(quest.id) || questProgress[quest.id]?.done).length;
   const selectedOrigin = originKey ? ORIGINS.find((o) => o.key === originKey) ?? null : null;
@@ -3507,15 +3545,17 @@ export function JianghuGame() {
   return (
     <div className="w-full max-w-3xl mx-auto">
       <ConfirmDialog open={saveAction !== null} danger
-        title={saveAction === 'discard' ? '弃用当前存档？' : '开始新的一局？'}
-        message={saveAction === 'replace' ? '选定武学后，新角色会覆盖当前存档。' : '当前冒险进度将被清除。'}
-        confirmLabel={saveAction === 'discard' ? '弃档' : '开始新的一局'}
+        title={saveAction === 'discard' ? '弃用当前存档？' : saveAction === 'finish-ferry' ? '收卷结束这一局？' : '开始新的一局？'}
+        message={saveAction === 'replace' ? '选定武学后，新角色会覆盖当前存档。'
+          : saveAction === 'finish-ferry' ? '收卷会结束这次冒险并清除本地存档。取消后可以留在渡口接委托。' : '当前冒险进度将被清除。'}
+        confirmLabel={saveAction === 'discard' ? '弃档' : saveAction === 'finish-ferry' ? '收卷' : '开始新的一局'}
         onCancel={() => setSaveAction(null)}
         onConfirm={() => {
           setSaveAction(null);
           if (saveAction === 'discard') clearSave();
           else if (saveAction === 'replace' && selectedOrigin) pickOrigin(selectedOrigin);
           else if (saveAction === 'restart') restart();
+          else if (saveAction === 'finish-ferry' && hero) enter('f-end-ferry', hero);
         }} />
       {saveIssue && (
         <p role="status" className="mx-auto mb-3 max-w-md rounded-lg border border-warning/40 bg-warning/10 p-2 text-sm text-warning">
@@ -3835,6 +3875,12 @@ export function JianghuGame() {
                   <span className="mt-0.5 block text-[11px] text-muted">{summary}</span>
                 </button>
               ))}
+              {atFerryEpilogue && (
+                <button type="button" className="rounded-md border border-line p-2 text-left hover:border-accent/60" onClick={() => setPanel('ferry')}>
+                  <span className="block text-xs font-semibold text-content">渡口委托</span>
+                  <span className="mt-0.5 block text-[11px] text-muted">已首胜 {Object.keys(ferry).length}/{FERRY_CONTRACTS.length}</span>
+                </button>
+              )}
               </div>
             </section>
           )}
@@ -3972,30 +4018,42 @@ export function JianghuGame() {
 
                 {/* 行动选项：打完字才可点 */}
                 <div className={"space-y-1.5 px-3 pb-3 transition-opacity duration-300 " + (typingDone ? "opacity-100" : "pointer-events-none opacity-0")}>
-                  {node.choices.map((c, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      disabled={!typingDone}
-                      onClick={() => choose(c)}
-                      className={"group flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-[13px] transition-all hover:translate-x-0.5 " + (c.combat ? "border-danger/45 bg-danger/12 text-white/95 hover:border-danger/75" : "border-white/15 bg-white/5 text-white/92 hover:border-accent/60 hover:bg-white/10")}
-                    >
-                      <span className="flex items-center gap-1.5">
-                        <span className="text-[10px] text-white/35 group-hover:text-accent">{i + 1}</span>
-                        {c.combat && <span>⚔️</span>}
-                        <span>{c.label}</span>
-                      </span>
-                      <span className="ml-3 flex shrink-0 gap-1.5 text-[10px]">
-                        {c.combat ? (
-                          <span className="text-danger">战 · {c.combat.enemy}</span>
-                        ) : (
-                          effectHints(c.effects).map((h, j) => (
-                            <span key={j} className={h.tone}>{h.text}</span>
-                          ))
-                        )}
-                      </span>
+                  {atFerryEpilogue && (
+                    <button type="button" onClick={() => setPanel('ferry')}
+                      className="w-full rounded-lg border border-accent/45 bg-accent/15 px-3 py-2 text-left text-sm font-semibold text-accent">
+                      留在照夜渡 · 查看渡口委托
                     </button>
-                  ))}
+                  )}
+                  {node.choices.map((c, i) => {
+                    const missing = missingStoryItems(c, hero.items);
+                    return (
+                      <button
+                        key={i}
+                        type="button"
+                        disabled={!typingDone || missing.length > 0}
+                        onClick={() => choose(c)}
+                        className={"group flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-[13px] transition-all hover:translate-x-0.5 " + (c.combat ? "border-danger/45 bg-danger/12 text-white/95 hover:border-danger/75" : "border-white/15 bg-white/5 text-white/92 hover:border-accent/60 hover:bg-white/10")}
+                      >
+                        <span className="flex items-center gap-1.5">
+                          <span className="text-[10px] text-white/35 group-hover:text-accent">{i + 1}</span>
+                          {c.combat && <span>⚔️</span>}
+                          <span>
+                            {c.label}
+                            {missing.length > 0 && <span className="mt-0.5 block text-[11px] text-warning">还缺 {missing.join('、')}</span>}
+                          </span>
+                        </span>
+                        <span className="ml-3 flex shrink-0 gap-1.5 text-[10px]">
+                          {c.combat ? (
+                            <span className="text-danger">战 · {c.combat.enemy}</span>
+                          ) : (
+                            effectHints(c.effects).map((h, j) => (
+                              <span key={j} className={h.tone}>{h.text}</span>
+                            ))
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -4198,7 +4256,7 @@ export function JianghuGame() {
 
               {/* 章节首发 */}
               <div className="mt-3 text-[11px] font-semibold text-content">章节首发（每章一次）</div>
-              <div className="mt-1.5 grid grid-cols-5 gap-1.5">
+                <div className="mt-1.5 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                 {Object.keys(CHAPTER_SHARDS).map((k) => {
                   const ch = Number(k);
                   const claimed = treasure.claimedChapters.includes(ch);
@@ -5023,6 +5081,9 @@ export function JianghuGame() {
         />
       )}
 
+      {panel === 'ferry' && hero && atFerryEpilogue && (
+        <FerryPanel state={ferry} level={hero.level} result={ferryResult} onStart={startFerry} onClose={() => setPanel(null)} />
+      )}
       {panel && panelNotice && !battle && (
         <p role="status" className={'pointer-events-none fixed inset-x-4 bottom-5 z-[75] mx-auto max-w-md rounded-lg border border-line bg-surface-raised p-3 text-sm shadow-lg ' + LOG_TONE[panelNotice.tone]}>
           {panelNotice.text}
@@ -5065,7 +5126,7 @@ export function JianghuGame() {
               {/* 顶部信息条 */}
               <div className="absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-2.5">
                 <span className="rounded bg-black/55 px-2 py-0.5 text-[10px] font-semibold text-white/90 backdrop-blur-sm">
-                  ⚔️ {battle.combat.prison ? '天牢' : scene.label}
+                  ⚔️ {battle.combat.prison ? '天牢' : battle.combat.ferry ? '照夜渡委托' : scene.label}
                   {BOSS_NAMES.has(battle.enemyDef.name) ? ' · Boss 阶段 ' + (battle.phase ?? 1) : ''}
                 </span>
                 <div className="flex flex-col items-end gap-1">
@@ -5272,8 +5333,8 @@ export function JianghuGame() {
                   className={`btn-primary flex-1 ${battle.over === 'lose' ? '!bg-danger' : ''}`}
                 >
                   {battle.over === 'win'
-                    ? battle.combat.prison ? '✓ 取胜，返回天牢' : battle.combat.town ? '✓ 取胜，收兵回城' : '✓ 取胜，继续剧情'
-                    : battle.combat.prison ? '✕ 败退，返回天牢' : '✕ 败北，接受后果'}
+                    ? battle.combat.ferry ? '✓ 取胜，返回渡口' : battle.combat.prison ? '✓ 取胜，返回天牢' : battle.combat.town ? '✓ 取胜，收兵回城' : '✓ 取胜，继续剧情'
+                    : battle.combat.ferry ? '✕ 败退，返回渡口' : battle.combat.prison ? '✕ 败退，返回天牢' : '✕ 败北，接受后果'}
                 </button>
               )}
             </div>

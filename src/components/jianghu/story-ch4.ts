@@ -1,41 +1,9 @@
+import type { StoryNode } from './story-types';
+
 /**
  * 第四章 · 余烬：华山论剑后的余波
  * 节点 id: d01–d10，汇入既有结局
  */
-
-export type Chapter = 1 | 2 | 3 | 4;
-export type EndingKey = 'lord' | 'hermit' | 'demon' | 'death';
-
-export type Effects = {
-  hp?: number;
-  qi?: number;
-  wit?: number;
-  chivalry?: number;
-  silver?: number;
-  items?: string[];
-  removeItems?: string[];
-};
-
-export type Combat = {
-  enemy: string;
-  difficulty: number;
-  win: string;
-  lose: string;
-  loseHp?: number;
-  town?: string;
-  quest?: string;
-};
-
-export type Choice = { label: string; effects?: Effects; combat?: Combat; next: string };
-
-export type StoryNode = {
-  id: string;
-  chapter: Chapter;
-  title: string;
-  text: string;
-  choices: Choice[];
-  ending?: EndingKey | 'judge';
-};
 
 /** 第四章节点：从 c08 切入 */
 export const CHAPTER4_NODES: Record<string, StoryNode> = {

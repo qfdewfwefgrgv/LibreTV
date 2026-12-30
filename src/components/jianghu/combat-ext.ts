@@ -1,4 +1,5 @@
 import { DEEP_PRISON_BOSS } from './prison';
+import { FERRY_STORY_BOSS } from './story-ch6';
 
 /**
  * 技能 / 连招 / 敌人 AI / Boss 阶段
@@ -137,7 +138,7 @@ export function pickEnemyAction(
   return 'attack';
 }
 
-export const BOSS_NAMES = new Set(['殷无咎', '黑塔', '魔教护法', '铁拳门主', DEEP_PRISON_BOSS]);
+export const BOSS_NAMES = new Set(['殷无咎', '黑塔', '魔教护法', '铁拳门主', DEEP_PRISON_BOSS, FERRY_STORY_BOSS, '归潮客']);
 
 export function prisonBossAction(phase: BossPhase, announced: BossPhase, charged: boolean): EnemyAiAction | undefined {
   if (charged) return 'rage';

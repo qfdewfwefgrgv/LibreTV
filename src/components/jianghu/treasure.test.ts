@@ -23,7 +23,7 @@ describe('藏宝图 · 碎片与合成', () => {
 
   it('五章碎片总量正好合成一张图', () => {
     let st = defaultTreasure();
-    for (const ch of Object.keys(CHAPTER_SHARDS).map(Number)) {
+    for (const ch of [1, 2, 3, 4, 5]) {
       st = claimChapterShards(st, ch).state;
     }
     expect(st.shards).toBe(SHARD_PER_MAP);
@@ -31,6 +31,7 @@ describe('藏宝图 · 碎片与合成', () => {
     expect(r.made).toBe(1);
     expect(r.state.shards).toBe(0);
     expect(r.state.maps).toHaveLength(1);
+    expect(claimChapterShards(r.state, 6).gained).toBe(CHAPTER_SHARDS[6]);
   });
 
   it('碎片不足时合成失败且不消耗', () => {

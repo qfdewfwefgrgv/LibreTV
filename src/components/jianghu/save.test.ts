@@ -24,6 +24,13 @@ describe('沧澜风云志存档', () => {
     });
   });
 
+  it('照夜渡落脚点和委托战绩可以跟随存档恢复', () => {
+    const ferry = { 'night-lantern': { wins: 1, latestWin: 1_800_000_000_000 } };
+    const loaded = parseJianghuSave(JSON.stringify({ ...save, nodeId: 'f07', ferry, furthestChapter: 5 }));
+    expect(loaded).toMatchObject({ nodeId: 'f07', furthestChapter: 6, ferry });
+    expect(parseJianghuSave(JSON.stringify(loaded))).toEqual(loaded);
+  });
+
   it('拒绝无效剧情、未知武学和无法返回主线的档案', () => {
     for (const nodeId of ['missing', 'constructor', 'end-death']) {
       expect(parseJianghuSave(JSON.stringify({ ...save, nodeId }))).toBeNull();
