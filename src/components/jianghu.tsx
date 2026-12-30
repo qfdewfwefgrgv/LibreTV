@@ -1,6 +1,9 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { ConfirmDialog } from '@/components/confirm-dialog';
+import { recordDiagnostic } from '@/lib/diagnostic-log';
+import { JIANGHU_CHAPTER6_LABEL, JIANGHU_SAVE_CHANGED, JIANGHU_SAVE_KEY as SAVE_KEY } from '@/lib/jianghu-meta';
 import {
   MERIDIANS,
   RECIPES_EXT,
@@ -24,12 +27,18 @@ import {
   bossPhaseLabel,
   phasePowerMul,
   pickEnemyAction,
+  prisonBossAction,
   schoolSkills,
   type BossPhase,
   type SkillId,
 } from '@/components/jianghu/combat-ext';
-import { CHAPTER4_LABEL, CHAPTER4_NODES, CHAPTER4_SCENES } from '@/components/jianghu/story-ch4';
-import { CHAPTER5_LABEL, CHAPTER5_NODES, CHAPTER5_SCENES } from '@/components/jianghu/story-ch5';
+import { CHAPTER4_LABEL, CHAPTER4_SCENES } from '@/components/jianghu/story-ch4';
+import { CHAPTER5_LABEL, CHAPTER5_SCENES } from '@/components/jianghu/story-ch5';
+import { CHAPTER6_EPILOGUES, CHAPTER6_SCENES, FERRY_STORY_BOSS } from '@/components/jianghu/story-ch6';
+import { NODES, normalizeStoryProgress, originEpilogue, storyCheckpointExperience, STORY_TRAVEL_NODES, visitStoryNode, type StoryProgress } from '@/components/jianghu/story';
+import { missingStoryItems, storyDefeatHealth, storyText, type Chapter, type Choice, type Combat, type Effects, type EndingKey } from '@/components/jianghu/story-types';
+import { completeFerryContract, FERRY_CONTRACTS, ferryContractBlock, normalizeFerryState, type FerryContractId, type FerryState } from '@/components/jianghu/ferry-contracts';
+import { FerryPanel } from '@/components/jianghu/ferry-panel';
 import { WORLD_NPC_QUESTS, WorldScene } from '@/components/jianghu/world';
 import { STORY_QUESTS } from '@/components/jianghu/quests-story';
 import {
@@ -64,10 +73,11 @@ import {
 import {
   PRISONERS,
   SHARD_RECIPES,
-  canChallenge,
+  DEEP_PRISON_BOSS,
   craftFromShards,
   defaultPrison,
   normalizePrison,
+  prisonChallengeBlock,
   prisonSummary,
   recordVictory,
   refreshDaily,
@@ -76,7 +86,12 @@ import {
 import {
   QUEST_CHAINS,
   advanceQuestStep,
+  questBoardAction,
+  questItems,
+  questStep,
   questStepHint,
+  type QuestAction,
+  type QuestDef,
   type QuestProgress,
 } from '@/components/jianghu/quests-ext';
 
@@ -84,50 +99,14 @@ import {
 const ALL_CHAINS = [...QUEST_CHAINS, ...STORY_QUESTS];
 
 /**
- * 江湖风云录：四章文字冒险 + 回合制战斗。
+ * 沧澜风云志：六章文字冒险 + 回合制战斗。
  * 养成 / 战斗扩展模块见 src/components/jianghu/*
  */
 
 // ──────────────────────────── 基础类型 ────────────────────────────
 
-type Chapter = 1 | 2 | 3 | 4 | 5;
-type EndingKey = 'lord' | 'hermit' | 'demon' | 'death';
 type LogTone = 'info' | 'win' | 'lose' | 'event';
 type SchoolKey = 'quan' | 'jian' | 'dao';
-
-type Effects = {
-  hp?: number;
-  qi?: number;
-  wit?: number;
-  chivalry?: number;
-  silver?: number;
-  items?: string[];
-  removeItems?: string[];
-};
-
-type Combat = {
-  enemy: string;
-  difficulty: number;
-  win: string;
-  lose: string;
-  loseHp?: number;
-  /** 城镇挑战战：胜利后按城镇等级发放武学，不推进剧情 */
-  town?: string;
-  /** 悬赏任务战：胜利后发放悬赏奖励，不推进剧情 */
-  quest?: string;
-  /** 天牢挑战战：胜利后结算囚犯掉落 */
-  prison?: string;
-};
-type Choice = { label: string; effects?: Effects; combat?: Combat; next: string };
-
-type StoryNode = {
-  id: string;
-  chapter: Chapter;
-  title: string;
-  text: string;
-  choices: Choice[];
-  ending?: EndingKey | 'judge';
-};
 
 type EventChoice = { label: string; effects?: Effects; combat?: Combat };
 type RandomEvent = { id: string; title: string; text: string; choices: EventChoice[] };
@@ -315,6 +294,7 @@ const SECT_ART: Record<string, string> = {
 const PRISON_SCENE: Record<number, string> = {
   1: '/game/scenes/prison-l1.webp',
   2: '/game/scenes/prison-l2.webp',
+  3: '/game/scenes/dungeon.webp',
 };
 
 const NODE_VIDEO: Record<string, { src: string; title: string }> = {
@@ -341,6 +321,7 @@ const NODE_SCENE: Record<string, string> = {
   c06: 'peak', c07: 'peak', c08: 'huashan',
   ...CHAPTER4_SCENES,
   ...CHAPTER5_SCENES,
+  ...CHAPTER6_SCENES,
   'end-judge': 'huashan', 'end-lord': 'huashan', 'end-hermit': 'jiangnan',
   'end-demon': 'dungeon', 'end-death': 'mist',
 };
@@ -429,6 +410,38 @@ type EnemyDef = {
 };
 
 const ENEMIES: Record<string, EnemyDef> = {
+  黑旗替身: {
+    name: '黑旗替身', school: 'dao', qi: 47, wit: 47, power: 1.06, hpBase: 78, hpPerDiff: 1.85,
+    intro: '穿教主旧袍，使得出相似的刀势，右手却没有殷无咎的旧伤。',
+  },
+  [FERRY_STORY_BOSS]: {
+    name: FERRY_STORY_BOSS, school: 'jian', qi: 60, wit: 56, power: 1.08, hpBase: 94, hpPerDiff: 2,
+    intro: '借船身摇晃换步，剑势总往舷边走。',
+  },
+  截缆客: {
+    name: '截缆客', school: 'quan', qi: 40, wit: 30, power: 0.9, hpBase: 65, hpPerDiff: 1.8,
+    intro: '拳重，常趁码头昏暗贴近出手。',
+  },
+  水仓监: {
+    name: '水仓监', school: 'jian', qi: 45, wit: 63, power: 0.96, hpBase: 80, hpPerDiff: 1.85,
+    intro: '朴剑出鞘很快，先试对手步法。',
+  },
+  归潮客: {
+    name: '归潮客', school: 'dao', qi: 62, wit: 43, power: 1.12, hpBase: 104, hpPerDiff: 2.15,
+    intro: '惯用长刀压住栈桥，拖刀时便是蓄力。',
+  },
+  秦砚: {
+    name: '秦砚', school: 'quan', qi: 62, wit: 35, power: 1.08, hpBase: 100, hpPerDiff: 2.2,
+    intro: '断链绕拳，连击容易震乱气息。',
+  },
+  叶寻潮: {
+    name: '叶寻潮', school: 'jian', qi: 52, wit: 72, power: 1.12, hpBase: 92, hpPerDiff: 2.15,
+    intro: '随滴水声换步，身法快，擅长闪避。',
+  },
+  [DEEP_PRISON_BOSS]: {
+    name: DEEP_PRISON_BOSS, school: 'dao', qi: 67, wit: 47, power: 1.17, hpBase: 120, hpPerDiff: 2.45,
+    intro: '越近败局，刀势越沉。留三点内息，在他蓄势时护体。',
+  },
   鞑靼千夫长: {
     name: '鞑靼千夫长', school: 'dao', qi: 40, wit: 26, power: 0.95, hpBase: 70, hpPerDiff: 1.9,
     intro: '北地悍将，甲胄结冰，一柄弯刀专砍马腿与人颈。',
@@ -460,6 +473,10 @@ const ENEMIES: Record<string, EnemyDef> = {
   山贼头目: {
     name: '山贼头目', school: 'dao', qi: 22, wit: 24, power: 0.75, hpBase: 45, hpPerDiff: 1.5,
     intro: '黑风寨小头目，一柄缺口砍刀，欺软怕硬，下手却黑。',
+  },
+  刀客: {
+    name: '刀客', school: 'dao', qi: 30, wit: 29, power: 0.83, hpBase: 56, hpPerDiff: 1.65,
+    intro: '一把磨薄了的旧刀，招式朴实，专等对手露破绽。',
   },
   独眼掌柜: {
     name: '独眼掌柜', school: 'quan', qi: 38, wit: 30, power: 0.9, hpBase: 65, hpPerDiff: 1.7,
@@ -505,6 +522,8 @@ const GEAR: Record<string, GearDef> = {
   软甲: { slot: 'armor', power: 10, speed: -2, desc: '贴身软甲，可卸去两成刀伤，只是略碍身法。' },
   青玉哨: { slot: 'accessory', power: 2, crit: 3, speed: 4, desc: '青玉小哨，吹响时能定神提气。' },
   盟主令: { slot: 'accessory', power: 6, crit: 5, speed: 6, desc: '号令群雄的信物，佩之则气势自生。' },
+  沉铁令: { slot: 'accessory', power: 9, crit: 4, speed: 2, desc: '开启天牢深层的旧令牌，背面留着三道刀痕。' },
+  巡渡符: { slot: 'accessory', power: 6, lifesteal: 4, speed: 4, desc: '渡会交给夜间巡船人的铜符，背面刻着三道渡线。' },
   // ── 福州藏宝与各地奇珍（原作紫装）：三词条优先 暴击 / 吸血 / 速度 ──
   青冥剑: { slot: 'weapon', power: 34, crit: 8, lifesteal: 12, speed: 3, desc: '剑身幽青如夜，出鞘时似有鬼泣；紫装中少见的吸血剑。' },
   支离: { slot: 'weapon', power: 30, crit: 4, lifesteal: 10, speed: 2, desc: '断而复续的残剑，剑意支离，反能饮血自补。' },
@@ -612,7 +631,6 @@ const SHOP: { name: string; price: number; note: string }[] = [
 ];
 
 /** 本地存档：只存主线状态，战斗与奇遇的临时局面不入档 */
-const SAVE_KEY = 'jianghu.save.v1';
 /** 大厅礼包：claimedIds + pendingRewards，进游发放一次 */
 const GIFTS_KEY = 'jianghu.gifts.v1';
 type SaveData = {
@@ -635,6 +653,10 @@ type SaveData = {
   prison?: PrisonState;
   /** 同伴名册 */
   companions?: CompanionState;
+  collectedSpots?: string[];
+  furthestChapter?: Chapter;
+  ferry?: FerryState;
+  story?: StoryProgress;
 };
 
 type PendingGiftReward = {
@@ -683,325 +705,6 @@ function grantPendingGifts(hero: Hero, pending: PendingGiftReward[]): { hero: He
 }
 
 // ──────────────────────────── 剧情数据 ────────────────────────────
-
-const NODES: Record<string, StoryNode> = {
-  // ───────────────── 第一章 · 初入江湖 ─────────────────
-  'o-noble': {
-    id: 'o-noble', chapter: 1, title: '洛阳残雪',
-    text: '洛阳三月，残雪未消。你姓沈，是「镇远刀」沈家的独苗，如今门楣蒙尘，只剩半座旧宅。父亲临终只留一句：「刀可断，脊梁不可弯。」门外忽起马蹄声，来人自称父亲旧部顾长风，请你随他去黑风岭走一趟。',
-    choices: [
-      { label: '提刀随行，不问缘由', effects: { chivalry: 5, qi: 3 }, next: 'a01' },
-      { label: '先祭父亲，再问江湖', effects: { wit: 4, hp: 4 }, next: 'a01' },
-      { label: '闭门谢客，守着祖宅', effects: { chivalry: -4, silver: 15 }, next: 'a04' },
-    ],
-  },
-  'o-orphan': {
-    id: 'o-orphan', chapter: 1, title: '青牛村雪',
-    text: '青牛村的雪压塌了半间茅屋。你被老猎户张伯从狼口中捡回来，十八年只学会砍柴、下套、辨兽迹。昨夜张伯咳血，攥着你的手腕说：「去洛阳，找姓顾的。」天未亮，你已揣着半块冷馍站在村口。',
-    choices: [
-      { label: '先背张伯去镇上求医，再赶路', effects: { chivalry: 7, silver: -5, hp: -4 }, next: 'a01' },
-      { label: '留三日，替他劈满一院柴', effects: { hp: 6, wit: 3 }, next: 'a01' },
-      { label: '连夜上路，不做停留', effects: { qi: 5, hp: -3 }, next: 'a02' },
-    ],
-  },
-  'o-escort': {
-    id: 'o-escort', chapter: 1, title: '威远镖旗',
-    text: '你在威远镖局走了七年镖，肩上的疤比年岁还多。这趟押的是一只黑木匣，镖头只交代四个字：「人在匣在。」行至黑风岭，绊马索骤起，林间箭如飞蝗。镖头把匣子塞进你怀里，自己提刀迎了上去。',
-    choices: [
-      { label: '护匣先走，不回头', effects: { silver: 20, chivalry: -2 }, next: 'a03' },
-      { label: '回身救镖头', effects: { hp: -12, chivalry: 9 }, next: 'a03' },
-      { label: '弃匣而逃，保住性命', effects: { chivalry: -9, silver: -15 }, next: 'a02' },
-    ],
-  },
-  a01: {
-    id: 'a01', chapter: 1, title: '破庙夜雨',
-    text: '雨点砸在破庙的瓦上，檐下火堆将熄。庙里还坐着个灰衣老者，膝前横着一柄无鞘旧剑。他打量你半晌：「娃娃，江湖第一步，先学会看人。」火光一晃，他袖口露出半枚暗纹，像某座大派的记认。',
-    choices: [
-      { label: '拱手请教江湖规矩', effects: { wit: 5, qi: 2 }, next: 'a04' },
-      { label: '递上干粮，同坐一夜', effects: { chivalry: 5, silver: -3 }, next: 'a04' },
-      { label: '按刀不语，退到门边', effects: { wit: 2, hp: 2 }, next: 'a06' },
-    ],
-  },
-  a02: {
-    id: 'a02', chapter: 1, title: '渡口风波',
-    text: '洛水渡口风急，船家不肯开船。岸边几个泼皮围住一对母子，要抢那只旧包袱。围观的人不少，却都低着头，只听水声哗哗，像在替谁遮掩。',
-    choices: [
-      { label: '拔刀喝止，护那母子下船', effects: { chivalry: 7, hp: -6, silver: 10 }, next: 'a05' },
-      { label: '掏钱替母子赎身', effects: { silver: -25, chivalry: 5 }, next: 'a05' },
-      { label: '低头登船，只当未见', effects: { wit: 3, chivalry: -5 }, next: 'a04' },
-    ],
-  },
-  a03: {
-    id: 'a03', chapter: 1, title: '黑风寨探路',
-    text: '黑风寨踞在断魂崖，寨前风铃成串，风一过便如鬼哭。你扮作樵夫绕到后山，寨门虚掩，两个山贼正赌钱，刀就搁在手边。寨中堂屋灯火通明，隐约有人说「匣子今夜就送走」。',
-    choices: [
-      { label: '摸进去，先寻黑木匣', effects: { wit: 4, qi: 3 }, next: 'a07' },
-      { label: '趁夜放火，引蛇出洞', effects: { hp: -8, chivalry: 3 }, next: 'a07' },
-      { label: '退回山下，从长计议', effects: { wit: 5, silver: -5 }, next: 'a06' },
-    ],
-  },
-  a04: {
-    id: 'a04', chapter: 1, title: '灯市听棋',
-    text: '洛阳上元，灯如白昼。街角棋摊围满了人，摊主是个瞎眼老翁，一手盲棋下得满堂彩。你挤进去时，正听他捻须道：「棋到中盘，莫急着吃子；人到中年，莫急着成名。」',
-    choices: [
-      { label: '坐下与老翁对弈一局', effects: { wit: 7, silver: -5 }, next: 'a06' },
-      { label: '买串糖葫芦，听旁人闲话', effects: { hp: 3, wit: 2, silver: -3 }, next: 'a05' },
-      { label: '不屑一顾，径直去客栈', effects: { chivalry: -2 }, next: 'a06' },
-    ],
-  },
-  a05: {
-    id: 'a05', chapter: 1, title: '白衣求救',
-    text: '巷尾传来一声闷哼。白衣女子扶着墙，左肩钉着三枚透骨钉，血把衣襟染成暗红。她见你，先问的不是救命：「你可是洛阳沈家的人？」她袖口那道暗纹，你今夜才在破庙里见过。',
-    choices: [
-      { label: '替她拔钉裹伤', effects: { hp: -4, chivalry: 6, wit: 2, items: ['青玉哨'] }, next: 'a06' },
-      { label: '追问来历，再决定救不救', effects: { wit: 4, chivalry: -2 }, next: 'a06' },
-      { label: '装作未见，绕道而行', effects: { chivalry: -6 }, next: 'a06' },
-    ],
-  },
-  a06: {
-    id: 'a06', chapter: 1, title: '悦来客栈',
-    text: '悦来客栈人声鼎沸，跑堂唱菜名像唱曲。靠窗的独臂汉子桌上摆着七枚铜钱，排成北斗。他见你进门，抬手把最后一枚弹向你的桌角。铜钱未落，楼下已有人悄悄扣住了刀柄。',
-    choices: [
-      { label: '接住铜钱，坐到他那桌', effects: { qi: 4, wit: 3 }, next: 'a07' },
-      { label: '只当没看见，上楼歇息', effects: { hp: 8, silver: -2 }, next: 'a07' },
-      { label: '反手弹回，试探深浅', effects: { hp: -3, chivalry: 3 }, next: 'a07' },
-    ],
-  },
-  a07: {
-    id: 'a07', chapter: 1, title: '夜袭黑风寨',
-    text: '三更鼓响，寨中灯笼一盏盏灭下去。寨主「黑塔」正坐在堂中分赃，脚边就是那只黑木匣。院里二十七名山贼，刀口全朝着大门。风铃忽然齐响，像有人替你先喊了一声杀。',
-    choices: [
-      { label: '破门而入，直取黑塔', combat: { enemy: '黑塔', difficulty: 40, win: 'a09', lose: 'a08', loseHp: 28 }, next: 'a09' },
-      { label: '从后窗潜入，夺匣便走', effects: { wit: 4, qi: -4 }, next: 'a09' },
-      { label: '在寨外放火，趁乱摸入', effects: { hp: -6, chivalry: 2 }, next: 'a09' },
-      { label: '退去，改日再来', effects: { chivalry: -2 }, next: 'a06' },
-    ],
-  },
-  a08: {
-    id: 'a08', chapter: 1, title: '败走断魂崖',
-    text: '你在崖下乱石堆里醒来，胸口像压了一块磨盘。刀断成两截，黑木匣还在寨里。崖上火光冲天，有人扯着嗓子喊：「别让那小子跑了！」',
-    choices: [
-      { label: '咬牙再上山，趁乱取匣', effects: { hp: -8, chivalry: 4 }, next: 'a09' },
-      { label: '回洛阳养伤，再寻夺匣时机', effects: { hp: 10, silver: -10 }, next: 'a06' },
-      { label: '就此离开洛阳', effects: { chivalry: -5 }, next: 'b01' },
-    ],
-  },
-  a09: {
-    id: 'a09', chapter: 1, title: '一鸣洛阳',
-    text: '黑风寨一夜倾覆，洛阳茶楼连说三日。有人说你是沈家遗孤，有人说你是山里蹦出来的煞星。无论如何，「沈」字重新挂回城门下的旗杆。顾长风拍你的肩：「下一步，去江南。」',
-    choices: [
-      { label: '随顾长风南下', effects: { silver: 50 }, next: 'b01' },
-      { label: '先开馆授徒，再赴江南', effects: { silver: 60, chivalry: 3, wit: 3 }, next: 'b02' },
-      { label: '独自先行，不等旁人', effects: { qi: 5 }, next: 'b02' },
-    ],
-  },
-
-  // ───────────────── 第二章 · 名动一方 ─────────────────
-  b01: {
-    id: 'b01', chapter: 2, title: '群雄帖',
-    text: '江南三月，燕子坞前贴出英雄帖：魔教血手堂重出江湖，各派须在半月内赴姑苏会盟。帖子送到你手里时，纸角还带着血。送帖人只说一句：「不去，便当作魔教同党。」',
-    choices: [
-      { label: '即刻赴会', effects: { wit: 3 }, next: 'b02' },
-      { label: '先往药王谷求伤药', effects: { silver: -20, hp: 15 }, next: 'b03' },
-      { label: '闭门谢客，静观其变', effects: { wit: 5, chivalry: -3 }, next: 'b04' },
-    ],
-  },
-  b02: {
-    id: 'b02', chapter: 2, title: '姑苏擂台',
-    text: '姑苏城外设下擂台，各路豪杰以武会友。台上铁塔般的汉子连赢七场，自称铁拳门门主，口出狂言：「江南无人。」台下鸦雀无声，只有你那柄刀在鞘里轻轻响。',
-    choices: [
-      { label: '上台一战', combat: { enemy: '铁拳门主', difficulty: 45, win: 'b04', lose: 'b02b', loseHp: 22 }, next: 'b04' },
-      { label: '台下静观，记其破绽', effects: { wit: 6 }, next: 'b04' },
-      { label: '转身离去，不愿争名', effects: { chivalry: 3 }, next: 'b05' },
-    ],
-  },
-  b02b: {
-    id: 'b02b', chapter: 2, title: '伤卧客栈',
-    text: '你在客栈里躺了三日，肋骨断了两根。铁拳门主的名号传遍姑苏，也把你「沈家后人不过如此」的话一并传了出去。窗外雨声不休，苏挽托人送来一包药，没留字。',
-    choices: [
-      { label: '服药养伤，再赴会盟', effects: { hp: 20, silver: -10 }, next: 'b04' },
-      { label: '带伤起身，去寻血手堂', effects: { hp: -6, chivalry: 3 }, next: 'b05' },
-      { label: '就此隐姓埋名，不问江湖', effects: { chivalry: -6 }, next: 'b04' },
-    ],
-  },
-  b03: {
-    id: 'b03', chapter: 2, title: '药王谷',
-    text: '药王谷藏在雾里，满谷药香。谷主是个白发婆婆，正晒一株通体血红的还魂草。她头也不抬：「求药者，先答我一句：救人一命，与杀一人，哪个更重？」',
-    choices: [
-      { label: '答「救人更重」', effects: { chivalry: 6, hp: 18 }, next: 'b04' },
-      { label: '答「看该不该救」', effects: { wit: 6, hp: 8, items: ['还魂草'] }, next: 'b04' },
-      { label: '不答，放下银子便走', effects: { silver: -20, hp: 10, chivalry: -2 }, next: 'b04' },
-    ],
-  },
-  b04: {
-    id: 'b04', chapter: 2, title: '雾中伏杀',
-    text: '出谷未远，雾里忽然响起铃声。三名黑衣人自树上落下，袖口绣着血色手掌。为首者笑得阴冷：「沈家的种，果然还活着。」话音未落，刀已及喉。',
-    choices: [
-      { label: '拔刀迎战', combat: { enemy: '血手堂杀手', difficulty: 48, win: 'b06', lose: 'b04b', loseHp: 25 }, next: 'b06' },
-      { label: '退入药林，借雾周旋', effects: { wit: 4, hp: -8 }, next: 'b06' },
-      { label: '亮出顾长风的名号', effects: { chivalry: -2 }, next: 'b05' },
-    ],
-  },
-  b04b: {
-    id: 'b04b', chapter: 2, title: '昏迷三日',
-    text: '你醒来时，伤口已被草草包扎。救你的是个采药少年，他说在雾里捡到你时，血把半边衣服都浸透了。血手堂的铃声还在山那边响，一声比一声近。',
-    choices: [
-      { label: '谢过少年，连夜赶路', effects: { hp: 12, silver: -8 }, next: 'b06' },
-      { label: '留下替他采药三日', effects: { chivalry: 5, hp: 20 }, next: 'b06' },
-      { label: '独自追进雾里', effects: { qi: 4, hp: -5 }, next: 'b05' },
-    ],
-  },
-  b05: {
-    id: 'b05', chapter: 2, title: '血手堂',
-    text: '你被押进一座地下石室，墙上挂满锈刀。血手堂堂主面色苍白，递来一杯酒：「沈家当年灭我满门，你如今若肯入教，旧账一笔勾销。」酒香里有一丝铁锈味。',
-    choices: [
-      { label: '摔杯，怒骂', effects: { hp: -12, chivalry: 8 }, next: 'b07' },
-      { label: '假意应承，伺机脱身', effects: { wit: 6, chivalry: -5 }, next: 'b07' },
-      { label: '饮下此酒，先活下来', effects: { chivalry: -15, qi: 10 }, next: 'b08' },
-    ],
-  },
-  b06: {
-    id: 'b06', chapter: 2, title: '故人重逢',
-    text: '会盟前夜，你在河边遇见一个卖伞的女子。她抬头，正是那夜白衣染血的人。她自称苏挽，是沈家旧仆之女，也是黑木匣真正该送到的人。她只问：「匣子，还在你手里么？」',
-    choices: [
-      { label: '若在便交还，如实相告', effects: { chivalry: 7, wit: 3 }, next: 'b07' },
-      { label: '追问匣中究竟何物', effects: { wit: 5 }, next: 'b07' },
-      { label: '含糊其辞，留匣在手', effects: { chivalry: -6 }, next: 'b07' },
-    ],
-  },
-  b07: {
-    id: 'b07', chapter: 2, title: '长街血战',
-    text: '会盟当日，血手堂伏兵四起，长街刀光如雪。苏挽替你挡下一枚暗器，肩上再度见血。街尾一顶黑轿缓缓停下，轿中人只说了两个字：「让开。」',
-    choices: [
-      { label: '护住苏挽，死战不退', effects: { hp: -12, chivalry: 8, qi: 4 }, next: 'b08' },
-      { label: '抱起苏挽，突围而去', effects: { hp: -6, chivalry: 5 }, next: 'b08' },
-      { label: '挡在轿前，请群雄先走', effects: { hp: -10, chivalry: 9 }, next: 'b08' },
-    ],
-  },
-  b08: {
-    id: 'b08', chapter: 2, title: '剑冢',
-    text: '会盟散后，顾长风带你到城外剑冢。荒草间插着数百柄断剑，正中最里那柄却完好如新，剑脊刻着「镇远」二字。他说：「你爹的剑。拔得出来，你便接过沈家的担子。」',
-    choices: [
-      { label: '运起内力，拔剑出冢', effects: { qi: 8, chivalry: 4, items: ['镇远剑'] }, next: 'b09' },
-      { label: '先向剑冢三拜，再伸手', effects: { chivalry: 6, wit: 4, items: ['镇远剑'] }, next: 'b09' },
-      { label: '不拔，转身就走', effects: { wit: 2, qi: 2 }, next: 'b09' },
-    ],
-  },
-  b09: {
-    id: 'b09', chapter: 2, title: '掌门遗托',
-    text: '青城掌门清虚真人重伤不起，临终把盟主令塞进你手里：「魔教总坛在雁荡绝顶。沈家小子，这一趟，江湖要看你的了。」窗外雷声滚过，江南的雨落了整夜。',
-    choices: [
-      { label: '接令，召集群雄', effects: { chivalry: 5, silver: 60, items: ['盟主令'] }, next: 'c01' },
-      { label: '推辞不受，只愿独行', effects: { wit: 5, qi: 5 }, next: 'c01' },
-      { label: '把令牌交给苏挽保管', effects: { chivalry: 3 }, next: 'c01' },
-    ],
-  },
-
-  // ───────────────── 第三章 · 风云际会 ─────────────────
-  c01: {
-    id: 'c01', chapter: 3, title: '雁荡会盟',
-    text: '雁荡山下，三十六派旗号连成一片。有人敬你，有人冷眼，也有人躲在暗处数你身上的伤。魔教总坛的灯火就在绝顶，像一只睁着的眼睛，一夜未眨。',
-    choices: [
-      { label: '率众攻山', effects: { chivalry: 4, silver: -30 }, next: 'c02' },
-      { label: '只带苏挽，轻装上山', effects: { wit: 5 }, next: 'c02' },
-      { label: '先派探子，摸清虚实', effects: { silver: -20, wit: 6 }, next: 'c02' },
-    ],
-  },
-  c02: {
-    id: 'c02', chapter: 3, title: '总坛之下',
-    text: '总坛石阶共九百九十九级，每一级都刻着一个死人的名字。阶顶坐着魔教教主殷无咎，脚边伏着一头通体乌黑的大犬。他看见你，笑了：「沈家的刀，终于磨利了。」',
-    choices: [
-      { label: '拔刀，不问废话', effects: { qi: 4 }, next: 'c03' },
-      { label: '问他与沈家的旧怨', effects: { wit: 6 }, next: 'c03' },
-      { label: '环顾四周，先寻退路', effects: { wit: 4, hp: 6 }, next: 'c03' },
-    ],
-  },
-  c03: {
-    id: 'c03', chapter: 3, title: '教主之邀',
-    text: '殷无咎不怒，反手斟了两杯酒：「这江湖早已烂透。正道伪善，魔道真恶，都不如你我联手，重定规矩。」杯中酒色如血，映着你的脸，也映着殿外的刀光。',
-    choices: [
-      { label: '摔碎酒杯，拔刀相向', effects: { chivalry: 8 }, next: 'c05' },
-      { label: '假意举杯，伺机一击', effects: { wit: 6, chivalry: -3 }, next: 'c04' },
-      { label: '饮尽此酒，与他共谋', effects: { chivalry: -20, qi: 12, silver: 100 }, next: 'end-demon' },
-    ],
-  },
-  c04: {
-    id: 'c04', chapter: 3, title: '酒中之局',
-    text: '你举杯未饮，苏挽自梁上跃下，一剑挑飞酒杯。酒液落地，青石滋滋作响。殷无咎抚掌大笑：「好一对痴男怨女。」殿外刀手已围了上来，退路只剩身后那扇窗。',
-    choices: [
-      { label: '与苏挽并肩杀出', effects: { hp: -10, chivalry: 6 }, next: 'c05' },
-      { label: '让苏挽先走，独自断后', effects: { hp: -16, chivalry: 9 }, next: 'c05' },
-      { label: '趁乱劫持殷无咎', effects: { wit: 6 }, next: 'c05' },
-    ],
-  },
-  c05: {
-    id: 'c05', chapter: 3, title: '绝顶决战',
-    text: '绝顶风急，云在脚下翻涌。殷无咎的刀薄如蝉翼，出手时几乎听不见风声。苏挽在你身后，群雄在山腰。这一刀，你避不开，也不想避。',
-    choices: [
-      { label: '以命换命，硬撼三招', combat: { enemy: '殷无咎', difficulty: 72, win: 'c06', lose: 'c07', loseHp: 40 }, next: 'c06' },
-      { label: '示弱诱敌，寻其破绽', combat: { enemy: '殷无咎', difficulty: 62, win: 'c06', lose: 'c07', loseHp: 30 }, next: 'c06' },
-      { label: '掷刀认输，留得青山', effects: { chivalry: -6, hp: -10 }, next: 'c07' },
-    ],
-  },
-  c06: {
-    id: 'c06', chapter: 3, title: '云开见日',
-    text: '殷无咎仰面倒在石阶上，血顺着九百九十九级台阶往下淌。群雄的呼声从山腰涌上来，苏挽扶着你的手臂，轻声问：「这一战之后，你要做什么？」',
-    choices: [
-      { label: '执盟主令，重整江湖', effects: { chivalry: 6 }, next: 'c08' },
-      { label: '把令交回群雄，归隐山林', next: 'end-hermit' },
-      { label: '坐上魔教之位，收编其众', effects: { chivalry: -10 }, next: 'end-demon' },
-    ],
-  },
-  c07: {
-    id: 'c07', chapter: 3, title: '败局',
-    text: '你从绝顶滚落，被半山松枝挂住。殷无咎立在崖上，居高临下：「沈家的刀，不过如此。」你吐出一口血，握刀的手还在抖，山风把血腥味吹得很远。',
-    choices: [
-      { label: '燃尽内力，最后一搏', effects: { hp: -15, qi: -10 }, combat: { enemy: '殷无咎', difficulty: 68, win: 'c06', lose: 'end-death', loseHp: 40 }, next: 'c06' },
-      { label: '接受他的招揽，入魔教', effects: { chivalry: -25 }, next: 'end-demon' },
-      { label: '弃刀下山，从此隐姓埋名', effects: { hp: -20 }, next: 'end-hermit' },
-    ],
-  },
-  c08: {
-    id: 'c08', chapter: 3, title: '华山论剑',
-    text: '三月后，华山之巅，三十六派重立盟约。按江湖规矩，盟主之位需过三问：一问侠义，二问悟性，三问手中刀。风把你的衣角吹得猎猎作响，所有人都在等你开口——却不知山脚下，余烬已在复燃。',
-    choices: [
-      { label: '「江湖不是一个人的江湖。」', effects: { chivalry: 8 }, next: 'd01' },
-      { label: '「刀在人在，规矩由我来定。」', effects: { chivalry: -4, qi: 4 }, next: 'd01' },
-      { label: '「我志不在盟主。」', next: 'end-hermit' },
-    ],
-  },
-
-  // ───────────────── 第四章 · 余烬 ─────────────────
-  ...CHAPTER4_NODES,
-  ...CHAPTER5_NODES,
-
-  // ───────────────── 结局 ─────────────────
-  'end-judge': {
-    id: 'end-judge', chapter: 4, title: '华山之巅', ending: 'judge',
-    text: '风停了。三十六派的旗帜在你身后一字排开，江湖等你给出最后一个答案。你握刀的手很稳，心里却浮起洛阳的雪、江南的雨，以及一路走来所有没有回头的地方。',
-    choices: [],
-  },
-  'end-lord': {
-    id: 'end-lord', chapter: 3, title: '武林盟主', ending: 'lord',
-    text: '三十六派齐声唤你一声「盟主」。你把镇远刀插在华山石上，立下三条规矩：不欺弱，不助恶，不滥杀。江湖未必从此太平，但至少今夜，山巅的风是暖的。',
-    choices: [],
-  },
-  'end-hermit': {
-    id: 'end-hermit', chapter: 3, title: '归隐山林', ending: 'hermit',
-    text: '你把盟主令放回清虚真人的灵前，转身下山。后来有人在江南见过一个撑伞的女子，和一个在渡口劈柴的汉子。说书人讲到这一节，总要添一句：不知他姓沈，还是姓什么。',
-    choices: [],
-  },
-  'end-demon': {
-    id: 'end-demon', chapter: 3, title: '堕入魔道', ending: 'demon',
-    text: '你坐上总坛那张白骨椅，血手堂跪了一地。曾经的正道群雄成了刀下鬼，曾经的誓言成了酒后的笑话。江湖换了规矩，也换了主人；只是每逢雨夜，你仍会梦见洛阳那半座旧宅。',
-    choices: [],
-  },
-  'end-death': {
-    id: 'end-death', chapter: 3, title: '身死道消', ending: 'death',
-    text: '刀落在石阶上，声音很轻。你想起青牛村的雪、洛阳的灯、江南的雨，想起那些本可以说出口却没说的话。江湖照旧热闹，只是从此再无人记得你的名字。',
-    choices: [],
-  },
-};
 
 const ORIGINS: Origin[] = [
   {
@@ -1093,6 +796,9 @@ const MANUALS: Manual[] = [
   { id: 'mp-wujian', name: '无名剑法', school: 'jian', grade: 'C', atk: 0.14, desc: '无名剑客的剑没有名字，招式也没有。', prison: 'shard-wujian' },
   { id: 'mp-xuanyin', name: '玄阴内功', school: 'jian', grade: 'A', atk: 0.24, desc: '玄阴老人半辈子积下的阴寒真气，入体如附骨之疽。', prison: 'shard-xuanyin' },
   { id: 'mp-sect', name: '门派高阶心法', school: 'quan', grade: 'A', atk: 0.25, desc: '叛门长老带走的那半卷心法，余下的一半没人敢补。', prison: 'shard-sect' },
+  { id: 'mp-chain', name: '锁澜掌', school: 'quan', grade: 'S', atk: 0.39, desc: '借铁链之势搅乱架势，掌落时才收回劲力。', prison: 'shard-chain' },
+  { id: 'mp-tide', name: '听潮剑', school: 'jian', grade: 'S', atk: 0.39, desc: '听敌移步，循倒影出剑。', prison: 'shard-tide' },
+  { id: 'mp-breakwater', name: '断潮刀', school: 'dao', grade: 'S', atk: 0.39, desc: '第一刀稳立脚下，第二刀截断来势。', prison: 'shard-breakwater' },
 ];
 
 /** 内功：加攻击力 + 每次调息回复气血 */
@@ -1108,6 +814,9 @@ const INNERS: Inner[] = [
 
 const manualOf = (hero: Hero) => MANUALS.find((m) => m.id === hero.manualId) ?? null;
 const innerOf = (hero: Hero) => INNERS.find((i) => i.id === hero.innerId) ?? null;
+const improvesManual = (next: Manual, current: Manual | null) =>
+  !current || next.school !== current.school || GRADE_INDEX[next.grade] > GRADE_INDEX[current.grade] ||
+  (next.grade === current.grade && next.atk > current.atk);
 
 /** 已拜门派（没有则返回 null） */
 function sectOf(hero: Hero): Sect | null {
@@ -1249,22 +958,7 @@ const SECT_INNER_COST = 120; // 120 贡献换 S 级内功
 
 // ──────────────────────────── 悬赏任务：除害 / 寻物 / 护送 ────────────────────────────
 
-type QuestKind = '除害' | '寻物' | '护送' | '链式';
-
-type Quest = {
-  id: string;
-  title: string;
-  kind: QuestKind;
-  scene: string;
-  desc: string;
-  minLevel: number;
-  enemy?: string;
-  difficulty?: number;
-  reward: { exp: number; silver: number; contribution?: number; items?: string[] };
-  steps?: { id: string; hint: string; action: string }[];
-  nextQuestId?: string;
-  tag?: string;
-};
+type Quest = QuestDef;
 
 const QUESTS: Quest[] = [
   {
@@ -1325,7 +1019,7 @@ const QUESTS: Quest[] = [
     reward: { exp: 220, silver: 140, contribution: 20, items: ['冰蚕手套'] },
   },
   // 多步链与主线支线
-  ...(ALL_CHAINS as unknown as Quest[]),
+  ...ALL_CHAINS,
 ];
 
 /** 福州挖宝奖池：原作中能锻造吸血的多为紫装 */
@@ -1460,28 +1154,34 @@ const CHAPTER_LABELS: Record<Chapter, string> = {
   3: '第三章 · 风云际会',
   4: CHAPTER4_LABEL,
   5: CHAPTER5_LABEL,
+  6: JIANGHU_CHAPTER6_LABEL,
 };
 
 const ENDINGS: Record<EndingKey, { title: string; text: string; tone: string }> = {
   lord: {
     title: '武林盟主',
-    text: '你受群雄拥戴，执盟主令号令三十六派。登位那日，你没有穿锦袍，只把那柄镇远刀横在膝上，让所有人在刀前立誓：不欺弱，不助恶，不滥杀。江湖从此有了规矩，而规矩的第一笔，写的是你的名字。',
+    text: '三十六派在华山推你掌令。北运的缺粮已经补了一批，还有几张船票没人敢认。散会后，你让人把旧账从箱里取出，留给第二天来申诉的人。山门关上以前，已经有人问到了自己家的名字。',
     tone: 'text-success border-success/40 bg-success/10',
   },
   hermit: {
     title: '归隐山林',
-    text: '你终究没有坐上那张盟主椅。江南的雨、山中的柴、渡口的船，都比盟主令更合你的性子。多年后有人问起当年雁荡绝顶那一战，你只笑笑，把新酿的酒添满来客的碗。',
+    text: '你离开时，几派仍在争该由谁掌令。后来有个船工借宿，谈起寨里刻过的那些名字，原来还有人在查。你替他添了盏油灯，让他把记得的人一一写下来。第二日，他带着那一页纸继续赶路。',
     tone: 'text-accent border-accent/40 bg-accent/10',
   },
   demon: {
     title: '堕入魔道',
-    text: '你成了江湖新的噩梦。正道骂你，魔道怕你，说书人提到你的名字要先压低嗓子。你得到了整个江湖，却再没有一个可以安心喝酒的夜晚。',
+    text: '来投奔的人拿来一枚新印，请你决定下一船粮该发到哪里。有人提到旧账，你的部下便把他请出了门。隔年又遇荒春，领粮的队伍从你门前排过，人人都学会了先看旗号再报自家姓名。',
     tone: 'text-danger border-danger/40 bg-danger/10',
   },
   death: {
     title: '身死道消',
-    text: '血落在青石上，很快被雨冲淡。你的刀被人捡走，你的名字被人说了一遍，然后忘了。江湖仍然热闹，只是从此少了一个本该走到最后的人。',
+    text: '这次你没能再站起来。许久之后，赶路的人从同一条路经过，听人提起还有几仓救命的粮没落到百姓手里。有人把这话带往下一座城，你已经走不到那里了。',
     tone: 'text-warning border-warning/40 bg-warning/10',
+  },
+  ferry: {
+    title: '渡灯未熄',
+    text: '你把船篙交到下一个值夜人手里。以后过照夜渡的人，大概不会知道这一夜发生过什么。他们只会记得，水再急，渡头也还有灯。',
+    tone: 'text-accent border-accent/40 bg-accent/10',
   },
 };
 
@@ -1528,31 +1228,75 @@ function makeHero(origin: Origin, school: SchoolKey): Hero {
 
 /** 读档兼容：补齐养成字段 */
 function normalizeHero(h: Hero): Hero {
-  const meridians = h.meridians ?? [];
-  const mb = meridianBonuses(meridians);
-  const baseMax = Math.max(h.maxHp, originishMaxHp(h));
-  const maxHp = baseMax + mb.maxHp + (h.capacity ?? 0) * 3;
+  const items = Array.isArray(h.items) ? h.items.filter((item) => typeof item === 'string') : [];
+  const meridians = MERIDIANS.filter(({ key }) => h.meridians?.includes(key)).map(({ key }) => key);
+  const lifeSkills = defaultLifeSkills();
+  for (const key of Object.keys(lifeSkills) as (keyof LifeSkills)[]) {
+    const skill = h.lifeSkills?.[key];
+    if (skill && Number.isSafeInteger(skill.level) && skill.level >= 1 && skill.level <= 10 &&
+      Number.isSafeInteger(skill.exp) && skill.exp >= 0) lifeSkills[key] = skill;
+  }
+  const forge = defaultForge();
+  for (const key of Object.keys(forge) as (keyof ForgeBoost)[]) {
+    const value = h.forge?.[key];
+    if (typeof value === 'number' && Number.isFinite(value)) forge[key] = value;
+  }
   return {
     ...h,
-    items: Array.isArray(h.items) ? h.items : [],
-    equipped: {
-      weapon: h.equipped?.weapon ?? null,
-      armor: h.equipped?.armor ?? null,
-      accessory: h.equipped?.accessory ?? null,
-    },
+    items,
+    equipped: ownedEquipment(h.equipped, items),
     meridians,
-    lifeSkills: h.lifeSkills ?? defaultLifeSkills(),
-    forge: h.forge ?? defaultForge(),
-    manualLevel: h.manualLevel ?? 1,
-    atkBuff: h.atkBuff ?? 0,
-    qi: h.qi + (h.meridians ? 0 : 0) + (meridians.length && !h.meridians ? mb.qi : 0),
-    maxHp,
-    hp: Math.min(h.hp, maxHp),
+    lifeSkills,
+    forge,
+    manualLevel: Number.isSafeInteger(h.manualLevel) ? h.manualLevel : 1,
+    atkBuff: Number.isFinite(h.atkBuff) ? h.atkBuff : 0,
+    // 存档的气血上限已包含升级、经脉和酒量的加成。
+    hp: Math.min(h.hp, h.maxHp),
   };
 }
 
-function originishMaxHp(h: Hero): number {
-  return Math.max(80, h.maxHp - meridianBonuses(h.meridians ?? []).maxHp);
+/** 大厅导入与游戏读档共用校验，旧档缺少的养成字段按初始状态补齐。 */
+export function parseJianghuSave(raw: string): SaveData | null {
+  try {
+    const data = JSON.parse(raw) as SaveData;
+    if (data?.v !== 1 || typeof data.nodeId !== 'string' || !Object.hasOwn(NODES, data.nodeId) ||
+      NODES[data.nodeId].ending) return null;
+    const hero = data.hero;
+    if (!hero || typeof hero.origin !== 'string' || typeof hero.school !== 'string' ||
+      !Object.hasOwn(SCHOOLS, hero.school) || ![hero.hp, hero.maxHp, hero.qi, hero.wit, hero.chivalry, hero.silver, hero.exp]
+        .every((value) => Number.isFinite(value) && value >= 0) || hero.hp === 0 || hero.maxHp === 0 ||
+      !Number.isSafeInteger(hero.level) || hero.level < 1 || hero.exp >= expNeed(hero.level)) return null;
+    const questProgress = Object.fromEntries(ALL_CHAINS.flatMap(({ id, steps }) => {
+      const progress = data.questProgress?.[id];
+      return progress && Number.isSafeInteger(progress.step) && progress.step >= 0 && progress.step <= (steps?.length ?? 0)
+        ? [[id, { step: progress.step, done: progress.done === true }]]
+        : [];
+    }));
+    return {
+      ...data,
+      hero: normalizeHero({
+        ...hero,
+        meridians: Array.isArray(hero.meridians) ? hero.meridians : [],
+      }),
+      playerName: typeof data.playerName === 'string' && data.playerName.trim() ? data.playerName : '无名侠客',
+      avatarKey: AVATARS.some(({ key }) => key === data.avatarKey) ? data.avatarKey : hero.school,
+      originKey: ORIGINS.some(({ key }) => key === data.originKey) ? data.originKey : '',
+      cleared: Array.isArray(data.cleared) ? data.cleared.filter((id) => typeof id === 'string') : [],
+      lastIdle: typeof data.lastIdle === 'number' && Number.isFinite(data.lastIdle) && data.lastIdle > 0 ? data.lastIdle : undefined,
+      questProgress,
+      activeQuestId: ALL_CHAINS.some(({ id }) => id === data.activeQuestId) ? data.activeQuestId : null,
+      treasure: normalizeTreasure(data.treasure),
+      prison: normalizePrison(data.prison),
+      companions: normalizeCompanions(data.companions),
+      collectedSpots: Array.isArray(data.collectedSpots) ? data.collectedSpots.filter((id) => typeof id === 'string') : [],
+      furthestChapter: Math.max(NODES[data.nodeId].chapter,
+        data.furthestChapter && Object.hasOwn(CHAPTER_SHARDS, data.furthestChapter) ? data.furthestChapter : 1) as Chapter,
+      ferry: normalizeFerryState(data.ferry),
+      story: normalizeStoryProgress(data.story, data.nodeId),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** 升到下一级所需经验 */
@@ -1597,6 +1341,14 @@ function randInt(min: number, max: number): number {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
+function ownedEquipment(equipped: Equipped | undefined, items: string[]): Equipped {
+  const owned = (slot: GearSlot) => {
+    const item = equipped?.[slot];
+    return typeof item === 'string' && GEAR[item]?.slot === slot && items.includes(item) ? item : null;
+  };
+  return { weapon: owned('weapon'), armor: owned('armor'), accessory: owned('accessory') };
+}
+
 /** 纯函数：所有属性增减、物品得失都经由这里，不直接改原对象 */
 function applyEffects(hero: Hero, effects?: Effects): Hero {
   if (!effects) return hero;
@@ -1617,6 +1369,7 @@ function applyEffects(hero: Hero, effects?: Effects): Hero {
     chivalry: clamp(hero.chivalry + (effects.chivalry ?? 0), 0, 100),
     silver: Math.max(0, hero.silver + (effects.silver ?? 0)),
     items,
+    equipped: ownedEquipment(hero.equipped, items),
   };
 }
 
@@ -1711,6 +1464,7 @@ type BattleState = {
   phase: BossPhase;
   /** 敌人蓄力中 */
   enemyCharged: boolean;
+  announcedPhase?: BossPhase;
   /** 震屏标记 */
   shake?: boolean;
 };
@@ -1853,29 +1607,39 @@ export function JianghuGame() {
   const [originKey, setOriginKey] = useState<string | null>(null);
   const [hero, setHero] = useState<Hero | null>(null);
   const [nodeId, setNodeId] = useState('o-noble');
+  const [story, setStory] = useState<StoryProgress>({ flags: [], visited: [] });
   const [event, setEvent] = useState<{ ev: RandomEvent; next: string } | null>(null);
   const [battle, setBattle] = useState<BattleState | null>(null);
   const [endingKey, setEndingKey] = useState<EndingKey | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [showLog, setShowLog] = useState(false);
+  const [panelNotice, setPanelNotice] = useState<LogEntry | null>(null);
   const [videoOpen, setVideoOpen] = useState<{ src: string; title: string } | null>(null);
-  // 对白逐字显示：模拟游戏对话框
   const [worldOpen, setWorldOpen] = useState(false);
-  const worldAutoOpened = useRef(false);
-  // 世界内对话：剧情以浮层显示，城市保持可见
-  const [talkOpen, setTalkOpen] = useState(false);
+  const [collectedSpots, setCollectedSpots] = useState<string[]>([]);
+  const [furthestChapter, setFurthestChapter] = useState<Chapter>(1);
+  const [craftTier, setCraftTier] = useState(1);
+  const [openTier, setOpenTier] = useState(0);
 
   const [typedLen, setTypedLen] = useState(0);
   const [typingDone, setTypingDone] = useState(false);
-  const [panel, setPanel] = useState<null | 'martial' | 'town' | 'bag' | 'quest' | 'sect' | 'meridian' | 'treasure' | 'prison' | 'companions'>(null);
+  const typingTimer = useRef<number | undefined>(undefined);
+  const [panel, setPanel] = useState<null | 'martial' | 'town' | 'bag' | 'quest' | 'sect' | 'meridian' | 'treasure' | 'prison' | 'companions' | 'ferry'>(null);
+  const [moreOptions, setMoreOptions] = useState(false);
+  const [focusedQuest, setFocusedQuest] = useState<string | null>(null);
   const [cleared, setCleared] = useState<string[]>([]);
   const [questProgress, setQuestProgress] = useState<QuestProgress>({});
   const [treasure, setTreasure] = useState<TreasureState>(defaultTreasure());
   const [prison, setPrison] = useState<PrisonState>(defaultPrison());
+  const [prisonResult, setPrisonResult] = useState('');
+  const [ferry, setFerry] = useState<FerryState>({});
+  const [ferryResult, setFerryResult] = useState('');
   const [companions, setCompanions] = useState<CompanionState>(defaultCompanions());
   const guardUsedRef = useRef(false);
   const [activeQuestId, setActiveQuestId] = useState<string | null>(null);
   const [saveData, setSaveData] = useState<SaveData | null>(null);
+  const [saveIssue, setSaveIssue] = useState('');
+  const [saveAction, setSaveAction] = useState<'discard' | 'replace' | 'restart' | 'finish-ferry' | null>(null);
   /** 读档时算出的离线挂机收益，供开局界面展示 */
   const [idlePreview, setIdlePreview] = useState<{ minutes: number; exp: number; silver: number } | null>(null);
   const logSeq = useRef(0);
@@ -1913,7 +1677,7 @@ export function JianghuGame() {
   useEffect(() => {
     if (phase !== 'play' && phase !== 'end') return;
     const current = NODES[nodeId];
-    if (!current || current.chapter === prevChapterRef.current) return;
+    if (!current || current.ending || current.chapter === prevChapterRef.current) return;
     prevChapterRef.current = current.chapter;
     setChapterIntro({ chapter: current.chapter, key: Date.now() });
     const timer = setTimeout(() => setChapterIntro(null), 1900);
@@ -1922,32 +1686,44 @@ export function JianghuGame() {
 
   // 进入页面时读档，供开局界面显示「继续上次」
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(SAVE_KEY);
-      if (!raw) return;
-      const data = JSON.parse(raw) as SaveData;
-      if (data && data.v === 1 && data.hero && NODES[data.nodeId]) {
+    if (phase !== 'origin') return;
+    const refresh = () => {
+      try {
+        const raw = window.localStorage.getItem(SAVE_KEY);
+        const data = raw ? parseJianghuSave(raw) : null;
         setSaveData(data);
-        // 离线挂机：按存档时间到现在折算，读档时发放
-        const minutes = data.lastIdle ? (Date.now() - data.lastIdle) / 60000 : 0;
-        const gain = idleGain(minutes, data.hero);
-        if (minutes >= 1 && (gain.exp > 0 || gain.silver > 0)) {
-          setIdlePreview({ minutes: Math.floor(minutes), ...gain });
+        setIdlePreview(null);
+        if (raw && !data) {
+          setSaveIssue('当前存档无法读取，可以返回游戏专区导入备份。');
+          recordDiagnostic('game-save-error', { feature: 'game', reason: 'unsupported' });
         }
-        if (data.questProgress) setQuestProgress(data.questProgress);
-        if (data.activeQuestId) setActiveQuestId(data.activeQuestId);
-      setTreasure(normalizeTreasure(data.treasure));
-      setPrison(refreshDaily(normalizePrison(data.prison)));
-      setCompanions(normalizeCompanions(data.companions));
+        if (data?.lastIdle) {
+          const minutes = (Date.now() - data.lastIdle) / 60000;
+          const gain = idleGain(minutes, data.hero);
+          if (minutes >= 1 && (gain.exp > 0 || gain.silver > 0)) {
+            setIdlePreview({ minutes: Math.floor(minutes), ...gain });
+          }
+        }
+      } catch {
+        setSaveIssue('无法读取浏览器存储。');
+        recordDiagnostic('game-save-error', { feature: 'game', reason: 'storage' });
       }
-    } catch {
-      // 存档损坏或不可读时当作没有存档
-    }
-  }, []);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === SAVE_KEY || event.key === null) refresh();
+    };
+    refresh();
+    window.addEventListener(JIANGHU_SAVE_CHANGED, refresh);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(JIANGHU_SAVE_CHANGED, refresh);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [phase]);
 
   // 主界面自动存档：战斗与奇遇的临时局面不入档
   useEffect(() => {
-    if (phase !== 'play' || !hero || battle) return;
+    if (phase !== 'play' || !hero || battle || event) return;
     const data: SaveData = {
       v: 1,
       playerName,
@@ -1962,13 +1738,19 @@ export function JianghuGame() {
       treasure,
       prison,
       companions,
+      collectedSpots,
+      furthestChapter,
+      ferry,
+      story,
     };
     try {
       window.localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+      setSaveIssue('');
     } catch {
-      // 存储不可用时静默跳过
+      setSaveIssue('自动存档失败，请检查浏览器存储空间再继续。');
+      recordDiagnostic('game-save-error', { feature: 'game', reason: 'storage' });
     }
-  }, [phase, hero, nodeId, cleared, battle, playerName, avatarKey, originKey, questProgress, activeQuestId, treasure, prison, companions]);
+  }, [phase, hero, nodeId, cleared, battle, event, playerName, avatarKey, originKey, questProgress, activeQuestId, treasure, prison, companions, collectedSpots, furthestChapter, ferry, story]);
 
   // 走到结局即清档，避免读档回到结局前一幕
   useEffect(() => {
@@ -1976,7 +1758,8 @@ export function JianghuGame() {
     try {
       window.localStorage.removeItem(SAVE_KEY);
     } catch {
-      // 忽略存储异常
+      setSaveIssue('结局已达成，浏览器存储无法更新。');
+      recordDiagnostic('game-save-error', { feature: 'game', reason: 'storage' });
     }
     setSaveData(null);
   }, [phase]);
@@ -1985,7 +1768,10 @@ export function JianghuGame() {
     logSeq.current += 1;
     const entry: LogEntry = { id: logSeq.current, text, tone };
     setLogs((prev) => [...prev, entry].slice(-80));
+    if (panel) setPanelNotice(entry);
   };
+
+  useEffect(() => setPanelNotice(null), [panel]);
 
   // ——— 开局 ———
 
@@ -2011,6 +1797,7 @@ export function JianghuGame() {
     h = gifted.hero;
     setHero(h);
     setNodeId(origin.node);
+    setStory({ flags: [], visited: [origin.node] });
     setPhase('play');
     setEvent(null);
     setBattle(null);
@@ -2020,10 +1807,13 @@ export function JianghuGame() {
     setQuestProgress({});
     setTreasure(defaultTreasure());
     setPrison(defaultPrison());
+    setPrisonResult('');
+    setFerry({});
+    setFerryResult('');
     setCompanions(defaultCompanions());
-    worldAutoOpened.current = true;
-    setWorldOpen(true);
-    setTalkOpen(false);
+    setCollectedSpots([]);
+    setFurthestChapter(1);
+    setWorldOpen(false);
     setActiveQuestId(null);
     travelCount.current = 0;
     logSeq.current = 2 + gifted.lines.length;
@@ -2034,19 +1824,24 @@ export function JianghuGame() {
     ]);
   };
 
-  const clearSave = () => {
+  const clearSave = (): boolean => {
     try {
       window.localStorage.removeItem(SAVE_KEY);
     } catch {
-      // 忽略存储异常
+      setSaveIssue('无法删除存档，请检查浏览器存储权限。');
+      recordDiagnostic('game-save-error', { feature: 'game', reason: 'storage' });
+      return false;
     }
     setSaveData(null);
+    setIdlePreview(null);
+    setSaveIssue('');
+    return true;
   };
 
   /** 读档回到主界面：战斗与奇遇不恢复，节点重新抉择 */
   const continueSave = () => {
     if (!saveData) return;
-    const restored = normalizeHero(saveData.hero);
+    const restored = saveData.hero;
     // 离线挂机结算：先补经验与银两，再进入江湖
     const gain = idlePreview;
     let resumed = restored;
@@ -2061,16 +1856,24 @@ export function JianghuGame() {
     setOriginKey(saveData.originKey || null);
     setHero(resumed);
     setNodeId(saveData.nodeId);
+    setStory(saveData.story ?? normalizeStoryProgress(null, saveData.nodeId));
     setCleared(saveData.cleared ?? []);
     setQuestProgress(saveData.questProgress ?? {});
     setActiveQuestId(saveData.activeQuestId ?? null);
+    setTreasure(saveData.treasure ?? defaultTreasure());
+    setPrison(refreshDaily(saveData.prison ?? defaultPrison()));
+    setPrisonResult('');
+    setFerry(saveData.ferry ?? {});
+    setFerryResult('');
+    setCompanions(saveData.companions ?? defaultCompanions());
+    setCollectedSpots(saveData.collectedSpots ?? []);
+    setFurthestChapter(saveData.furthestChapter ?? NODES[saveData.nodeId].chapter);
     setPhase('play');
     setEvent(null);
     setBattle(null);
     setEndingKey(null);
     setPanel(null);
-    worldAutoOpened.current = true;
-    setWorldOpen(true);
+    setWorldOpen(false);
     travelCount.current = 0;
     logSeq.current = 1;
     setLogs([{ id: 1, text: `续接江湖录 · ${NODES[saveData.nodeId].title}`, tone: 'info' }]);
@@ -2088,16 +1891,18 @@ export function JianghuGame() {
   };
 
   const restart = () => {
-    clearSave();
+    if (!clearSave()) return;
     setPhase('origin');
     setOrigin(null);
     setOriginKey(null);
     setHero(null);
     setNodeId('o-noble');
+    setStory({ flags: [], visited: [] });
     setEvent(null);
     setBattle(null);
     setEndingKey(null);
     setPanel(null);
+    setWorldOpen(false);
     setCleared([]);
     setLogs([]);
     travelCount.current = 0;
@@ -2107,20 +1912,17 @@ export function JianghuGame() {
     setChapterIntro(null);
   };
 
-  // 选完出身 / 重开后，自动落地世界，避免一上来就是文字页
-  useEffect(() => {
-    if (worldAutoOpened.current) return;
-    if (phase !== 'play' || !hero || !originKey) return;
-    worldAutoOpened.current = true;
-    setWorldOpen(true);
-  }, [phase, hero, originKey]);
+  const activeStoryNode = NODES[nodeId];
+  const narration = activeStoryNode ? storyText(activeStoryNode, story.flags) : '';
 
   // 逐字显示当前节点正文；切换节点时重置
   useEffect(() => {
-    const text = NODES[nodeId]?.text ?? "";
-    setTypedLen(0);
-    setTypingDone(text.length === 0);
-    if (!text.length) return;
+    if (phase !== 'play') return;
+    const text = narration;
+    const reveal = !text.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    setTypedLen(reveal ? text.length : 0);
+    setTypingDone(reveal);
+    if (reveal) return;
     let i = 0;
     const timer = window.setInterval(() => {
       i += 1;
@@ -2130,14 +1932,15 @@ export function JianghuGame() {
         setTypingDone(true);
       }
     }, 22);
+    typingTimer.current = timer;
     return () => window.clearInterval(timer);
-  }, [nodeId]);
+  }, [narration, phase]);
 
   // ——— 剧情推进 ———
 
   const enter = (id: string, nextHero: Hero) => {
-    setHero(nextHero);
     if (nextHero.hp <= 0) {
+      setHero(nextHero);
       setPhase('end');
       setEndingKey('death');
       setEvent(null);
@@ -2148,7 +1951,11 @@ export function JianghuGame() {
     const node = NODES[id];
     if (!node) return;
     setNodeId(id);
+    setStory((progress) => visitStoryNode(progress, id));
+    setFurthestChapter((previous) => node.chapter > previous ? node.chapter : previous);
     pushLog(`— ${node.title} —`, 'info');
+    const experience = storyCheckpointExperience(story, id);
+    setHero(experience > 0 ? grantExp(nextHero, experience) : nextHero);
     if (node.ending === 'judge') {
       setPhase('end');
       setEndingKey(decideEnding(nextHero));
@@ -2161,29 +1968,33 @@ export function JianghuGame() {
   };
 
   const choose = (choice: Choice) => {
-    if (!hero) return;
-    if (choice.combat) {
-      startBattle(choice.combat);
+    if (!hero || missingStoryItems(choice, hero.items).length ||
+      (choice.requiresFlag && !story.flags.includes(choice.requiresFlag))) return;
+    if (choice.next === 'f-end-ferry') {
+      setSaveAction('finish-ferry');
       return;
     }
+    const prepared = applyEffects(hero, choice.effects);
+    if (choice.combat && prepared.hp <= 0) return;
+    const marker = choice.remembers;
+    if (marker) setStory((progress) => progress.flags.includes(marker)
+      ? progress : { ...progress, flags: [...progress.flags, marker] });
     const hinted = effectHints(choice.effects).map((h) => h.text).join('，');
     pushLog(`▸ ${choice.label}${hinted ? `（${hinted}）` : ''}`, 'event');
+    if (choice.combat) {
+      startBattle(choice.combat, prepared);
+      return;
+    }
     // 行走江湖也会积下酒意：酒意满 10 点化为酒量（只在游戏内转化）
-    const next = gainWine(applyEffects(hero, choice.effects), 1);
-    // 25% 概率触发江湖奇遇（结局节点除外）；先落定本次抉择的属性变化，再进奇遇
+    const next = gainWine(prepared, 1);
+    // 奇遇只出现在赶路途中，留足空间给连续的剧情场面。
     const target = NODES[choice.next];
     travelCount.current += 1;
-    if (target && !target.ending && Math.random() < 0.25 && travelCount.current > 1) {
+    if (target && STORY_TRAVEL_NODES.has(target.id) && Math.random() < 0.25 && travelCount.current > 1) {
       const ev = EVENTS[Math.floor(Math.random() * EVENTS.length)];
       setHero(next);
       setEvent({ ev, next: choice.next });
       return;
-    }
-    const tgt = NODES[choice.next];
-    // 世界优先：没有战斗、不是结局，选完就回城继续走
-    if (tgt && !tgt.ending) {
-      setTalkOpen(false);
-      setWorldOpen(true);
     }
     enter(choice.next, next);
   };
@@ -2236,7 +2047,7 @@ export function JianghuGame() {
   const learnManual = (m: Manual) => {
     if (!hero) return;
     const cur = manualOf(hero);
-    if (cur && GRADE_INDEX[cur.grade] >= GRADE_INDEX[m.grade]) {
+    if (!improvesManual(m, cur)) {
       pushLog(`已习得同级或更高的${SCHOOLS[hero.school].name}秘籍，无需再学《${m.name}》`, 'lose');
       return;
     }
@@ -2286,6 +2097,10 @@ export function JianghuGame() {
       pushLog(`《${i.name}》为${sectName}心法，须先拜入${sectName}方能修习。`, 'lose');
       return;
     }
+    if (!manualGradeAllowed(hero.sectRank, i.grade)) {
+      pushLog('【内功】需先晋升门派身份，才能修习这部心法。', 'lose');
+      return;
+    }
     const need = GRADE_CONTRIB[i.grade];
     const have = hero.contribution ?? 0;
     if (have < need) {
@@ -2298,7 +2113,7 @@ export function JianghuGame() {
 
   /** 装备：同槽位自动替换 */
   const equipItem = (name: string) => {
-    if (!hero) return;
+    if (!hero?.items.includes(name)) return;
     const gear = GEAR[name];
     if (!gear) return;
     const prev = hero.equipped[gear.slot];
@@ -2331,19 +2146,20 @@ export function JianghuGame() {
     pushLog(`【集市】购得${name}（-${entry.price} 两）`, 'win');
   };
 
-  const startBattle = (combat: Combat) => {
-    if (!hero) return;
+  const startBattle = (combat: Combat, fighter = hero) => {
+    if (!fighter) return;
     const enemyDef = ENEMIES[combat.enemy] ?? ENEMIES['血手堂杀手'];
     const enemyMaxHp = Math.round(enemyDef.hpBase + combat.difficulty * enemyDef.hpPerDiff);
     battleSeq.current = 0;
     guardUsedRef.current = false;
     const isBoss = BOSS_NAMES.has(enemyDef.name);
+    if (fighter !== hero) setHero(fighter);
     setBattle({
       combat,
       enemyDef,
       enemyHp: enemyMaxHp,
       enemyMaxHp,
-      playerHp: hero.hp,
+      playerHp: fighter.hp,
       round: 1,
       over: null,
       enemyBleed: null,
@@ -2351,7 +2167,7 @@ export function JianghuGame() {
       playerStun: 0,
       enemyStun: 0,
       combo: 0,
-      breath: 5 + Math.floor((hero.qi + meridianBonuses(hero.meridians ?? []).qi) / 20),
+      breath: 5 + Math.floor((fighter.qi + meridianBonuses(fighter.meridians ?? []).qi) / 20),
       skillCd: {},
       phase: 1,
       enemyCharged: false,
@@ -2364,6 +2180,15 @@ export function JianghuGame() {
       ],
     });
     // 开战消耗虎骨膏临时加成（保留到本场结束由 settle 清）
+  };
+
+  const startFerry = (id: FerryContractId) => {
+    if (!hero || !CHAPTER6_EPILOGUES.includes(nodeId)) return;
+    const contract = FERRY_CONTRACTS.find((entry) => entry.id === id);
+    if (!contract || ferryContractBlock(ferry, contract, hero.level)) return;
+    setFerryResult('');
+    setPanel(null);
+    startBattle({ enemy: contract.enemy, difficulty: contract.difficulty, win: '', lose: '', ferry: contract.id });
   };
 
   const pushBattleLine = (text: string, tone: LogTone) => {
@@ -2424,7 +2249,7 @@ export function JianghuGame() {
   const claimSectManual = () => {
     if (!hero) return;
     const s = sectOf(hero);
-    if (!s) return;
+    if (!s || !manualGradeAllowed(hero.sectRank, 'S')) return;
     const target = MANUALS.find((m) => m.school === hero.school && m.grade === 'S');
     const cur = manualOf(hero);
     if (!target) return;
@@ -2444,7 +2269,7 @@ export function JianghuGame() {
   const claimSectInner = () => {
     if (!hero) return;
     const s = sectOf(hero);
-    if (!s) return;
+    if (!s || !manualGradeAllowed(hero.sectRank, 'S')) return;
     const target = INNERS.find((i) => i.grade === 'S');
     const cur = innerOf(hero);
     if (!target) return;
@@ -2463,6 +2288,11 @@ export function JianghuGame() {
 
   // ——— 悬赏任务：除害 / 护送打一场，寻物直接跑腿；链式按步骤推进 ———
 
+  const awardMapFragments = (amount: number) => {
+    setTreasure((previous) => ({ ...previous, shards: previous.shards + amount }));
+    pushLog('【藏宝图】获得 ' + amount + ' 点秘藏碎片。', 'win');
+  };
+
   const grantQuestReward = (q: Quest, base: Hero) => {
     let next = grantExp({ ...base, silver: base.silver + q.reward.silver }, q.reward.exp);
     if (q.reward.contribution) next = { ...next, contribution: (next.contribution ?? 0) + q.reward.contribution };
@@ -2474,8 +2304,9 @@ export function JianghuGame() {
       'win',
     );
     if (!cleared.includes(q.id)) setCleared((prev) => [...prev, q.id]);
+    if (!cleared.includes(q.id) && !questProgress[q.id]?.done) awardMapFragments(q.steps ? 20 : 10);
     setQuestProgress((prev) => ({ ...prev, [q.id]: { step: q.steps?.length ?? 0, done: true } }));
-    setActiveQuestId(q.nextQuestId ?? null);
+    if (q.steps) setActiveQuestId((current) => current === q.id ? q.nextQuestId ?? null : current);
     return gainWine(next, 2);
   };
 
@@ -2492,32 +2323,21 @@ export function JianghuGame() {
 
     // 链式任务
     if (q.steps?.length) {
-      const st = questProgress[q.id] ?? { step: 0 };
-      if (st.done) {
+      if (questProgress[q.id]?.done) {
         pushLog(`【悬赏·${q.title}】此链已完成。`, 'info');
         return;
       }
-      // 步骤已齐 → 领奖
-      if (st.step >= q.steps.length) {
-        // 交付类：消耗对应物品
-        if (q.id === 'q-fuzhou-chain') {
-          const purple = TREASURE_POOL.find((n) => hero.items.includes(n));
-          if (!purple) {
-            pushLog('【榕城三残图】交还需消耗一件紫装，行囊中暂无。', 'lose');
-            return;
-          }
-          setHero(grantQuestReward(q, applyEffects(hero, { removeItems: [purple] })));
-          return;
-        }
-        if (q.id === 'q-valley-herb') {
-          if (itemCount(hero, '草药') < 5) {
-            pushLog('【药王谷急采】草药不足 5 株。', 'lose');
-            return;
-          }
-          const rem = Array.from({ length: 5 }, () => '草药');
-          setHero(grantQuestReward(q, applyEffects(hero, { removeItems: rem })));
-          return;
-        }
+      const step = questStep(q, questProgress);
+      const handover = step?.handover ?? (!step ? q.steps.at(-1)?.handover : undefined);
+      const proof = step?.requires;
+      const removed = handover ? questItems(handover, hero.items, Object.values(hero.equipped)) : [];
+      if (!removed || (proof && !questItems(proof, hero.items))) {
+        const required = !removed ? handover : proof;
+        if (required) pushLog('【悬赏】需要 ' + required.count + ' 件指定物品：' + required.names.join('、'), 'lose');
+        return;
+      }
+      const lastStep = (questProgress[q.id]?.step ?? 0) === q.steps.length - 1;
+      if (!step || (['deliver', 'talk'].includes(step.action) && lastStep)) {
         if (q.id === 'q-shandao') {
           const r = recruitCompanion(companions, 'shen-qingyi');
           if (r.recruited) {
@@ -2525,17 +2345,23 @@ export function JianghuGame() {
             pushLog(`【同伴】${r.name} 抱拳道：「这条命是你救的，往后我随你走。」`, 'win');
           }
         }
-        setHero(grantQuestReward(q, hero));
+        setHero(grantQuestReward(q, applyEffects(hero, { removeItems: removed })));
         return;
       }
-      const step = q.steps[st.step];
       setActiveQuestId(q.id);
+      if (step.action === 'talk' || step.action === 'deliver') {
+        const result = advanceQuestStep(questProgress, q.id, step.action, ALL_CHAINS);
+        setQuestProgress(result.progress);
+        if (result.message) pushLog(result.message, 'event');
+        return;
+      }
       if (step.action === 'fight' && q.enemy) {
         setPanel(null);
         startBattle({ enemy: q.enemy, difficulty: q.difficulty ?? 10, win: nodeId, lose: nodeId, quest: q.id });
         return;
       }
-      pushLog(`【悬赏·${q.title}】已接取。${questStepHint(q as never, questProgress)}`, 'event');
+      if ((step.action === 'forge' || step.action === 'brew') && activeQuestId === q.id) setPanel('bag');
+      pushLog(`【悬赏·${q.title}】已追踪。${questStepHint(q, questProgress)}`, 'event');
       return;
     }
 
@@ -2553,12 +2379,12 @@ export function JianghuGame() {
     startBattle({ enemy: q.enemy, difficulty: q.difficulty ?? 10, win: nodeId, lose: nodeId, quest: q.id });
   };
 
-  const bumpQuest = (action: 'explore' | 'fight' | 'deliver' | 'craft' | 'talk') => {
-    const id = activeQuestId;
+  const bumpQuest = (actions: QuestAction[], id = activeQuestId) => {
     if (!id) return;
     const q = QUESTS.find((x) => x.id === id);
-    if (!q?.steps) return;
-    const result = advanceQuestStep(questProgress, id, action, ALL_CHAINS);
+    const step = q && questStep(q, questProgress);
+    if (!step || !actions.includes(step.action)) return;
+    const result = advanceQuestStep(questProgress, id, step.action, ALL_CHAINS);
     setQuestProgress(result.progress);
     if (result.message) pushLog(result.message, 'event');
   };
@@ -2572,14 +2398,12 @@ export function JianghuGame() {
     if (!p) return;
     const st = refreshDaily(prison);
     setPrison(st);
-    if (hero.level < p.minLevel) {
-      pushLog(`【天牢】${p.name}不是你现在能动的人（需 ${p.minLevel} 级）。`, 'lose');
+    const blocked = prisonChallengeBlock(st, p, hero.level);
+    if (blocked) {
+      pushLog('【天牢】' + blocked + '。', 'lose');
       return;
     }
-    if (!canChallenge(st, id)) {
-      pushLog(`【天牢】今日已从${p.name}身上取过东西，明日再来。`, 'lose');
-      return;
-    }
+    setPrisonResult('');
     pushLog(`【天牢·第${p.floor}层】${p.taunt}`, 'event');
     startBattle({
       enemy: p.enemy,
@@ -2600,6 +2424,7 @@ export function JianghuGame() {
 
   // ——— 藏宝图 ———
   const claimTreasureChapter = (chapter: number) => {
+    if (chapter > furthestChapter) return;
     const r = claimChapterShards(treasure, chapter);
     if (r.gained === 0) { pushLog(r.message, 'lose'); return; }
     setTreasure(r.state);
@@ -2607,7 +2432,7 @@ export function JianghuGame() {
   };
 
   const craftTreasureMaps = () => {
-    const r = craftMaps(treasure);
+    const r = craftMaps(treasure, craftTier);
     if (r.made === 0) { pushLog('【藏宝图】碎片不足，凑满 100 微单位才能拼出一张。', 'lose'); return; }
     setTreasure(r.state);
     pushLog(`【藏宝图】碎片拼合，得到 ${r.made} 张藏宝图。`, 'win');
@@ -2616,16 +2441,14 @@ export function JianghuGame() {
   const openTreasureMap = () => {
     if (!hero) return;
     const skills = hero.lifeSkills ?? defaultLifeSkills();
-    const r = openTreasure(treasure, hero.level, skills as unknown as Record<string, { level: number }>);
+    const r = openTreasure(treasure, hero.level, skills, treasure.maps.includes(openTier) ? openTier : treasure.maps[0]);
     if (!r.ok) { pushLog(r.message, 'lose'); return; }
     setTreasure(r.state);
     const rw = r.rewards!;
-    let next = applyEffects(hero, { items: rw.items });
-    next = { ...next, exp: next.exp, silver: next.silver + rw.silver };
+    const next = grantExp(applyEffects(hero, { items: rw.items, silver: rw.silver }), rw.exp);
     setHero(gainWine(next, 1));
     pushLog(r.message, 'win');
     pushLog(`【宝藏】经验 +${rw.exp} · 银两 +${rw.silver} · ${rw.items.join('、')}`, 'win');
-    bumpQuest('deliver');
   };
 
   const exploreHerbs = () => {
@@ -2643,7 +2466,7 @@ export function JianghuGame() {
     if (lucky) next = applyEffects(next, { items: ['金创药'] });
     pushLog(`【探索·采药 Lv.${lv}】采得草药 ${herbs} 株${lucky ? '，还顺手挖到一瓶金创药' : ''}。`, 'win');
     setHero(gainWine(next, 1));
-    bumpQuest('explore');
+    bumpQuest(['gather']);
   };
 
   const exploreTreasure = () => {
@@ -2660,21 +2483,21 @@ export function JianghuGame() {
     };
     const roll = Math.random();
     const mineLv = skills.mine.level;
+    const actions: QuestAction[] = ['explore'];
     if (roll < 0.4 + mineLv * 0.02) {
       next = applyEffects(next, { items: ['藏宝图碎片'] });
       pushLog('【探索·打探】酒肆里有人说漏了嘴，你拾得一片藏宝残图。', 'win');
     } else if (roll < 0.75) {
       const ores = 1 + (mineLv >= 5 ? 1 : 0);
       next = applyEffects(next, { items: Array.from({ length: ores }, () => '矿石') });
+      actions.push('mine');
       pushLog(`【探索·挖矿 Lv.${mineLv}】收得矿石 ×${ores}。`, 'info');
     } else {
       next = grantExp({ ...next, silver: next.silver + 25 }, 8);
       pushLog('【探索·打探】没打听到宝藏，倒接了个跑腿活，挣得 25 两。', 'info');
     }
-    // 破庙场景探索推进「血书真伪」问老者
-    if (NODE_SCENE[nodeId] === 'temple') bumpQuest('talk');
     setHero(gainWine(next, 1));
-    bumpQuest('explore');
+    bumpQuest(actions);
   };
 
   const digTreasure = () => {
@@ -2701,7 +2524,7 @@ export function JianghuGame() {
       'win',
     );
     setHero(gainWine(next, 1));
-    bumpQuest('explore');
+    bumpQuest(['dig']);
   };
 
   const craftMed = (name: string) => {
@@ -2720,7 +2543,6 @@ export function JianghuGame() {
     if (Math.random() > chance) {
       pushLog(`【炼丹】丹炉炸烟，${recipe.herbs} 株草药化作一缕青烟（成功率 ${Math.round(chance * 100)}%）。`, 'lose');
       setHero(next);
-      bumpQuest('craft');
       return;
     }
     if (name === '剑意丸') {
@@ -2734,7 +2556,7 @@ export function JianghuGame() {
       pushLog(`【炼丹】${recipe.herbs} 株草药炼成一剂${name}。`, 'win');
     }
     setHero(next);
-    bumpQuest('craft');
+    bumpQuest(['brew']);
   };
 
   /** 锻造：消耗矿石+银两，强化全局词条 */
@@ -2771,6 +2593,7 @@ export function JianghuGame() {
     );
     pushLog(`【锻造】锤声落定：${tip}（累计 暴${forge.crit}/吸${forge.lifesteal}/速${forge.speed}/力${forge.power}）。`, 'win');
     setHero(next);
+    bumpQuest(['forge']);
   };
 
   /** 点亮经脉穴位 */
@@ -2904,6 +2727,9 @@ export function JianghuGame() {
     const skillCd = { ...(battle.skillCd ?? {}) };
     let phase = battle.phase ?? 1;
     let enemyCharged = battle.enemyCharged ?? false;
+    let announcedPhase = battle.announcedPhase ?? 1;
+    let guarding = false;
+    const deepPrisonBoss = enemyDef.name === DEEP_PRISON_BOSS;
     let shake = false;
     let nextHero = hero;
     let done = false;
@@ -2922,7 +2748,7 @@ export function JianghuGame() {
 
     const finish = (over: 'win' | 'lose') => {
       done = true;
-      setBattle((prev) => (prev ? { ...prev, enemyHp, playerHp, over, combo, breath, skillCd, phase, enemyCharged, shake } : prev));
+      setBattle((prev) => (prev ? { ...prev, enemyHp, playerHp, over, combo, breath, skillCd, phase, enemyCharged, announcedPhase, shake } : prev));
     };
 
     const applyHitEffects = (result: StrikeResult, statusMul: number, skillKind: SkillId) => {
@@ -2978,6 +2804,7 @@ export function JianghuGame() {
         }
         breath -= sk.cost;
         skillCd.inner = sk.cd;
+        guarding = true;
         const heal = 18 + Math.round(hero.qi * 0.2);
         playerHp = Math.min(hero.maxHp, playerHp + heal);
         addFx([{ side: 'player', text: `+${heal}`, tone: 'heal' }]);
@@ -3071,7 +2898,8 @@ export function JianghuGame() {
       }
       const isBoss = BOSS_NAMES.has(enemyDef.name);
       const hpRatio = enemyHp / battle.enemyMaxHp;
-      const ai = pickEnemyAction(hpRatio, isBoss, enemyCharged);
+      const forced = deepPrisonBoss ? prisonBossAction(phase, announcedPhase, enemyCharged) : undefined;
+      const ai = forced ?? pickEnemyAction(hpRatio, isBoss, enemyCharged);
       const armor = (hero.equipped.armor ? 0.82 : 1) * (sectOf(hero)?.armor ?? 1);
       const phaseMul = phasePowerMul(phase);
 
@@ -3084,14 +2912,17 @@ export function JianghuGame() {
         return;
       }
       if (ai === 'charge') {
+        if (forced === 'charge') announcedPhase = phase;
         enemyCharged = true;
-        pushBattleLine(`${enemyDef.name}沉肩蓄势，下一招必是杀招！`, 'event');
+        pushBattleLine(deepPrisonBoss ? '【拖刀蓄势】封门客下一回合出重刀，可用护体挡招。'
+          : `${enemyDef.name}沉肩蓄势，下一招必是杀招！`, 'event');
         return;
       }
 
-      const rageMul = ai === 'rage' ? 1.6 : 1;
+      const parriedCharge = ai === 'rage' && deepPrisonBoss && guarding;
+      const rageMul = ai !== 'rage' ? 1 : parriedCharge ? 0.64 : 1.6;
       if (ai === 'rage') {
-        pushBattleLine(`${enemyDef.name}蓄力尽出！`, 'lose');
+        pushBattleLine(parriedCharge ? '【挡住重刀】护体化去六成刀劲。' : `${enemyDef.name}蓄力尽出！`, parriedCharge ? 'win' : 'lose');
         shake = true;
         enemyCharged = false;
       }
@@ -3145,7 +2976,9 @@ export function JianghuGame() {
 
     const pSpeed = heroSpeed(hero) + meridianBonuses(hero.meridians ?? []).dodge;
     const eSpeed = enemySpeed(enemyDef) + (phase - 1) * 2;
-    const playerFirst = rollFirst(pSpeed, eSpeed);
+    const guardFirst = deepPrisonBoss && enemyCharged && action === 'inner' &&
+      playerStun === 0 && breath >= skills.inner.cost && (skillCd.inner ?? 0) === 0;
+    const playerFirst = guardFirst || rollFirst(pSpeed, eSpeed);
     pushBattleLine(
       `第${battle.round}回合 · ${playerFirst ? '你' : enemyDef.name}抢得先机（速度 ${pSpeed} : ${eSpeed}）· 连招 ${combo}/${COMBO_MAX} · 内息 ${breath}`,
       'info',
@@ -3210,6 +3043,7 @@ export function JianghuGame() {
             skillCd,
             phase,
             enemyCharged,
+            announcedPhase,
             shake,
             round: prev.round + 1,
           }
@@ -3222,6 +3056,28 @@ export function JianghuGame() {
   const settleBattle = () => {
     if (!hero || !battle || !battle.over) return;
     const { combat } = battle;
+    if (combat.ferry) {
+      const contract = FERRY_CONTRACTS.find((entry) => entry.id === combat.ferry);
+      const clear = contract && battle.over === 'win' ? completeFerryContract(ferry, contract, hero.level) : null;
+      if (clear && contract) {
+        const { reward } = clear;
+        const recovered = { ...hero, hp: hero.maxHp, atkBuff: 0 };
+        const next = grantExp(applyEffects(recovered, { items: reward.items, silver: reward.silver }), reward.exp);
+        setHero(next);
+        setFerry(clear.state);
+        awardMapFragments(reward.fragments);
+        const result = '【' + contract.title + '】经验 +' + reward.exp + '，银两 +' + reward.silver +
+          '，秘藏碎片 +' + reward.fragments + '，获得' + reward.items.join('、') + '。';
+        setFerryResult(result);
+        pushLog(result, 'win');
+      } else {
+        setHero({ ...hero, hp: Math.max(1, battle.playerHp), atkBuff: 0 });
+        setFerryResult(battle.over === 'lose' ? '已退回渡口，可补给后重新接取。' : '这趟委托的奖励今日已领。');
+      }
+      setBattle(null);
+      setPanel('ferry');
+      return;
+    }
     if (battle.over === 'win') {
       const gain = Math.round(8 + combat.difficulty * 2.2);
       let next = grantExp({ ...hero, hp: hero.maxHp }, gain);
@@ -3246,6 +3102,18 @@ export function JianghuGame() {
         const r = recordVictory(prison, combat.prison);
         setPrison(r.state);
         pushLog(r.message, r.granted ? 'win' : 'event');
+        if (r.granted) awardMapFragments(5);
+        const reward = r.firstReward;
+        let result = r.message;
+        if (reward) {
+          next = applyEffects(next, { silver: reward.silver, items: reward.items });
+          awardMapFragments(reward.fragments);
+          result += ' 首胜另得银两 ' + reward.silver + ' 两、秘藏碎片 ' + reward.fragments + ' 点' +
+            (reward.items?.length ? '、' + reward.items.join('、') : '') + '。';
+          pushLog(result, 'win');
+        }
+        setPrisonResult(result);
+        setPanel('prison');
         setBattle(null);
         setHero(gainWine(next, 1));
         return;
@@ -3255,29 +3123,14 @@ export function JianghuGame() {
       const quest = combat.quest ? QUESTS.find((q) => q.id === combat.quest) ?? null : null;
       if (quest) {
         if (quest.steps?.length) {
-          bumpQuest('fight');
+          bumpQuest(['fight'], quest.id);
           setBattle(null);
           setHero(gainWine(next, 2));
           pushLog(`【悬赏·${quest.title}】战斗环节已过。`, 'win');
           return;
         }
-        if (quest.reward.exp > 0) next = grantExp(next, quest.reward.exp);
-        next = { ...next, silver: next.silver + quest.reward.silver };
-        if (quest.reward.contribution) {
-          next = { ...next, contribution: (next.contribution ?? 0) + quest.reward.contribution };
-        }
-        if (quest.reward.items && quest.reward.items.length > 0) {
-          next = applyEffects(next, { items: quest.reward.items });
-        }
-        const extra = [
-          `银两 ${quest.reward.silver}`,
-          quest.reward.contribution ? `门派贡献 ${quest.reward.contribution}` : '',
-          quest.reward.items?.length ? `得「${quest.reward.items.join('、')}」` : '',
-        ].filter(Boolean).join('、');
-        pushLog(`【悬赏·${quest.title}】事成：${extra}`, 'win');
-        if (!cleared.includes(quest.id)) setCleared((prev) => [...prev, quest.id]);
         setBattle(null);
-        setHero(gainWine(next, 2));
+        setHero(grantQuestReward(quest, next));
         return;
       }
 
@@ -3288,7 +3141,7 @@ export function JianghuGame() {
         const inner = INNERS.find((i) => i.grade === town.grade);
         const curM = manualOf(hero);
         const curI = innerOf(hero);
-        if (manual && (!curM || GRADE_INDEX[curM.grade] < GRADE_INDEX[manual.grade])) {
+        if (manual && improvesManual(manual, curM)) {
           next = { ...next, manualId: manual.id };
           gained.push(`秘籍《${manual.name}》`);
         }
@@ -3302,7 +3155,10 @@ export function JianghuGame() {
           next = { ...next, silver: next.silver + 150 };
           pushLog(`【${town.name}战利】武学已臻此境，得银两 150`, 'win');
         }
-        if (!cleared.includes(town.key)) setCleared((prev) => [...prev, town.key]);
+        if (!cleared.includes(town.key)) {
+          setCleared((prev) => [...prev, town.key]);
+          awardMapFragments(15);
+        }
         setBattle(null);
         setHero(next);
         return;
@@ -3311,10 +3167,16 @@ export function JianghuGame() {
       setBattle(null);
       enter(combat.win, next);
     } else {
-      const survived = { ...hero, hp: Math.max(1, Math.round(hero.maxHp * 0.15)), atkBuff: 0 };
+      const sideBattle = combat.town || combat.quest || combat.prison;
+      const survived = { ...hero, atkBuff: 0, hp: sideBattle ? Math.max(1, Math.round(hero.maxHp * 0.15))
+        : storyDefeatHealth(hero.hp, battle.playerHp, hero.maxHp, combat.loseHp) };
       pushLog(`【战斗失利】败给${combat.enemy}，侥幸捡回一条命。`, 'lose');
       setBattle(null);
-      if (combat.town || combat.quest) {
+      if (combat.prison) {
+        setPrisonResult('已败退回天牢，可以补给后再战。');
+        setPanel('prison');
+      }
+      if (sideBattle) {
         // 城镇挑战 / 悬赏任务失败：退守客栈养伤，剧情不推进
         setHero(survived);
         return;
@@ -3336,7 +3198,12 @@ export function JianghuGame() {
 
   // ——— 渲染 ———
 
-  const node = NODES[nodeId];
+  const node = activeStoryNode;
+  const journeyNodes = story.visited.map((id) => NODES[id]).filter((entry) => entry && !entry.ending);
+  const lastEcho = endingKey ? originEpilogue(originKey, endingKey) : '';
+  const atFerryEpilogue = CHAPTER6_EPILOGUES.includes(nodeId);
+  const trackedQuest = activeQuestId ? QUESTS.find((quest) => quest.id === activeQuestId) : undefined;
+  const completedQuests = QUESTS.filter((quest) => cleared.includes(quest.id) || questProgress[quest.id]?.done).length;
   const selectedOrigin = originKey ? ORIGINS.find((o) => o.key === originKey) ?? null : null;
   const sceneKey =
     NODE_SCENE[nodeId] ??
@@ -3386,6 +3253,24 @@ export function JianghuGame() {
 
   return (
     <div className="w-full max-w-3xl mx-auto">
+      <ConfirmDialog open={saveAction !== null} danger
+        title={saveAction === 'discard' ? '弃用当前存档？' : saveAction === 'finish-ferry' ? '收卷结束这一局？' : '开始新的一局？'}
+        message={saveAction === 'replace' ? '选定武学后，新角色会覆盖当前存档。'
+          : saveAction === 'finish-ferry' ? '收卷会结束这次冒险并清除本地存档。取消后可以留在渡口接委托。' : '当前冒险进度将被清除。'}
+        confirmLabel={saveAction === 'discard' ? '弃档' : saveAction === 'finish-ferry' ? '收卷' : '开始新的一局'}
+        onCancel={() => setSaveAction(null)}
+        onConfirm={() => {
+          setSaveAction(null);
+          if (saveAction === 'discard') clearSave();
+          else if (saveAction === 'replace' && selectedOrigin) pickOrigin(selectedOrigin);
+          else if (saveAction === 'restart') restart();
+          else if (saveAction === 'finish-ferry' && hero) enter('f-end-ferry', hero);
+        }} />
+      {saveIssue && (
+        <p role="status" className="mx-auto mb-3 max-w-md rounded-lg border border-warning/40 bg-warning/10 p-2 text-sm text-warning">
+          {saveIssue}
+        </p>
+      )}
       <style>{`
         @keyframes jh-fx-rise {
           0% { opacity: 0; transform: translateY(8px) scale(0.7); }
@@ -3466,7 +3351,7 @@ export function JianghuGame() {
                   </button>
                   <button
                     type="button"
-                    onClick={clearSave}
+                    onClick={() => setSaveAction('discard')}
                     className="border border-[#8a8175] px-3 py-1 text-[11px] text-[#3a352d] hover:bg-black/5"
                   >
                     弃档
@@ -3547,8 +3432,9 @@ export function JianghuGame() {
                 type="button"
                 disabled={!originKey || !playerName.trim()}
                 onClick={() => {
-                  const o = ORIGINS.find((x) => x.key === originKey);
-                  if (o) pickOrigin(o);
+                  if (!selectedOrigin) return;
+                  if (saveData || saveIssue) setSaveAction('replace');
+                  else pickOrigin(selectedOrigin);
                 }}
                 className="border-2 border-[#c9bfa8] bg-[#201d19] px-12 py-2 text-base font-bold tracking-[0.4em] text-[#e8dfc8] shadow-md transition-opacity disabled:opacity-40"
               >
@@ -3605,14 +3491,8 @@ export function JianghuGame() {
       )}
 
       {/* ════ 游戏主界面 ════ */}
-      {(phase === 'play' || phase === 'end') && hero && node && (talkOpen || !worldOpen) && (
-        <div
-          className={
-            talkOpen
-              ? 'fixed inset-0 z-[90] overflow-y-auto bg-black/55 p-3 backdrop-blur-[2px] sm:p-6'
-              : 'min-h-full bg-[#0b0d10] p-3 sm:p-6'
-          }
-        >
+      {(phase === 'play' || phase === 'end') && hero && node && !worldOpen && (
+        <div className="min-h-full bg-[#0b0d10] p-3 sm:p-6">
           {/* 人物状态条：人头 + 属性（手游式顶部状态栏） */}
           <div className="mb-2 flex items-center gap-2.5 rounded-xl border border-white/12 bg-black/55 p-2 backdrop-blur-sm">
             <Portrait name={avatarKey} size={52} ring="border-accent/50" />
@@ -3654,42 +3534,65 @@ export function JianghuGame() {
                 <span>🗺️ 残图 {itemCount(hero, '藏宝图碎片')}/3</span>
               </div>
             </div>
-            <div className="flex shrink-0 flex-col gap-1">
+            {phase === 'play' && <div className="flex shrink-0 flex-col gap-1">
               <button type="button" onClick={() => setShowLog((v) => !v)} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
                 {showLog ? '收起记录' : '江湖行录'}
               </button>
               <button type="button" onClick={() => setPanel('martial')} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
                 武学
               </button>
-              <button type="button" onClick={() => setPanel('town')} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
-                行程
-              </button>
               <button type="button" onClick={() => setPanel('bag')} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
                 行囊
               </button>
-              <button type="button" onClick={() => setPanel('meridian')} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
-                经脉
-              </button>
-              <button type="button" onClick={() => setPanel('quest')} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
-                悬赏
-              </button>
-              <button type="button" onClick={() => setPanel('sect')} className="rounded-md border border-line px-2 py-1 text-[10px] text-muted hover:text-content">
-                门派
-              </button>
-              <button type="button" onClick={() => setPanel('treasure')} className="rounded-md border border-warning/50 bg-warning/10 px-2 py-1 text-[10px] text-warning hover:bg-warning/20">
-                宝藏
-              </button>
-              <button type="button" onClick={() => setPanel('prison')} className="rounded-md border border-danger/50 bg-danger/10 px-2 py-1 text-[10px] text-danger hover:bg-danger/20">
-                天牢
-              </button>
-              <button type="button" onClick={() => setPanel('companions')} className="rounded-md border border-success/50 bg-success/10 px-2 py-1 text-[10px] text-success hover:bg-success/20">
-                同伴
-              </button>
               <button type="button" onClick={() => setWorldOpen(true)} className="rounded-md border border-accent/50 bg-accent/10 px-2 py-1 text-[10px] text-accent hover:bg-accent/20">
-                世界
+                进城探索
               </button>
-            </div>
+              <button type="button" onClick={() => setMoreOptions((open) => !open)}
+                aria-expanded={moreOptions} aria-controls="jianghu-more-options"
+                className="rounded-md border border-line px-2 py-1 text-[10px] text-muted">
+                {moreOptions ? '收起玩法' : '更多玩法'}
+              </button>
+            </div>}
           </div>
+          {phase === 'play' && trackedQuest && (
+            <button type="button" onClick={() => { setFocusedQuest(trackedQuest.id); setPanel('quest'); }}
+              className="mb-3 flex w-full flex-wrap items-center gap-x-2 rounded-lg border border-accent/40 bg-accent/10 p-2 text-left text-xs">
+              <span className="font-semibold text-accent">{trackedQuest.title}</span>
+              <span className="text-muted">{questStepHint(trackedQuest, questProgress)}</span>
+            </button>
+          )}
+          {phase === 'play' && moreOptions && (
+            <section id="jianghu-more-options" aria-label="江湖总览" className="mb-3 rounded-lg border border-white/12 bg-black/55 p-3">
+              <h2 className="text-sm font-semibold text-content">江湖总览</h2>
+              <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+              {([
+                ['town', '行程', '已平定 ' + TOWNS.filter((town) => cleared.includes(town.key)).length + '/' + TOWNS.length + ' 城'],
+                ['quest', '悬赏', '已完成 ' + completedQuests + '/' + QUESTS.length],
+                ['sect', '门派', sectOf(hero)?.name ?? '可拜师学艺'],
+                ['meridian', '经脉', '已点亮 ' + (hero.meridians?.length ?? 0) + '/' + MERIDIANS.length],
+                ['treasure', '宝藏', treasure.shards + ' 点碎片 · ' + treasure.maps.length + ' 张图'],
+                ['prison', '天牢', '已开启 ' + prison.floor + ' 层 · 已合成 ' + prison.crafted.length + ' 部'],
+                ['companions', '同伴', Object.keys(companions.roster).length + ' 位在册'],
+                ['martial', '武学', manualOf(hero)?.name ?? '可习秘籍与内功'],
+                ['bag', '行囊与生活技能', itemCount(hero, '草药') + ' 株草药 · ' + itemCount(hero, '矿石') + ' 块矿石'],
+              ] as const).map(([key, label, summary]) => (
+                <button key={key} type="button" className="rounded-md border border-line p-2 text-left hover:border-accent/60" onClick={() => {
+                  setFocusedQuest(null);
+                  setPanel(key);
+                }}>
+                  <span className="block text-xs font-semibold text-content">{label}</span>
+                  <span className="mt-0.5 block text-[11px] text-muted">{summary}</span>
+                </button>
+              ))}
+              {atFerryEpilogue && (
+                <button type="button" className="rounded-md border border-line p-2 text-left hover:border-accent/60" onClick={() => setPanel('ferry')}>
+                  <span className="block text-xs font-semibold text-content">渡口委托</span>
+                  <span className="mt-0.5 block text-[11px] text-muted">已首胜 {Object.keys(ferry).length}/{FERRY_CONTRACTS.length}</span>
+                </button>
+              )}
+              </div>
+            </section>
+          )}
 
           {/* 场景图（实物） */}
           <div className="relative mb-3 overflow-hidden rounded-xl border border-line">
@@ -3724,7 +3627,7 @@ export function JianghuGame() {
               );
             })()}
             <div className="absolute left-3 top-3 rounded-md bg-black/45 px-2 py-1 text-[10px] text-white/85">
-              {CHAPTER_LABELS[node.chapter]}
+              {CHAPTER_LABELS[phase === 'end' ? furthestChapter : node.chapter]}
             </div>
             {NODE_VIDEO[node.id] && (
               <button
@@ -3751,6 +3654,14 @@ export function JianghuGame() {
           {/* 江湖行录（可折叠） */}
           {showLog && (
             <div ref={logRef} className="mb-3 max-h-40 overflow-y-auto rounded-xl border border-line bg-card p-3 text-[11px] leading-relaxed">
+              {journeyNodes.length > 0 && (
+                <details className="mb-2">
+                  <summary className="cursor-pointer font-semibold text-accent">主线回顾</summary>
+                  <ol className="mt-1 space-y-0.5 text-muted">
+                    {journeyNodes.map((entry) => <li key={entry.id}>{CHAPTER_LABELS[entry.chapter]} · {entry.title}</li>)}
+                  </ol>
+                </details>
+              )}
               {logs.map((l) => (
                 <div key={l.id} className={LOG_TONE[l.tone]}>{l.text}</div>
               ))}
@@ -3762,6 +3673,7 @@ export function JianghuGame() {
             <div className={`rounded-xl border p-5 ${ENDINGS[endingKey].tone}`}>
               <div className="mb-2 text-lg font-bold">结局 · {ENDINGS[endingKey].title}</div>
               <p className="text-[13px] leading-relaxed opacity-90">{ENDINGS[endingKey].text}</p>
+              {lastEcho && <p className="mt-3 text-[13px] leading-relaxed opacity-90">{lastEcho}</p>}
               <div className="mt-3 flex flex-wrap gap-2 text-[11px]">
                 <span className="chip bg-black/10">气血 {hero.hp}</span>
                 <span className="chip bg-black/10">内力 {hero.qi}</span>
@@ -3809,40 +3721,58 @@ export function JianghuGame() {
                 {/* 正文：点击跳过打字机 */}
                 <button
                   type="button"
-                  onClick={() => { if (!typingDone) setTypedLen(node.text.length); setTypingDone(true); }}
+                  onClick={() => {
+                    window.clearInterval(typingTimer.current);
+                    setTypedLen(narration.length);
+                    setTypingDone(true);
+                  }}
                   className="block w-full px-3.5 py-3 text-left"
                 >
-                  <p className="text-[14px] leading-[1.85] text-white/92 sm:text-[15px]">
-                    {node.text.slice(0, typedLen)}
+                  <p className="whitespace-pre-line text-[14px] leading-[1.85] text-white/92 sm:text-[15px]">
+                    {narration.slice(0, typedLen)}
                     {!typingDone && <span className="ml-0.5 inline-block h-[1em] w-[2px] animate-pulse bg-accent align-middle" />}
                   </p>
                 </button>
 
                 {/* 行动选项：打完字才可点 */}
                 <div className={"space-y-1.5 px-3 pb-3 transition-opacity duration-300 " + (typingDone ? "opacity-100" : "pointer-events-none opacity-0")}>
-                  {node.choices.map((c, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      onClick={() => choose(c)}
-                      className={"group flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-[13px] transition-all hover:translate-x-0.5 " + (c.combat ? "border-danger/45 bg-danger/12 text-white/95 hover:border-danger/75" : "border-white/15 bg-white/5 text-white/92 hover:border-accent/60 hover:bg-white/10")}
-                    >
-                      <span className="flex items-center gap-1.5">
-                        <span className="text-[10px] text-white/35 group-hover:text-accent">{i + 1}</span>
-                        {c.combat && <span>⚔️</span>}
-                        <span>{c.label}</span>
-                      </span>
-                      <span className="ml-3 flex shrink-0 gap-1.5 text-[10px]">
-                        {c.combat ? (
-                          <span className="text-danger">战 · {c.combat.enemy}</span>
-                        ) : (
-                          effectHints(c.effects).map((h, j) => (
-                            <span key={j} className={h.tone}>{h.text}</span>
-                          ))
-                        )}
-                      </span>
+                  {atFerryEpilogue && (
+                    <button type="button" onClick={() => setPanel('ferry')}
+                      className="w-full rounded-lg border border-accent/45 bg-accent/15 px-3 py-2 text-left text-sm font-semibold text-accent">
+                      留在照夜渡 · 查看渡口委托
                     </button>
-                  ))}
+                  )}
+                  {node.choices.map((c, i) => {
+                    const missing = missingStoryItems(c, hero.items);
+                    const lackTrust = c.requiresFlag && !story.flags.includes(c.requiresFlag);
+                    const tooWounded = c.combat && hero.hp + (c.effects?.hp ?? 0) <= 0;
+                    return (
+                      <button
+                        key={i}
+                        type="button"
+                        disabled={!typingDone || missing.length > 0 || lackTrust || tooWounded}
+                        onClick={() => choose(c)}
+                        className={"group flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-[13px] transition-all hover:translate-x-0.5 " + (c.combat ? "border-danger/45 bg-danger/12 text-white/95 hover:border-danger/75" : "border-white/15 bg-white/5 text-white/92 hover:border-accent/60 hover:bg-white/10")}
+                      >
+                        <span className="flex items-center gap-1.5">
+                          <span className="text-[10px] text-white/35 group-hover:text-accent">{i + 1}</span>
+                          {c.combat && <span>⚔️</span>}
+                          <span>
+                            {c.label}
+                            {missing.length > 0 && <span className="mt-0.5 block text-[11px] text-warning">还缺 {missing.join('、')}</span>}
+                            {lackTrust && <span className="mt-0.5 block text-[11px] text-warning">需先与苏挽建立互信</span>}
+                            {tooWounded && <span className="mt-0.5 block text-[11px] text-warning">气血不足以承担这次出战的代价</span>}
+                          </span>
+                        </span>
+                        <span className="ml-3 flex shrink-0 gap-1.5 text-[10px]">
+                          {c.combat && <span className="text-danger">战 · {c.combat.enemy}</span>}
+                          {effectHints(c.effects).map((h, j) => (
+                            <span key={j} className={h.tone}>{h.text}</span>
+                          ))}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -3860,18 +3790,11 @@ export function JianghuGame() {
             </div>
           )}
 
-          <div className="mt-3 flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => { setTalkOpen(false); setWorldOpen(true); }}
-              className="rounded-lg border border-accent/50 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent/20"
-            >
-              🗺️ 回到城中
+          {phase === 'play' && (
+            <button type="button" onClick={() => setSaveAction('restart')} className="mt-3 text-xs text-faint hover:text-content">
+              重开一局
             </button>
-            <button type="button" onClick={restart} className="text-xs text-faint hover:text-content">
-              ↻ 重开一局
-            </button>
-          </div>
+          )}
         </div>
       )}
 
@@ -3929,7 +3852,8 @@ export function JianghuGame() {
 
       {/* ════ 天牢 · 江湖群雄 ════ */}
       {panel === 'prison' && hero && (() => {
-        const sum = prisonSummary(refreshDaily(prison));
+        const current = refreshDaily(prison);
+        const sum = prisonSummary(current);
         return (
           <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm" onClick={() => setPanel(null)}>
             <div className="max-h-[86vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-line bg-surface p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
@@ -3940,17 +3864,28 @@ export function JianghuGame() {
               <div className="text-[10px] text-faint">
                 今日 {sum.day || '—'} · 已取 {sum.doneToday}/{sum.total} · 已合成 {sum.crafted} 部
               </div>
+              {prisonResult && (
+                <p role="status" className="mt-2 rounded-lg border border-line bg-surface-raised p-2 text-xs text-content">
+                  {prisonResult}
+                </p>
+              )}
 
-              {[1, 2].map((floor) => (
-                <div key={floor} className="mt-3">
-                  <div className="text-[11px] font-semibold text-content">第{floor === 1 ? '一' : '二'}层 · {floor === 1 ? '普通江湖罪犯' : '江湖高手'}</div>
+              {['第一层 · 江湖罪犯', '第二层 · 江湖高手', '第三层 · 沉铁狱'].map((title, index) => (
+                <div key={title} className="mt-3">
+                  <h3 className="text-sm font-semibold text-content">{title}</h3>
+                  {index === 2 && (
+                    <p className="mt-1 text-xs text-muted">
+                      {sum.floor < 3 ? '击败第二层三人后开启 · ' + sum.secondFloorClears + '/3'
+                        : '已首胜 ' + sum.thirdFloorClears + '/3 · 两名守关人都战胜后可挑战封门客'}
+                    </p>
+                  )}
                   <div className="mt-1.5 space-y-1.5">
-                    {PRISONERS.filter((p) => p.floor === floor).map((p) => {
-                      const done = !canChallenge(refreshDaily(prison), p.id);
-                      const lowLv = hero.level < p.minLevel;
+                    {PRISONERS.filter((p) => p.floor === index + 1).map((p) => {
+                      const blocked = prisonChallengeBlock(current, p, hero.level);
+                      const first = p.firstReward && !current.cleared.includes(p.id) ? p.firstReward : null;
                       return (
-                        <div key={p.id} className={`rounded-lg border p-2 ${done ? 'border-line/50 opacity-60' : 'border-line'}`}>
-                          <div className="flex items-start gap-2">
+                        <div key={p.id} className={`rounded-lg border p-2 ${blocked === '今日已取' ? 'border-line/50 opacity-60' : 'border-line'}`}>
+                          <div className="flex flex-wrap items-start gap-2">
                             <div className="min-w-0 flex-1">
                               <div className="text-[12px] font-semibold text-content">
                                 {p.name}
@@ -3958,14 +3893,19 @@ export function JianghuGame() {
                               </div>
                               <p className="text-[10px] leading-snug text-faint">{p.story}</p>
                               <div className="mt-0.5 text-[10px] text-white/40">掉落《{p.shardName}》×{p.shardCount} · 需 {p.minLevel} 级</div>
+                              {first && (
+                                <p className="mt-0.5 text-xs text-warning">
+                                  首胜 · {first.silver} 两 · {first.fragments} 点秘藏碎片{first.items?.length ? ' · ' + first.items.join('、') : ''}
+                                </p>
+                              )}
                             </div>
                             <button
                               type="button"
-                              disabled={done || lowLv}
+                              disabled={!!blocked}
                               onClick={() => challengePrisoner(p.id)}
                               className="shrink-0 rounded border border-danger/50 bg-danger/10 px-2 py-1 text-[10px] text-danger hover:bg-danger/20 disabled:opacity-40"
                             >
-                              {done ? '今日已取' : lowLv ? '等级不足' : '提审'}
+                              {blocked ?? (p.floor === 3 ? '挑战' : '提审')}
                             </button>
                           </div>
                         </div>
@@ -3987,11 +3927,14 @@ export function JianghuGame() {
                       <span className="shrink-0 text-[10px] text-faint">{have}/{r.need}</span>
                       <button
                         type="button"
-                        disabled={crafted || have < r.need}
-                        onClick={() => craftPrisonManual(r.key)}
+                        disabled={crafted ? !MANUALS.some((item) => item.prison === r.key && item.school === hero.school) : have < r.need}
+                        onClick={() => {
+                          if (crafted) setPanel('martial');
+                          else craftPrisonManual(r.key);
+                        }}
                         className="shrink-0 rounded border border-accent/50 px-2 py-0.5 text-[10px] text-accent disabled:opacity-40"
                       >
-                        {crafted ? '已成' : '合成'}
+                        {crafted ? (MANUALS.some((item) => item.prison === r.key && item.school === hero.school) ? '前往武学' : '已合成') : '合成'}
                       </button>
                     </div>
                   );
@@ -4008,7 +3951,7 @@ export function JianghuGame() {
       {/* ════ 藏宝图与江湖秘藏 ════ */}
       {panel === 'treasure' && hero && (() => {
         const dex = treasureDex(treasure);
-        const nextTier = treasure.maps[0];
+        const nextTier = treasure.maps.includes(openTier) ? openTier : treasure.maps[0];
         const nextDef = TREASURE_TIERS.find((t) => t.tier === nextTier);
         return (
           <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm" onClick={() => setPanel(null)}>
@@ -4032,7 +3975,7 @@ export function JianghuGame() {
 
               {/* 章节首发 */}
               <div className="mt-3 text-[11px] font-semibold text-content">章节首发（每章一次）</div>
-              <div className="mt-1.5 grid grid-cols-5 gap-1.5">
+                <div className="mt-1.5 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                 {Object.keys(CHAPTER_SHARDS).map((k) => {
                   const ch = Number(k);
                   const claimed = treasure.claimedChapters.includes(ch);
@@ -4040,17 +3983,36 @@ export function JianghuGame() {
                     <button
                       key={ch}
                       type="button"
-                      disabled={claimed}
+                      disabled={claimed || ch > furthestChapter}
                       onClick={() => claimTreasureChapter(ch)}
                       className="rounded-lg border border-line px-1 py-1.5 text-[10px] text-muted hover:text-content disabled:opacity-40"
                     >
-                      第{ch}章<br />{claimed ? '已领' : '+' + CHAPTER_SHARDS[ch]}
+                      第{ch}章<br />{claimed ? '已领' : ch > furthestChapter ? '未到达' : '+' + CHAPTER_SHARDS[ch]}
                     </button>
                   );
                 })}
               </div>
 
               {/* 合成与开启 */}
+              <div className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
+                <label>拼合等级
+                  <select value={craftTier} onChange={(event) => setCraftTier(Number(event.target.value))}
+                    className="mt-1 block w-full rounded border border-line bg-surface p-2 text-content">
+                    {TREASURE_TIERS.map((tier) => <option key={tier.tier} value={tier.tier}>
+                      {tier.name} · 需 Lv.{tier.minLevel}
+                    </option>)}
+                  </select>
+                </label>
+                <label>选择已有地图
+                  <select value={nextTier ?? ''} onChange={(event) => setOpenTier(Number(event.target.value))}
+                    disabled={!nextTier} className="mt-1 block w-full rounded border border-line bg-surface p-2 text-content">
+                    {!nextTier && <option value="">暂无地图</option>}
+                    {[...new Set(treasure.maps)].map((tier) => <option key={tier} value={tier}>
+                      {TREASURE_TIERS.find((entry) => entry.tier === tier)?.name} ×{treasure.maps.filter((entry) => entry === tier).length}
+                    </option>)}
+                  </select>
+                </label>
+              </div>
               <div className="mt-3 flex gap-2">
                 <button
                   type="button"
@@ -4125,7 +4087,7 @@ export function JianghuGame() {
             <div className="mt-1.5 space-y-1.5">
               {MANUALS.filter((m) => m.school === hero.school).map((m) => {
                 const owned = hero.manualId === m.id;
-                const lower = manualOf(hero) ? GRADE_INDEX[manualOf(hero)!.grade] >= GRADE_INDEX[m.grade] : false;
+                const lower = !improvesManual(m, manualOf(hero));
                 return (
                   <div key={m.id} className="flex items-start gap-2 rounded-lg border border-line p-2">
                     <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[11px] font-bold ${GRADE_STYLE[m.grade]}`}>{m.grade}</span>
@@ -4137,7 +4099,9 @@ export function JianghuGame() {
                     </div>
                     <button
                       type="button"
-                      disabled={owned || lower || (m.prison ? !prison.crafted.includes(m.prison) : false)}
+                      disabled={owned || lower || (m.prison ? !prison.crafted.includes(m.prison)
+                        : hero.sectKey !== MANUAL_SECT[m.id] || !manualGradeAllowed(hero.sectRank, m.grade) ||
+                          (hero.contribution ?? 0) < GRADE_CONTRIB[m.grade])}
                       onClick={() => learnManual(m)}
                       className="shrink-0 rounded border border-line px-2 py-1 text-[10px] text-muted hover:text-content disabled:opacity-40"
                     >
@@ -4177,7 +4141,8 @@ export function JianghuGame() {
                     </div>
                     <button
                       type="button"
-                      disabled={owned || lower}
+                      disabled={owned || lower || hero.sectKey !== INNER_SECT[i.id] || !manualGradeAllowed(hero.sectRank, i.grade) ||
+                        (hero.contribution ?? 0) < GRADE_CONTRIB[i.grade]}
                       onClick={() => learnInner(i)}
                       className="shrink-0 rounded border border-line px-2 py-1 text-[10px] text-muted hover:text-content disabled:opacity-40"
                     >
@@ -4330,16 +4295,17 @@ export function JianghuGame() {
               <span className="chip border border-line text-muted">残图 {itemCount(hero, '藏宝图碎片')}/3</span>
               <span className="chip border border-line text-muted">草药 {itemCount(hero, '草药')}</span>
               {activeQuestId && (
-                <span className="chip border border-accent/40 text-accent">进行中 · {activeQuestId}</span>
+                <span className="chip border border-accent/40 text-accent">进行中 · {trackedQuest?.title}</span>
               )}
             </div>
 
             <div className="mt-3 space-y-2">
-              {QUESTS.map((q) => {
+              {(focusedQuest ? QUESTS.filter((q) => q.id === focusedQuest) : QUESTS).map((q) => {
                 const locked = hero.level < q.minLevel;
                 const done = cleared.includes(q.id) || questProgress[q.id]?.done;
                 const info = SCENES[q.scene] ?? SCENES.huashan;
-                const hint = q.steps ? questStepHint(q as never, questProgress) : q.desc;
+                const hint = q.steps ? questStepHint(q, questProgress) : q.desc;
+                const action = questBoardAction(q, questProgress, activeQuestId === q.id);
                 return (
                   <div
                     key={q.id}
@@ -4369,11 +4335,11 @@ export function JianghuGame() {
                       </div>
                       <button
                         type="button"
-                        disabled={locked || !!done}
+                        disabled={locked || !!done || action === '已追踪'}
                         onClick={() => acceptQuest(q)}
                         className="shrink-0 rounded border border-line px-2 py-1 text-[10px] text-muted hover:text-content disabled:opacity-40"
                       >
-                        {locked ? '等级不足' : done ? '已了结' : q.kind === '寻物' ? '跑一趟' : q.kind === '链式' ? '推进' : '接取'}
+                        {locked ? '等级不足' : done ? '已了结' : action}
                       </button>
                     </div>
                     <p className="mt-1 text-[10px] leading-snug text-faint">{hint}</p>
@@ -4388,6 +4354,9 @@ export function JianghuGame() {
               })}
             </div>
 
+            {focusedQuest && (
+              <button type="button" className="btn-ghost btn-sm mt-2" onClick={() => setFocusedQuest(null)}>查看全部悬赏</button>
+            )}
             <div className="mt-4 text-[11px] font-semibold text-content">场景探索 · 福州挖宝</div>
             <div className="mt-1.5 grid grid-cols-3 gap-2">
               <button type="button" onClick={exploreHerbs} className="rounded-lg border border-line p-2 text-left text-[10px] text-muted hover:text-content">
@@ -4441,7 +4410,7 @@ export function JianghuGame() {
                   </button>
                   <button
                     type="button"
-                    disabled={(hero.contribution ?? 0) < SECT_MANUAL_COST}
+                    disabled={(hero.contribution ?? 0) < SECT_MANUAL_COST || !manualGradeAllowed(hero.sectRank, 'S')}
                     onClick={claimSectManual}
                     className="rounded border border-accent/50 px-2 py-1 text-[10px] text-accent hover:bg-accent/10 disabled:opacity-40"
                   >
@@ -4449,7 +4418,7 @@ export function JianghuGame() {
                   </button>
                   <button
                     type="button"
-                    disabled={(hero.contribution ?? 0) < SECT_INNER_COST}
+                    disabled={(hero.contribution ?? 0) < SECT_INNER_COST || !manualGradeAllowed(hero.sectRank, 'S')}
                     onClick={claimSectInner}
                     className="rounded border border-accent/50 px-2 py-1 text-[10px] text-accent hover:bg-accent/10 disabled:opacity-40"
                   >
@@ -4794,24 +4763,33 @@ export function JianghuGame() {
       )}
 
       {/* ════ 可自由行走的世界层 ════ */}
-      {worldOpen && (
+      {phase === 'play' && worldOpen && hero && node && (
         <WorldScene
-          onClose={() => { setWorldOpen(false); setTalkOpen(false); }}
-          school={hero?.school ?? "dao"}
+          onClose={() => setWorldOpen(false)}
+          story={{ id: node.id, title: node.title }}
+          onViewQuest={(id) => {
+            setFocusedQuest(id);
+            setPanel('quest');
+            setWorldOpen(false);
+          }}
+          school={hero.school}
           npcQuests={worldNpcQuests}
           hud={worldHud}
-          onCollect={(kind) => {
-            if (!hero) return '';
+          collectedSpots={collectedSpots}
+          onCollect={(kind, id) => {
+            setCollectedSpots((spots) => [...spots, id]);
             if (kind === 'herb') {
               const next = applyEffects({ ...hero, lifeSkills: gainLifeSkill(hero.lifeSkills ?? defaultLifeSkills(), 'herb', 6) }, { items: ['草药', '草药'] });
               setHero(gainWine(next, 1));
               pushLog('【采集】在草丛里寻到两株草药。', 'win');
+              bumpQuest(['gather']);
               return '采得草药 ×2';
             }
             if (kind === 'mine') {
               const next = applyEffects({ ...hero, lifeSkills: gainLifeSkill(hero.lifeSkills ?? defaultLifeSkills(), 'mine', 6) }, { items: ['矿石'] });
               setHero(next);
               pushLog('【采矿】敲下一块矿石。', 'win');
+              bumpQuest(['mine']);
               return '采得矿石 ×1';
             }
             const next = applyEffects({ ...hero, silver: hero.silver + 30 }, { items: ['金创药'] });
@@ -4819,11 +4797,16 @@ export function JianghuGame() {
             pushLog('【宝箱】箱底压着些碎银和一瓶金创药。', 'win');
             return '银两 +30 · 金创药 ×1';
           }}
-          onEnterNode={(id) => {
-            setTalkOpen(true);
-            if (hero && NODES[id]) enter(id, hero);
-          }}
         />
+      )}
+
+      {panel === 'ferry' && hero && atFerryEpilogue && (
+        <FerryPanel state={ferry} level={hero.level} result={ferryResult} onStart={startFerry} onClose={() => setPanel(null)} />
+      )}
+      {panel && panelNotice && !battle && (
+        <p role="status" className={'pointer-events-none fixed inset-x-4 bottom-5 z-[75] mx-auto max-w-md rounded-lg border border-line bg-surface-raised p-3 text-sm shadow-lg ' + LOG_TONE[panelNotice.tone]}>
+          {panelNotice.text}
+        </p>
       )}
 
       {/* ════ 战斗界面（弹层）：双方人头 + 血条 + 回合战报 ════ */}
@@ -4862,7 +4845,7 @@ export function JianghuGame() {
               {/* 顶部信息条 */}
               <div className="absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-2.5">
                 <span className="rounded bg-black/55 px-2 py-0.5 text-[10px] font-semibold text-white/90 backdrop-blur-sm">
-                  ⚔️ {scene.label}
+                  ⚔️ {battle.combat.prison ? '天牢' : battle.combat.ferry ? '照夜渡委托' : scene.label}
                   {BOSS_NAMES.has(battle.enemyDef.name) ? ' · Boss 阶段 ' + (battle.phase ?? 1) : ''}
                 </span>
                 <div className="flex flex-col items-end gap-1">
@@ -4874,6 +4857,11 @@ export function JianghuGame() {
                   </span>
                 </div>
               </div>
+              {battle.enemyDef.name === DEEP_PRISON_BOSS && battle.enemyCharged && !battle.over && (
+                <p role="status" className="absolute inset-x-3 bottom-2 rounded bg-black/85 p-1.5 text-center text-xs text-warning">
+                  封门客正在蓄势，下一回合可用护体挡招
+                </p>
+              )}
 
               {/* 双方立绘 */}
               <div className="absolute inset-x-0 bottom-10 flex items-end justify-between px-4 pb-1">
@@ -5037,7 +5025,7 @@ export function JianghuGame() {
                     disabled={(battle.breath ?? 0) < battleSkills.inner.cost || (battle.skillCd?.inner ?? 0) > 0}
                     className="rounded-lg border border-line px-2 py-2 text-xs text-muted disabled:opacity-40"
                   >
-                    护体
+                    {battle.enemyDef.name === DEEP_PRISON_BOSS && battle.enemyCharged ? '护体挡招' : '护体'}
                   </button>
                   {MED_ORDER.filter((med) => itemCount(hero, med) > 0).map((med) => (
                     <button
@@ -5064,8 +5052,8 @@ export function JianghuGame() {
                   className={`btn-primary flex-1 ${battle.over === 'lose' ? '!bg-danger' : ''}`}
                 >
                   {battle.over === 'win'
-                    ? battle.combat.town ? '✓ 取胜，收兵回城' : '✓ 取胜，继续剧情'
-                    : '✕ 败北，接受后果'}
+                    ? battle.combat.ferry ? '✓ 取胜，返回渡口' : battle.combat.prison ? '✓ 取胜，返回天牢' : battle.combat.town ? '✓ 取胜，收兵回城' : '✓ 取胜，继续剧情'
+                    : battle.combat.ferry ? '✕ 败退，返回渡口' : battle.combat.prison ? '✕ 败退，返回天牢' : '✕ 败北，接受后果'}
                 </button>
               )}
             </div>

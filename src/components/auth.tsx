@@ -12,12 +12,14 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { api, onUnauthorized, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
+import { buildCarrierOriginUrl } from '@/lib/carrier-redirect';
 import { detectSaveEnvironment } from '@/lib/download-saver';
+import { allowedScanTarget, decodeQrFromFile } from '@/lib/scan-qr';
 import type { AuthStatusResponse, SessionUser } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { useToast } from './toast';
 import { useHideCornerActions } from './hide-corner';
-import { CarrierPhoneConfirmation, useCarrierLogin } from './carrier-phone-confirmation';
+import { useCarrierLogin } from './carrier-phone-confirmation';
 
 /**
  * 认证上下文：
@@ -56,6 +58,14 @@ export function useAuth(): AuthContextValue {
   return useContext(AuthContext);
 }
 
+const OPEN_LOGIN_EVENT = 'libretv:open-login';
+const AUTH_CHANGED_EVENT = 'libretv:auth-changed';
+
+function broadcastAuthState(verified: boolean, user: SessionUser | null) {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT, { detail: { verified, user } }));
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [checked, setChecked] = useState(false);
   const [verified, setVerified] = useState(false);
@@ -64,38 +74,108 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [version, setVersion] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<AuthStatusResponse['authCapabilities']>();
   const [modalOpen, setModalOpen] = useState(false);
+  const [preferCarrier, setPreferCarrier] = useState(false);
+  const verifiedRef = useRef(false);
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  // 与 Providers 共用同一 query key 与缓存，避免 /api/status 被请求两次
-  useEffect(() => {
-    let cancelled = false;
-    queryClient
-      .fetchQuery({ queryKey: STATUS_QUERY_KEY, queryFn: () => api.status() })
-      .then((s) => {
-        if (cancelled) return;
+  verifiedRef.current = verified;
+
+  const syncAuthState = useCallback(
+    async (force = false): Promise<AuthStatusResponse | null> => {
+      try {
+        const s = force
+          ? await api.status()
+          : await queryClient.fetchQuery({ queryKey: STATUS_QUERY_KEY, queryFn: () => api.status() });
+        if (force) {
+          queryClient.setQueryData(STATUS_QUERY_KEY, s);
+        }
         setVerified(s.verified);
         setSetupRequired(!s.passwordRequired);
         setVersion(s.version);
         setCapabilities(s.authCapabilities);
         setChecked(true);
-        // 已登录时补拉身份（旧 cookie 会是访客身份）
         if (s.verified) {
-          api
-            .me()
-            .then((r) => {
-              if (!cancelled) setUser(r.user);
-            })
-            .catch(() => {});
+          try {
+            const r = await api.me();
+            setUser(r.user);
+            broadcastAuthState(r.verified, r.user);
+          } catch {
+            broadcastAuthState(true, null);
+          }
+        } else {
+          setUser(null);
+          broadcastAuthState(false, null);
         }
-      })
-      .catch(() => {
-        if (!cancelled) setChecked(true);
-      });
+        return s;
+      } catch {
+        setChecked(true);
+        return null;
+      }
+    },
+    [queryClient]
+  );
+
+  // 与 Providers 共用同一 query key 与缓存，避免 /api/status 被请求两次
+  useEffect(() => {
+    let cancelled = false;
+    void syncAuthState(false).then((s) => {
+      if (cancelled || !s) return;
+      // 处理 ?auth=carrier 或兼容旧入口 ?auth=login：清理地址栏并直接在当前页弹出小登录框（不再跳 /login）
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        const loginOk = url.searchParams.get('login') === 'ok';
+        if (loginOk) {
+          url.searchParams.delete('login');
+          window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          if (s.verified) toast('登录成功', 'success');
+          else toast('登录没有完成，请再试一次', 'error');
+        }
+        const authIntent = url.searchParams.get('auth');
+        if (authIntent === 'carrier' || authIntent === 'login') {
+          url.searchParams.delete('auth');
+          window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          if (!s.verified) {
+            if (authIntent === 'carrier') setPreferCarrier(true);
+            setModalOpen(true);
+          } else if (authIntent === 'carrier') {
+            api
+              .me()
+              .then((r) => {
+                if (cancelled) return;
+                if (r.user?.role === 'admin' || r.user?.role === 'developer') {
+                  toast('当前已登录管理员账号，如需普通用户本机号码登录请先退出', 'info');
+                }
+              })
+              .catch(() => {});
+          }
+        }
+      }
+    });
     return () => {
       cancelled = true;
     };
-  }, [queryClient]);
+  }, [syncAuthState, toast]);
+
+  // 浏览器后退（bfcache 恢复）或重新切回前台时重检会话，避免「登录成功后返回仍显示未登录」
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted || !verifiedRef.current) {
+        void syncAuthState(true);
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && !verifiedRef.current) {
+        void syncAuthState(true);
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pageshow', handlePageShow);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [syncAuthState]);
 
   useEffect(
     () =>
@@ -103,6 +183,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const setup = (event as CustomEvent).detail === 'setup';
         setSetupRequired(setup);
         setVerified(false);
+        setUser(null);
+        broadcastAuthState(false, null);
         setModalOpen(true);
       }),
     []
@@ -110,15 +192,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const openLogin = useCallback(() => setModalOpen(true), []);
 
+  // 供页内脚本（ui-enhance.js / game-fullnav.js）直接拉起当前页小登录框，不再整页跳转 /login
+  useEffect(() => {
+    const win = window as Window & { __ltrvOpenLogin?: () => void };
+    win.__ltrvOpenLogin = openLogin;
+    const onOpenLogin = () => setModalOpen(true);
+    window.addEventListener(OPEN_LOGIN_EVENT, onOpenLogin);
+    return () => {
+      window.removeEventListener(OPEN_LOGIN_EVENT, onOpenLogin);
+      if (win.__ltrvOpenLogin === openLogin) delete win.__ltrvOpenLogin;
+    };
+  }, [openLogin]);
+
   const logout = useCallback(async () => {
     try {
       await api.logout();
     } finally {
       setVerified(false);
       setUser(null);
+      queryClient.setQueryData<AuthStatusResponse | undefined>(STATUS_QUERY_KEY, (prev) =>
+        prev ? { ...prev, verified: false } : prev
+      );
+      broadcastAuthState(false, null);
       toast('已退出登录', 'info');
     }
-  }, [toast]);
+  }, [queryClient, toast]);
 
   const handleLoginSuccess = useCallback(
     async (identity: SessionUser | null) => {
@@ -126,6 +224,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(identity);
       setSetupRequired(false);
       setModalOpen(false);
+      queryClient.setQueryData<AuthStatusResponse | undefined>(STATUS_QUERY_KEY, (prev) =>
+        prev ? { ...prev, verified: true } : prev
+      );
+      broadcastAuthState(true, identity);
       // 登录前以 401 失败的查询（如豆瓣推荐）需要重新拉取
       queryClient.invalidateQueries();
       toast('验证成功', 'success');
@@ -149,10 +251,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const carrierOrigin = capabilities?.carrierOrigin;
-  const carrierLoginUrl = carrierOrigin && typeof window !== 'undefined' && window.location.origin !== carrierOrigin
-    ? `${carrierOrigin}/login`
-    : null;
-  const carrierAvailable = capabilities?.carrier === true && !carrierLoginUrl;
+  const carrierLoginUrl =
+    typeof window !== 'undefined' ? buildCarrierOriginUrl(carrierOrigin, window.location.origin) : null;
+  const isPrivilegedUser = user?.role === 'admin' || user?.role === 'developer';
+  const carrierAvailable = capabilities?.carrier === true && !carrierLoginUrl && !isPrivilegedUser;
 
   return (
     <AuthContext.Provider value={{ checked, verified, setupRequired, user, version, carrierAvailable, openLogin, logout }}>
@@ -162,8 +264,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setupRequired={setupRequired}
           capabilities={capabilities}
           carrierLoginUrl={carrierLoginUrl}
-          onSuccess={handleLoginSuccess}
-          onClose={() => setModalOpen(false)}
+          preferCarrier={preferCarrier}
+          onSuccess={(identity) => {
+            setPreferCarrier(false);
+            void handleLoginSuccess(identity);
+          }}
+          onClose={() => {
+            setPreferCarrier(false);
+            setModalOpen(false);
+          }}
         />
       )}
     </AuthContext.Provider>
@@ -174,9 +283,9 @@ type LoginTab = 'code' | 'password' | 'register' | 'guest';
 type ContactChannel = 'email' | 'sms';
 
 const TABS: { key: LoginTab; label: string }[] = [
-  { key: 'guest', label: '访客登录' },
-  { key: 'code', label: '验证码登录' },
-  { key: 'password', label: '密码登录' },
+  { key: 'guest', label: '访客' },
+  { key: 'code', label: '验证码' },
+  { key: 'password', label: '密码' },
   { key: 'register', label: '注册' },
 ];
 
@@ -184,18 +293,24 @@ function LoginModal({
   setupRequired,
   capabilities,
   carrierLoginUrl,
+  preferCarrier,
   onSuccess,
   onClose,
 }: {
   setupRequired: boolean;
   capabilities?: AuthStatusResponse['authCapabilities'];
   carrierLoginUrl: string | null;
+  preferCarrier?: boolean;
   onSuccess: (user: SessionUser | null) => void;
   onClose: () => void;
 }) {
   const { toast } = useToast();
   const [tab, setTab] = useState<LoginTab>('guest');
-  const { start: startCarrierLogin, cancel: cancelCarrierLogin, prompt: carrierPrompt } = useCarrierLogin();
+  const {
+    start: startCarrierLogin,
+    cancel: cancelCarrierLogin,
+    sdkDialogOpen,
+  } = useCarrierLogin();
   const closeLogin = useCallback(() => {
     cancelCarrierLogin();
     onClose();
@@ -223,9 +338,13 @@ function LoginModal({
   /** 管理员账号登录，成功后才能看最近访客和平台参数 */
   const [adminMode, setAdminMode] = useState(false);
   /** 站内扫码：电脑出示二维码，手机确认后轮询到同一账号 */
-  const [scan, setScan] = useState<{ provider: 'wechat' | 'qq'; ticket: string; image: string; url: string } | null>(
-    null
-  );
+  const [scan, setScan] = useState<{
+    provider: 'wechat' | 'qq';
+    ticket: string;
+    pollSecret: string;
+    image: string;
+    url: string;
+  } | null>(null);
   /** 验证码发送后是否处于「开发模式」（未配置真实通道，验证码已打印到服务端日志） */
   const [devMode, setDevMode] = useState(false);
   /** 短信通道报错后，给出「改用邮箱验证码」的快捷入口 */
@@ -257,7 +376,7 @@ function LoginModal({
     let stop = false;
     const timer = setInterval(() => {
       void api
-        .pollScan(scan.ticket)
+        .pollScan(scan.ticket, scan.pollSecret)
         .then((r) => {
           if (stop) return;
           if (r.status === 'confirmed') {
@@ -447,24 +566,9 @@ function LoginModal({
     }
   };
 
-  const deviceLogin = async () => {
-    if (loading) return;
-    setError('');
-    setLoading(true);
-    try {
-      const r = await api.loginByDevice();
-      toast('本机免密登录成功', 'success');
-      onSuccess(r.user ?? null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '本机登录失败');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const showCarrierLogin = capabilities?.carrier === true &&
     typeof navigator !== 'undefined' &&
-    (detectSaveEnvironment() === 'app' || /Android|iPhone|iPad/i.test(navigator.userAgent));
+    (detectSaveEnvironment() === 'app' || /Android|iPhone|iPad|Mobile|HarmonyOS|OpenHarmony/i.test(navigator.userAgent));
 
   const carrierLogin = async () => {
     if (loading) return;
@@ -474,7 +578,15 @@ function LoginModal({
       const identity = await startCarrierLogin();
       if (identity) onSuccess(identity);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '本机号码授权失败');
+      const msg = err instanceof Error ? err.message : '本机号码授权失败';
+      const isAccountPolicyError = /管理员|已绑定其他账号|请先退出当前账号|无法绑定此次授权/.test(msg);
+      if (isAccountPolicyError) {
+        setError(msg);
+      } else {
+        setTab('code');
+        setChannel('sms');
+        setError(`${msg}（若当前连接 Wi-Fi，可关闭 Wi-Fi 改用流量重试，或直接用短信验证码登录）`);
+      }
     } finally {
       setLoading(false);
     }
@@ -482,13 +594,17 @@ function LoginModal({
 
   const startProvider = async (provider: 'wechat' | 'qq', mode: 'direct' | 'qr') => {
     if (mode === 'qr') {
+      if (provider === 'qq' && !capabilities?.qq) {
+        setError('还不能跳转 QQ 授权：服务器没有配置 QQ_APP_ID 和 QQ_APP_KEY。未授权不会直接登录。');
+        return;
+      }
       setError('');
       setLoading(true);
       try {
         const r = await api.createScan(provider);
         setAdminMode(false);
         setPendingSetup(null);
-        setScan({ provider, ticket: r.ticket, image: r.image, url: r.url });
+        setScan({ provider, ticket: r.ticket, pollSecret: r.pollSecret, image: r.image, url: r.url });
       } catch (err) {
         setError(err instanceof Error ? err.message : '二维码生成失败');
       } finally {
@@ -508,40 +624,46 @@ function LoginModal({
     window.location.assign(`/api/auth/oauth/${provider}`);
   };
 
+  // 仅在阿里云运营商原生弹窗实际展示期间隐藏外层登录框与遮罩，既避免双层弹窗叠在一起，也不会在准备阶段提前消失
+  const waitingSdkDialog = sdkDialogOpen;
+
   return (
     <div
-      className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/50 animate-fade-in px-0 sm:px-4 pb-0 sm:pb-4"
+      className={cn(
+        'fixed inset-0 z-[95] flex items-center justify-center p-4 animate-fade-in transition-opacity',
+        waitingSdkDialog ? 'opacity-0 pointer-events-none bg-transparent' : 'bg-black/45 backdrop-blur-[2px]'
+      )}
       onClick={(e) => {
-        if (e.target === e.currentTarget) closeLogin();
+        if (!waitingSdkDialog && e.target === e.currentTarget) closeLogin();
       }}
     >
       <div
-        className="bg-surface-raised rounded-t-2xl sm:rounded-xl p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 w-full max-w-md shadow-2xl max-h-[88dvh] sm:max-h-[92vh] overflow-y-auto overscroll-contain"
+        className="w-full max-w-[352px] rounded-2xl border border-line bg-surface-raised p-4 sm:p-5 shadow-2xl max-h-[85dvh] overflow-y-auto overscroll-contain"
         role="dialog"
         aria-modal="true"
         aria-label={setupRequired ? '需要配置密码' : '登录 / 注册'}
       >
         {setupRequired ? (
           <>
-            <h2 className="text-lg font-semibold text-content mb-3">需要配置密码</h2>
-            <p className="text-sm text-muted leading-relaxed">
+            <h2 className="text-base font-semibold text-content mb-2.5">需要配置密码</h2>
+            <p className="text-xs text-muted leading-relaxed">
               为确保安全，必须设置 <code className="text-accent">PASSWORD</code> 环境变量才能使用本服务。
               请联系管理员在部署配置中添加该变量后重启服务。
             </p>
           </>
         ) : (
           <>
-            <div className="flex items-start justify-between gap-3 mb-4">
+            <div className="flex items-start justify-between gap-2 mb-3">
               <div>
-                <h2 className="text-lg font-semibold text-content">登录 / 注册</h2>
-                <p className="text-xs text-muted mt-1">访客输入 libretv 即可进入，也可使用账号或本机免密</p>
+                <h2 className="text-base font-semibold text-content">登录 / 注册</h2>
+                <p className="text-[11px] text-muted mt-0.5">在本页直接完成本机授权或账号登录，不跳转页面</p>
               </div>
               <button
-                className="p-1.5 rounded-full text-muted hover:text-content hover:bg-hover"
+                className="p-1 rounded-full text-muted hover:text-content hover:bg-hover"
                 onClick={closeLogin}
                 aria-label="关闭"
               >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                 </svg>
               </button>
@@ -560,22 +682,82 @@ function LoginModal({
                   {scan.provider === 'wechat' ? '微信扫码登录' : 'QQ 扫码登录'}
                 </h3>
                 <p className="text-xs text-faint mt-1">
-                  用手机扫码，在打开的页面登录并点确认。这台电脑会登录成同一个账号。
+                  {scan.provider === 'qq'
+                    ? '用 QQ 扫一扫，或截屏后发给自己/别人识别。确认后，出示二维码的这台设备会登录成功。'
+                    : '用手机扫码，在打开的页面登录并点确认。这台电脑会登录成同一个账号。'}
                 </p>
                 <div className="mx-auto mt-4 w-fit rounded-lg bg-white p-3">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={scan.image} alt="登录二维码" width={220} height={220} className="block h-[220px] w-[220px]" />
                 </div>
-                <p className="text-xs text-muted mt-3">等待手机确认…</p>
-                <a href={scan.url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-accent hover:underline">
-                  在本机打开确认页
+                <p className="text-xs text-muted mt-3">等待扫码确认…</p>
+                {scan.provider === 'qq' && (
+                  <label className="btn-ghost mt-3 inline-flex cursor-pointer text-xs">
+                    识别截屏二维码
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = '';
+                        if (!file) return;
+                        void decodeQrFromFile(file)
+                          .then((raw) => {
+                            const next = allowedScanTarget(raw, window.location.origin);
+                            if (!next) {
+                              setError('没有识别到本站登录二维码，请换一张清晰的截屏再试');
+                              return;
+                            }
+                            window.location.assign(next);
+                          })
+                          .catch(() => setError('这张图识别失败，请改用 QQ 扫一扫'));
+                      }}
+                    />
+                  </label>
+                )}
+                <a
+                  href={scan.url}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    window.location.assign(scan.url);
+                  }}
+                  className="mt-2 inline-block text-xs text-accent hover:underline"
+                >
+                  {scan.provider === 'qq' ? '在本机打开并跳到 QQ' : '在本机打开确认页'}
                 </a>
                 {error && <p role="alert" className="text-sm text-danger mt-3">{error}</p>}
               </div>
             ) : (
             <>
+            {!adminMode && !pendingSetup && showCarrierLogin && (
+              <div className="mb-3 space-y-1">
+                {preferCarrier && !carrierLoginUrl && (
+                  <p className="text-[11px] text-accent">已切至主域名，点击下方即可在本页完成本机授权登录</p>
+                )}
+                {carrierLoginUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => window.location.replace(carrierLoginUrl)}
+                    className="btn-primary btn-sm w-full"
+                  >
+                    切到主域名进行本机授权登录
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void carrierLogin()}
+                    disabled={loading}
+                    className="btn-primary btn-sm w-full"
+                  >
+                    {loading ? '正在拉起本机授权…' : '本机授权登录'}
+                  </button>
+                )}
+              </div>
+            )}
+
             {adminMode ? (
-              <div className="mb-4">
+              <div className="mb-3">
                 <button
                   type="button"
                   className="text-xs text-muted hover:text-content"
@@ -585,15 +767,15 @@ function LoginModal({
                     setPassword('');
                   }}
                 >
-                  返回普通登录
+                  ← 返回普通登录
                 </button>
-                <h3 className="text-sm font-medium text-content mt-2">管理员登录</h3>
-                <p className="text-xs text-faint mt-1">
-                  登录后可查看最近访客和平台参数。普通用户和访客看不到这些信息。
+                <h3 className="text-sm font-medium text-content mt-1.5">管理员登录</h3>
+                <p className="text-[11px] text-faint mt-0.5">
+                  登录后可查看最近访客和平台参数。
                 </p>
               </div>
             ) : (
-            <div className="flex rounded-lg bg-chip p-0.5 mb-4">
+            <div className="flex rounded-lg bg-chip p-0.5 mb-3">
               {TABS.map((t) => (
                 <button
                   key={t.key}
@@ -605,7 +787,7 @@ function LoginModal({
                     setAdminMode(false);
                   }}
                   className={cn(
-                    'flex-1 rounded-md py-1.5 text-sm transition-colors',
+                    'flex-1 rounded-md py-1 text-xs transition-colors',
                     tab === t.key ? 'bg-surface text-accent font-medium shadow-sm' : 'text-muted hover:text-content'
                   )}
                 >
@@ -620,7 +802,7 @@ function LoginModal({
                 e.preventDefault();
                 submit();
               }}
-              className="space-y-3"
+              className="space-y-2.5"
             >
               {adminMode && (
                 <>
@@ -873,56 +1055,48 @@ function LoginModal({
               </button>
             </form>
 
-            <div className="flex items-center gap-2 my-4">
+            {!adminMode && (capabilities?.wechat === true || capabilities?.qq !== false) && (
+            <>
+            <div className="flex items-center gap-2 my-3">
               <span className="h-px flex-1 bg-line" />
               <span className="text-[11px] text-faint">其他方式</span>
               <span className="h-px flex-1 bg-line" />
             </div>
 
             <div className="space-y-2">
-              <button
-                type="button"
-                onClick={deviceLogin}
-                disabled={loading}
-                className="btn-ghost w-full !border-accent/40 !text-accent"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={1.8}
-                    d="M9 3h6a2 2 0 012 2v14a2 2 0 01-2 2H9a2 2 0 01-2-2V5a2 2 0 012-2z"
-                  />
-                  <path strokeLinecap="round" strokeWidth={1.8} d="M11 18h2" />
-                </svg>
-                已绑定设备免密
-              </button>
-              {showCarrierLogin && (carrierLoginUrl ? (
-                <a href={carrierLoginUrl} className="btn-ghost w-full">前往本机号码授权</a>
-              ) : (
-                <button type="button" onClick={() => void carrierLogin()} disabled={loading} className="btn-ghost w-full">
-                  本机授权登录
-                </button>
-              ))}
-
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={() => startProvider('wechat', 'direct')} disabled={loading} className="btn-ghost w-full">
-                  微信授权登录
-                </button>
-                <button type="button" onClick={() => startProvider('qq', 'direct')} disabled={loading} className="btn-ghost w-full">
-                  QQ 授权登录
-                </button>
-                <button type="button" onClick={() => startProvider('wechat', 'qr')} disabled={loading} className="btn-ghost w-full">
-                  微信扫码登录
-                </button>
-                <button type="button" onClick={() => startProvider('qq', 'qr')} disabled={loading} className="btn-ghost w-full">
-                  QQ 扫码登录
-                </button>
+                {capabilities?.wechat === true && (
+                  <button type="button" onClick={() => startProvider('wechat', 'direct')} disabled={loading} className="btn-ghost w-full">
+                    微信授权登录
+                  </button>
+                )}
+                {capabilities?.qq !== false && (
+                  <button type="button" onClick={() => startProvider('qq', 'direct')} disabled={loading} className="btn-ghost w-full">
+                    QQ 授权登录
+                  </button>
+                )}
+                {capabilities?.wechat === true && (
+                  <button type="button" onClick={() => startProvider('wechat', 'qr')} disabled={loading} className="btn-ghost w-full">
+                    微信扫码登录
+                  </button>
+                )}
+                {capabilities?.qq !== false && (
+                  <button type="button" onClick={() => startProvider('qq', 'qr')} disabled={loading} className="btn-ghost w-full">
+                    QQ 扫码登录
+                  </button>
+                )}
               </div>
-              <p className="text-[11px] leading-relaxed text-faint">
-                授权登录会跳到微信或 QQ，用手机上已经登录的账号确认。没有完成授权不会登录成功。
-              </p>
-              {!adminMode && (
+              {capabilities?.qq !== false && (
+                <p className="text-[11px] leading-relaxed text-faint">
+                  QQ 扫码会显示可截屏的二维码。用 QQ 扫一扫或识别截屏后，会跳到 QQ 并用已登录账号确认。没有完成授权不会登录成功。
+                </p>
+              )}
+            </div>
+            </>
+            )}
+
+            <div className="mt-3 flex items-center justify-between gap-2">
+              {!adminMode ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -932,14 +1106,13 @@ function LoginModal({
                     setPassword('');
                     setUsername('');
                   }}
-                  className="btn-ghost w-full"
+                  className="text-[11px] text-faint hover:text-content transition-colors"
                 >
                   管理员登录
                 </button>
+              ) : (
+                <span />
               )}
-            </div>
-
-            <div className="mt-4 flex items-center justify-end">
               <span className="text-[11px] text-faint">登录即表示同意仅用于本站访问</span>
             </div>
             </>
@@ -947,7 +1120,6 @@ function LoginModal({
           </>
         )}
       </div>
-      <CarrierPhoneConfirmation prompt={carrierPrompt} />
     </div>
   );
 }

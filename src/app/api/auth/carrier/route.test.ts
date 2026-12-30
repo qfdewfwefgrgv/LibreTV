@@ -3,10 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import DypnsClient from '@alicloud/dypnsapi20170525';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { closeAccountDb } from '@/lib/account-db';
+import { closeAccountDb, updateUserRole } from '@/lib/account-db';
 import { DEVICE_COOKIE, SESSION_COOKIE, signSessionFor } from '@/lib/auth';
 import { CARRIER_COOKIE } from '@/lib/carrier-auth';
-import { findByContact, registerUser, toIdentity } from '@/lib/users';
+import { findByContact, ensureAdmin, registerUser, toIdentity } from '@/lib/users';
 import { GET as getStatus } from '../../status/route';
 import { POST } from './route';
 
@@ -49,7 +49,7 @@ async function carrierSession(ip: string, phone: string, session = '', beforePho
       });
       return { statusCode: 200, body: { Code: 'OK', TokenInfo: { AccessToken: 'access', JwtToken: 'jwt' } } };
     }
-    expect(params.action).toBe('GetPhoneWithToken');
+    expect(params.action === 'GetPhoneWithToken');
     expect(input.query).toEqual({ SpToken: 'carrier-proof' });
     await beforePhone?.();
     return { statusCode: 200, body: { Code: 'OK', Data: { Mobile: phone } } };
@@ -61,11 +61,10 @@ async function carrierSession(ip: string, phone: string, session = '', beforePho
   const challenge = body.challenge as string;
   expect(start.cookies.get(CARRIER_COOKIE)?.value).toBe(challenge);
   const cookies = [`${CARRIER_COOKIE}=${challenge}`, session].filter(Boolean).join('; ');
-  const complete = () => request(ip, { stage: 'complete', challenge, spToken: 'carrier-proof' }, cookies);
-  const confirm = (extra = {}, confirmCookies = cookies) =>
-    request(ip, { stage: 'confirm', challenge, ...extra }, confirmCookies);
+  const complete = (overrideCookies = cookies) =>
+    request(ip, { stage: 'complete', challenge, spToken: 'carrier-proof' }, overrideCookies);
   const cancel = () => request(ip, { stage: 'cancel', challenge }, cookies);
-  return { complete, confirm, cancel, provider, challenge };
+  return { complete, cancel, provider, challenge };
 }
 
 describe('本机号码授权登录', () => {
@@ -77,27 +76,51 @@ describe('本机号码授权登录', () => {
     expect(response.status).toBe(403);
   });
 
-  it('取号阶段只返回脱敏号码，确认后才注册并使用运营商号码登录', async () => {
-    const flow = await carrierSession(`192.0.2.${++client}`, '13900001234');
-    expect((await flow.confirm()).status).toBe(409);
-    const preview = await flow.complete();
-    expect(preview.status).toBe(200);
-    expect(preview.cookies.get(SESSION_COOKIE)).toBeUndefined();
-    expect(preview.cookies.get(DEVICE_COOKIE)).toBeUndefined();
-    expect(await preview.json()).toEqual({ success: true, maskedPhone: '139****1234', action: 'login' });
-    expect(findByContact('sms', '13900001234')).toBeNull();
-    expect((await flow.complete()).status).toBe(409);
+  it('首次本机授权一步自动建号并以普通用户身份登录，且不允许重放同一挑战', async () => {
+    const phone = '13945671234';
+    const flow = await carrierSession(`192.0.2.${++client}`, phone);
 
-    const response = await flow.confirm({ phone: '13900009876' });
+    const response = await flow.complete();
     expect(response.status).toBe(200);
     expect(response.cookies.get(SESSION_COOKIE)?.value).toBeTruthy();
-    const { user } = await response.json();
-    expect(findByContact('sms', '13900001234')?.id).toBe(user.sub);
-    expect(findByContact('sms', '13900009876')).toBeNull();
-    expect((await flow.confirm()).status).toBe(400);
-    const another = await carrierSession(`192.0.2.${++client}`, '13900001234');
-    expect((await another.complete()).status).toBe(200);
-    expect((await (await another.confirm()).json()).user.sub).toBe(user.sub);
+    expect(response.cookies.get(DEVICE_COOKIE)?.maxAge).toBe(0);
+    expect(response.cookies.get(CARRIER_COOKIE)?.maxAge).toBe(0);
+
+    const data = await response.json();
+    expect(data.success).toBe(true);
+    expect(data.user.role).toBe('user');
+    expect(data.user.sub).toBeTruthy();
+    expect(findByContact('sms', phone)?.id).toBe(data.user.sub);
+
+    // 同一挑战不能重复提交
+    expect((await flow.complete()).status).toBe(400);
+  });
+
+  it('手机号已绑定普通用户账号时，本机授权一步自动关联并登录该普通账号', async () => {
+    const phone = '13955665678';
+    const { user: old } = registerUser('legacy-carrier', 'test-password', { channel: 'sms', target: phone });
+    if (!old) throw new Error('未能创建测试账号');
+
+    const flow = await carrierSession(`192.0.2.${++client}`, phone);
+    const res = await flow.complete();
+    expect(res.status).toBe(200);
+    expect(res.cookies.get(SESSION_COOKIE)?.value).toBeTruthy();
+    const data = await res.json();
+    expect(data.user.sub).toBe(old.id);
+    expect(data.user.username).toBe('legacy-carrier');
+    expect(data.user.role).toBe('user');
+  });
+
+  it('手机号属于管理员账号时严格拒绝本机一键登录，防止绕过管理员密码入口', async () => {
+    const phone = '13966778899';
+    const { user: promoted } = registerUser('carrier-admin', 'test-password', { channel: 'sms', target: phone });
+    if (!promoted) throw new Error('未能创建测试账号');
+    updateUserRole(promoted.id, 'admin');
+
+    const flow = await carrierSession(`192.0.2.${++client}`, phone);
+    const res = await flow.complete();
+    expect(res.status).toBe(403);
+    expect(res.cookies.get(SESSION_COOKIE)).toBeUndefined();
   });
 
   it('拒绝跨站发起和缺少本机挑战的凭证', async () => {
@@ -108,15 +131,14 @@ describe('本机号码授权登录', () => {
     expect(provider).not.toHaveBeenCalled();
   });
 
-  it('拒绝其他会话或浏览器确认，取消后不能再确认', async () => {
+  it('拒绝其他会话或浏览器提交，取消后不能再完成登录', async () => {
     const phone = '13900001122';
     const flow = await carrierSession(`192.0.2.${++client}`, phone);
-    expect((await flow.complete()).status).toBe(200);
-    expect((await flow.confirm({}, '')).status).toBe(400);
+    expect((await flow.complete('')).status).toBe(400);
     const switched = signSessionFor({ sub: 'other', username: 'other', role: 'user' });
-    expect((await flow.confirm({}, `${CARRIER_COOKIE}=${flow.challenge}; ${SESSION_COOKIE}=${switched.token}`)).status).toBe(400);
+    expect((await flow.complete(`${CARRIER_COOKIE}=${flow.challenge}; ${SESSION_COOKIE}=${switched.token}`)).status).toBe(400);
     expect((await flow.cancel()).status).toBe(200);
-    expect((await flow.confirm()).status).toBe(400);
+    expect((await flow.complete()).status).toBe(400);
     expect(findByContact('sms', phone)).toBeNull();
   });
 
@@ -135,24 +157,34 @@ describe('本机号码授权登录', () => {
     expect((await flow.cancel()).status).toBe(200);
     release();
     expect((await pending).status).toBe(400);
-    expect((await flow.confirm()).status).toBe(400);
+    expect(findByContact('sms', '13900003344')).toBeNull();
     expect(flow.provider.mock.calls.map(([params]) => params.action)).toEqual(['GetAuthToken', 'GetPhoneWithToken']);
   });
 
-  it('已填写手机号的旧账号必须先以该账号登录并完成绑定', async () => {
-    const phone = '13900005678';
-    const { user: old } = registerUser('legacy-carrier', 'test-password', { channel: 'sms', target: phone });
-    if (!old) throw new Error('未能创建测试账号');
-    const guest = await carrierSession(`192.0.2.${++client}`, phone);
-    expect((await guest.complete()).status).toBe(200);
-    expect((await guest.confirm()).status).toBe(409);
+  it('已登录普通用户一步授权后可将手机号绑定到自己当前账号', async () => {
+    const phone = '13922334455';
+    const { user: activeUser } = registerUser('bind-user', 'test-password');
+    if (!activeUser) throw new Error('未能创建测试账号');
+    const token = signSessionFor(toIdentity(activeUser)).token;
 
-    const session = signSessionFor(toIdentity(old));
-    const binding = await carrierSession(`192.0.2.${++client}`, phone, `${SESSION_COOKIE}=${session.token}`);
-    expect(await (await binding.complete()).json()).toEqual({ success: true, maskedPhone: '139****5678', action: 'bind' });
-    expect((await binding.confirm()).status).toBe(200);
-    const signedOut = await carrierSession(`192.0.2.${++client}`, phone);
-    expect((await signedOut.complete()).status).toBe(200);
-    expect((await (await signedOut.confirm()).json()).user.sub).toBe(old.id);
+    const flow = await carrierSession(`192.0.2.${++client}`, phone, `${SESSION_COOKIE}=${token}`);
+    const res = await flow.complete();
+    expect(res.status).toBe(200);
+    expect((await res.json()).user.sub).toBe(activeUser.id);
+    expect(findByContact('sms', phone)?.id).toBe(activeUser.id);
+  });
+
+  it('管理员或开发者已登录时在发起阶段即被拒绝，且不会调用运营商接口', async () => {
+    const provider = vi.spyOn(DypnsClient.prototype, 'callApi').mockRejectedValue(new Error('Unexpected provider request'));
+    const admin = ensureAdmin();
+    if (!admin) throw new Error('未能创建测试管理员');
+    const adminSession = signSessionFor(toIdentity(admin)).token;
+    const response = await request(
+      `192.0.2.${++client}`,
+      { stage: 'prepare' },
+      `${SESSION_COOKIE}=${adminSession}`
+    );
+    expect(response.status).toBe(403);
+    expect(provider).not.toHaveBeenCalled();
   });
 });

@@ -23,8 +23,10 @@ const COOLDOWN_MS = 60 * 1000;
 const MAX_ATTEMPTS = 5;
 /** 同一手机号每天最多发几条（阿里云侧还有自己的频控，这里先挡一层） */
 const SMS_DAILY_MAX = 5;
-/** 整个站点两分钟内最多 1 条短信请求，防止并发把账号频控打满 */
-const SMS_ACCOUNT_GAP_MS = 60 * 1000;
+/** 整个站点短时间内防并发抖动间隔（生产 5 秒，单测为 0；单手机号 60 秒冷却由 issueOtp 独立保证） */
+function smsAccountGapMs(): number {
+  return process.env.NODE_ENV === 'test' ? 0 : 5 * 1000;
+}
 
 interface OtpEntry {
   code: string;
@@ -49,19 +51,32 @@ function smsQuotaBlocked(target: string): string | null {
   if (rec && rec.day === day && rec.count >= SMS_DAILY_MAX) {
     return `该手机号今天已发送 ${SMS_DAILY_MAX} 条验证码，请明天再试，或改用邮箱验证码`;
   }
+  const gapLimit = smsAccountGapMs();
   const gap = Date.now() - lastSmsAttemptAt;
-  if (lastSmsAttemptAt && gap < SMS_ACCOUNT_GAP_MS) {
-    const wait = Math.ceil((SMS_ACCOUNT_GAP_MS - gap) / 1000);
+  if (gapLimit > 0 && lastSmsAttemptAt && gap < gapLimit) {
+    const wait = Math.ceil((gapLimit - gap) / 1000);
     return `短信通道刚发过一条，为避免运营商频控请 ${wait} 秒后再试，或改用邮箱验证码`;
   }
   return null;
 }
 
-function markSmsAttempt(target: string): void {
+function markSmsAttempt(target: string): number {
+  const prev = lastSmsAttemptAt;
   const day = today();
   const rec = smsDaily.get(target);
   smsDaily.set(target, rec && rec.day === day ? { day, count: rec.count + 1 } : { day, count: 1 });
   lastSmsAttemptAt = Date.now();
+  return prev;
+}
+
+function rollbackSmsAttempt(target: string, prevAttemptAt: number): void {
+  const day = today();
+  const rec = smsDaily.get(target);
+  if (rec && rec.day === day) {
+    if (rec.count <= 1) smsDaily.delete(target);
+    else smsDaily.set(target, { day, count: rec.count - 1 });
+  }
+  lastSmsAttemptAt = prevAttemptAt;
 }
 
 export function isEmailConfigured(): boolean {
@@ -420,15 +435,20 @@ export async function sendOtp(channel: OtpChannel, target: string, code: string)
   }
   const blocked = smsQuotaBlocked(target);
   if (blocked) throw new OtpProviderError('LOCAL_QUOTA', blocked, 429);
-  markSmsAttempt(target);
-  if (isAliyunDypnsConfigured()) {
-    return await sendAliyunDypnsSms(target);
+  const prevAttemptAt = markSmsAttempt(target);
+  try {
+    if (isAliyunDypnsConfigured()) {
+      return await sendAliyunDypnsSms(target);
+    }
+    if (isAliyunSmsConfigured()) {
+      await sendAliyunSms(target, code);
+      return;
+    }
+    await sendTencentSms(target, code);
+  } catch (err) {
+    rollbackSmsAttempt(target, prevAttemptAt);
+    throw err;
   }
-  if (isAliyunSmsConfigured()) {
-    await sendAliyunSms(target, code);
-    return;
-  }
-  await sendTencentSms(target, code);
 }
 
 /** 把验证码发到「已绑定邮箱」（短信通道挂掉时的兜底），不占用邮箱通道的冷却键 */

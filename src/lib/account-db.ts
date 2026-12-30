@@ -128,6 +128,13 @@ function createSchema(database: AccountDatabase) {
       PRIMARY KEY (user_id, kind, item_id)
     );
     CREATE INDEX IF NOT EXISTS user_sync_user ON user_sync(user_id, kind, updated_at);
+    CREATE TABLE IF NOT EXISTS diagnostic_reports (
+      id TEXT PRIMARY KEY,
+      received_at INTEGER NOT NULL,
+      count INTEGER NOT NULL,
+      report TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS diagnostic_reports_recent ON diagnostic_reports(received_at DESC, id DESC);
   `);
   // 旧库升级：访客记录新增设备信息列，不重建表、不丢历史数据。
   const visitColumns = database.prepare('PRAGMA table_info(visits)').all() as { name: string }[];
@@ -459,7 +466,8 @@ export function mergeUserSync(userId: string, changes: SyncChange[]): SyncRow[] 
   try {
     for (const change of changes) {
       if (!change || !isSyncKind(change.kind)) continue;
-      const itemId = String(change.itemId ?? '').trim().slice(0, 200);
+      const itemId = change.kind === 'bookmark' || change.kind === 'watchlist'
+        ? change.itemId : String(change.itemId ?? '').trim().slice(0, 200);
       const updatedAt = Math.floor(Number(change.updatedAt));
       if (!itemId || !Number.isFinite(updatedAt) || updatedAt <= 0) continue;
       const existing = selectExisting.get(userId, change.kind, itemId) as { updatedAt: number } | undefined;
@@ -496,7 +504,7 @@ export function userSyncCounts(userId: string): Record<SyncKind, number> {
   const rows = getAccountDb()
     .prepare('SELECT kind, COUNT(*) AS n FROM user_sync WHERE user_id = ? AND deleted = 0 GROUP BY kind')
     .all(userId) as { kind: string; n: number }[];
-  const out = { history: 0, favorite: 0, progress: 0, search: 0, settings: 0 } as Record<SyncKind, number>;
+  const out = { history: 0, favorite: 0, progress: 0, search: 0, settings: 0, game: 0, bookmark: 0, watchlist: 0 };
   for (const row of rows) {
     if (isSyncKind(row.kind)) out[row.kind] = Number(row.n);
   }

@@ -3,22 +3,35 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
+import { useLiveQuery } from 'dexie-react-hooks';
+import Link from 'next/link';
 import { Header } from '@/components/header';
 import { LocalLibraryRow, RecommendSection } from '@/components/douban-section';
 import { ForYouRow } from '@/components/for-you';
+import { AnimeCalendarRow } from '@/components/anime-calendar-row';
+import { ResumeStrip } from '@/components/resume-strip';
+import { TonightPickerModal } from '@/components/tonight-picker';
 import { DetailModal } from '@/components/detail-modal';
 import { AggregatedCard, aggregateResults } from '@/components/video-card';
 import { HeroCarousel, type HeroItem } from '@/components/hero-carousel';
 import { SideCategoryNav } from '@/components/side-category-nav';
 import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled } from '@/lib/store';
 import { api } from '@/lib/client-api';
+import { filterSearchGroups, type SearchEraFilter } from '@/lib/search-rank';
+import { aggregateSearchOutcomes } from '@/lib/search-results';
 import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
 import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
 import { useToast } from '@/components/toast';
-import { EmptyState } from '@/components/states';
+import { EmptyState, ErrorState } from '@/components/states';
 import { Icon } from '@/components/icon';
 import { SiteFooter } from '@/components/site-footer';
+import { recordMemory } from '@/lib/user-memory';
+import { useAuth } from '@/components/auth';
+import { downloadAccountId } from '@/lib/download-storage';
+import { addToWatchlist, listWatchlist } from '@/lib/watchlist-store';
+import { watchlistItemId } from '@/lib/watchlist';
+import { diagnosticReason, recordDiagnostic } from '@/lib/diagnostic-log';
 
 /**
  * 首页：搜索（URL ?s= 驱动，可后退/分享）+ 豆瓣推荐。
@@ -26,6 +39,7 @@ import { SiteFooter } from '@/components/site-footer';
  */
 /** 搜索结果分批渲染的批大小：一次挂载上千张卡片会明显掉帧 */
 const RESULT_PAGE_SIZE = 60;
+const NO_STREAM_OUTCOMES: SourceSearchOutcome[] = [];
 
 export default function HomePage() {
   return (
@@ -39,7 +53,11 @@ function HomeContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { toast } = useToast();
-  const urlQuery = searchParams.get('s') || '';
+  const { verified, user } = useAuth();
+  const watchlistOwner = downloadAccountId(verified, user);
+  const urlQuery = (searchParams.get('s') || '').trim().slice(0, 100);
+  const watchlist = useLiveQuery(() => urlQuery && watchlistOwner ? listWatchlist(watchlistOwner) : [], [Boolean(urlQuery), watchlistOwner]);
+  const savedForLater = new Set(watchlist?.filter((item) => item.ownerId === watchlistOwner).map((item) => item.itemId));
   // 顶部分类菜单通过 URL 参数驱动推荐区（电影/剧集 + 标签）
   const catParam = searchParams.get('cat');
   const tagParam = searchParams.get('tag') || undefined;
@@ -56,14 +74,22 @@ function HomeContent() {
   const [input, setInput] = useState(urlQuery);
   const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
   /** 流式搜索中已结算的源（data 就绪前用于增量渲染） */
-  const [streamedOutcomes, setStreamedOutcomes] = useState<SourceSearchOutcome[]>([]);
+  const [stream, setStream] = useState<{ key: string; outcomes: SourceSearchOutcome[] } | null>(null);
+  /** 搜索结果默认筛选：过滤 80/90/00 年代老片（2010 年以前）与微短剧，可随时一键切回全部 */
+  const [eraFilter, setEraFilter] = useState<SearchEraFilter>('recent15');
+  const [hideShortDrama, setHideShortDrama] = useState(true);
   /** 左侧分类菜单是否拉出：拉出时轮播让出左侧空白带，避免菜单压住画面 */
   const [sideNavOpen, setSideNavOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // URL 驱动搜索：?s 变化时回填输入框
+  // URL 驱动搜索：?s 变化时回填输入框并恢复默认筛选
   useEffect(() => {
-    if (urlQuery) setInput(urlQuery);
+    if (urlQuery) {
+      setInput(urlQuery);
+      setEraFilter('recent15');
+      setHideShortDrama(true);
+    }
   }, [urlQuery]);
 
   // 从顶部分类菜单跳进来时，等推荐区和影库渲染完再滚动过去。
@@ -104,7 +130,7 @@ function HomeContent() {
     envSources.find((a) => a.key === key)?.name ??
     key;
 
-  const selectedSources = useMemo(() => {
+  const configuredSources = useMemo(() => {
     // selectedKeys 可能含历史残留的重复 key：按 key 去重，避免同源重复搜索
     const seen = new Set<string>();
     return selectedKeys
@@ -114,11 +140,15 @@ function HomeContent() {
         seen.add(s.key);
         return true;
       })
-      // 自动停用期内的源不参与搜索（到期自动恢复）
-      .filter((s) => !isSourceDisabled({ sourceHealth }, s.key))
       // 所属订阅被整体停用的源同样跳过（无损：各源勾选状态保留，重新启用即恢复）
       .filter((s) => !isInDisabledSubscription({ subscriptions }, s.key));
-  }, [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions]);
+  }, [customAPIs, envSources, selectedKeys, subscriptions]);
+  const selectedSources = useMemo(
+    () => configuredSources.filter((source) => !isSourceDisabled({ sourceHealth }, source.key)),
+    [configuredSources, sourceHealth],
+  );
+  const searchKey = useMemo(() => JSON.stringify([urlQuery, configuredSources, yellowFilter]), [urlQuery, configuredSources, yellowFilter]);
+  const streamedOutcomes = stream?.key === searchKey ? stream.outcomes : NO_STREAM_OUTCOMES;
   const disabledSources = useMemo(
     () => selectedKeys.filter((key) => isSourceDisabled({ sourceHealth }, key)),
     [selectedKeys, sourceHealth]
@@ -133,15 +163,16 @@ function HomeContent() {
   );
 
   const searchQuery = useQuery({
-    queryKey: ['search', urlQuery, selectedKeys, yellowFilter],
-    // 与 runSearch 的截断规则保持一致：顶栏搜索 / 手动构造长链接不会绕过上限
+    queryKey: ['search', searchKey],
     queryFn: ({ signal }) => {
-      setStreamedOutcomes([]);
-      return api.search(urlQuery.slice(0, 100), selectedSources, yellowFilter, {
+      setStream({ key: searchKey, outcomes: [] });
+      return api.search(urlQuery, selectedSources, yellowFilter, {
         signal,
         // 逐源结算即更新：结果边搜边渲染，同时滚动健康度
         onSource: (outcome) => {
-          setStreamedOutcomes((prev) => [...prev, outcome]);
+          if (signal.aborted) return;
+          setStream((prev) => prev?.key === searchKey
+            ? { key: searchKey, outcomes: [...prev.outcomes, outcome] } : prev);
           for (const ev of useAppStore.getState().recordSourceHealth([outcome])) {
             toast(
               ev.permanent
@@ -154,25 +185,15 @@ function HomeContent() {
       });
     },
     enabled: Boolean(urlQuery) && selectedSources.length > 0,
-    // 5 分钟内从播放页返回时直接使用缓存，不重新搜索（服务端另有 60s 结果缓存兜底）
-    staleTime: 300_000,
+    retry: false,
+    staleTime: ({ state }) => state.data?.incomplete || state.data?.failures.length ? 15_000 : 300_000,
   });
 
-  // 首屏大轮播的数据：优先放「自己影库里真能播的」，影库为空才退回豆瓣热门（纯搜索入口）。
-  // 复用 LocalLibraryRow 的 queryKey，与它命中同一份缓存，不会多发一次请求。
-  const libraryQuery = useQuery({
-    queryKey: ['local-list'],
-    queryFn: () => api.localList(),
-    staleTime: 30_000,
-  });
-  const localItems = libraryQuery.data?.list ?? [];
-  // 豆瓣兜底单独开一个 queryKey：推荐区那边按 50 条拉，这里只要 12 条，
-  // 共用一个 key 会让两边互相把缓存覆盖成对方需要的条数
+  // 共用服务器影库已撤掉。轮播改用豆瓣热门，本机已下载的片子在下方「我的影库」本地播放。
   const heroFallback = useQuery({
     queryKey: ['douban', 'movie', '热门', 'hero'],
     queryFn: ({ signal }) => api.douban('movie', '热门', 0, 12, signal),
-    // 影库拉到结果且确实为空时才去请求，避免定居用户白打一次豆瓣
-    enabled: doubanEnabled && libraryQuery.data !== undefined && localItems.length === 0,
+    enabled: doubanEnabled && !urlQuery,
     staleTime: 300_000,
   });
 
@@ -190,8 +211,19 @@ function HomeContent() {
       toast('请先在设置中添加并勾选点播源', 'warning');
       return;
     }
+    if (query === urlQuery) {
+      if (!searchQuery.isFetching) void searchQuery.refetch();
+      return;
+    }
     router.push(`/?s=${encodeURIComponent(query)}`, { scroll: false });
     searchHistory.record(query);
+    recordMemory({
+      id: `search:${query.toLowerCase()}`,
+      kind: 'search',
+      title: query,
+      detail: '站内搜片',
+      href: `/?s=${encodeURIComponent(query)}`,
+    });
   };
 
   const pickHistory = (text: string) => {
@@ -201,49 +233,46 @@ function HomeContent() {
   };
 
   const isSearching = Boolean(urlQuery) && searchQuery.isFetching && !searchQuery.data;
-  // 聚合数据未就绪时，用已结算源的结果增量渲染（健康源不再等坏源超时）
-  const streamedList = useMemo(
-    () => streamedOutcomes.flatMap((o) => o.list),
-    [streamedOutcomes]
+  // 聚合数据未就绪时，用已结算源的结果按新片/热度实时排序并增量渲染（健康源不再等坏源超时）
+  const streamedResults = useMemo(
+    () => aggregateSearchOutcomes(streamedOutcomes, urlQuery, yellowFilter),
+    [streamedOutcomes, urlQuery, yellowFilter]
   );
   const list = useMemo(
-    () => searchQuery.data?.list ?? (isSearching ? streamedList : []),
-    [searchQuery.data, isSearching, streamedList]
+    () => searchQuery.data?.list ?? (isSearching ? streamedResults.list : []),
+    [searchQuery.data, isSearching, streamedResults.list]
   );
-  const failures =
-    searchQuery.data?.failures ??
-    streamedOutcomes
-      .filter((o) => !o.ok)
-      .map((o) => ({ sourceKey: o.sourceKey, error: o.error || '请求失败', timedOut: o.timedOut }));
+  const failures = searchQuery.data?.failures ?? streamedResults.failures;
+  const incomplete = searchQuery.data?.incomplete;
+  const finalFailedSources = searchQuery.data?.failures.length ?? 0;
+  useEffect(() => {
+    if (searchQuery.isError || incomplete) {
+      recordDiagnostic('search-error', { feature: 'search', reason: diagnosticReason(searchQuery.error) });
+    } else if (finalFailedSources) {
+      recordDiagnostic('search-partial', { feature: 'search', affected: finalFailedSources });
+    }
+  }, [searchQuery.error, searchQuery.errorUpdatedAt, searchQuery.isError, searchQuery.dataUpdatedAt, incomplete, finalFailedSources]);
+  const retrySearch = () => {
+    if (selectedSources.length && !searchQuery.isFetching) void searchQuery.refetch();
+  };
+  const clearResultFilters = () => {
+    setEraFilter('all');
+    setHideShortDrama(false);
+  };
   // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
-  const groups = useMemo(() => aggregateResults(list), [list]);
+  const allGroups = useMemo(() => aggregateResults(list), [list]);
+  const filterResult = useMemo(
+    () => filterSearchGroups(allGroups, { wd: urlQuery, era: eraFilter, hideShortDrama }),
+    [allGroups, urlQuery, eraFilter, hideShortDrama]
+  );
+  const groups = filterResult.filtered;
 
-  // 分批渲染：新一次搜索（groups 变化）时重置回首批
+  // 换关键词或筛选时回到首批，后续片源返回时保留已展开的结果。
   const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
   const visibleGroups = useMemo(() => groups.slice(0, visibleCount), [groups, visibleCount]);
-  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [groups]);
+  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [searchKey, eraFilter, hideShortDrama]);
 
   const heroItems = useMemo<HeroItem[]>(() => {
-    if (localItems.length > 0) {
-      return localItems.slice(0, 6).map((it) => {
-        // 本地条目的评分是服务端拼在 remarks 最前面的，拆出来单独展示
-        const { rating, rest } = splitRating(it.remarks);
-        return {
-          key: `local-${it.sourceKey}-${it.vodId}`,
-          title: it.name,
-          cover: it.pic,
-          // 背景视频：约定的同源地址，没剪片段时视频会报错并自动退回上面的封面图
-          heroClip: heroClipUrl(it.name),
-          year: it.year,
-          typeName: it.typeName,
-          area: it.area,
-          rating,
-          summary: rest,
-          ctaLabel: '立即播放',
-          onSelect: () => setDetailItem(it),
-        };
-      });
-    }
     return (heroFallback.data?.items ?? []).slice(0, 6).map((d) => ({
       key: `douban-${d.id}`,
       title: d.title,
@@ -258,7 +287,7 @@ function HomeContent() {
     // runSearch 每次渲染都是新函数，这里刻意只依赖数据本身：重建 items 是廉价的，
     // 而 HeroCarousel 按 key 串判断「数据是否真的换了」，不会因此被按回第一张
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [localItems, heroFallback.data]);
+  }, [heroFallback.data]);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -272,7 +301,7 @@ function HomeContent() {
           {!urlQuery && (
             <header className="text-center mb-6">
               <h1 className="text-4xl sm:text-5xl font-bold brand-gradient">LibreTV</h1>
-              <p className="mt-2 text-xs text-muted">多源聚合搜索 · 本地影库直连 · 无广告</p>
+              <p className="mt-2 text-xs text-muted">多源聚合搜索 · 下载后可本地观看 · 无广告</p>
             </header>
           )}
           {urlQuery && <h1 className="sr-only">LibreTV 视频搜索</h1>}
@@ -386,7 +415,7 @@ function HomeContent() {
         {/* 搜索结果 */}
         {urlQuery && (
           <section aria-label="搜索结果" className="mb-10">
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h2 className="section-heading text-muted">
                 “<span className="text-content">{urlQuery}</span>” 的搜索结果
                 {isSearching ? (
@@ -401,17 +430,91 @@ function HomeContent() {
                   )
                 )}
               </h2>
+              {allGroups.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {(
+                    [
+                      ['recent15', '2010后'],
+                      ['recent5', '近5年'],
+                      ['all', '全部年代'],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setEraFilter(value)}
+                      className={cn(
+                        'rounded-full border px-2.5 py-1 transition-colors',
+                        eraFilter === value
+                          ? 'border-accent bg-accent/15 text-accent font-medium'
+                          : 'border-line bg-chip text-muted hover:text-content'
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setHideShortDrama((v) => !v)}
+                    className={cn(
+                      'rounded-full border px-2.5 py-1 transition-colors',
+                      hideShortDrama
+                        ? 'border-accent bg-accent/15 text-accent font-medium'
+                        : 'border-line bg-chip text-muted hover:text-content'
+                    )}
+                    title="默认隐藏采集站里的微短剧，点击可切换"
+                  >
+                    {hideShortDrama ? '已滤短剧' : '含短剧'}
+                  </button>
+                </div>
+              )}
             </div>
 
-            {failures.length > 0 && (
-              <div className="mb-3 text-xs bg-chip rounded-lg px-3 py-2 flex flex-wrap gap-x-3 gap-y-1">
-                <span className="text-faint">{isSearching ? '以下源暂时无响应：' : '部分点播源请求失败：'}</span>
+            {(filterResult.autoRelaxedEra || filterResult.autoRelaxedShort) && (
+              <p className="mb-3 rounded-lg bg-chip px-3 py-1.5 text-xs text-muted">
+                {filterResult.autoRelaxedEra && filterResult.autoRelaxedShort
+                  ? '当前筛选没有匹配项，已显示其他年代及短剧结果。'
+                  : filterResult.autoRelaxedEra
+                    ? '当前年代没有匹配项，已显示其他年代的结果。'
+                    : '当前结果均为短剧，已显示短剧结果。'}
+              </p>
+            )}
+
+            {(filterResult.hiddenOldCount > 0 || filterResult.hiddenShortCount > 0) && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-chip px-3 py-1.5 text-xs text-faint">
+                <span>
+                  已按新片优先排序并自动过滤
+                  {filterResult.hiddenOldCount > 0 && ` ${filterResult.hiddenOldCount} 部老片（${eraFilter === 'recent5' ? '5年前' : '2010年前'}）`}
+                  {filterResult.hiddenOldCount > 0 && filterResult.hiddenShortCount > 0 && '、'}
+                  {filterResult.hiddenShortCount > 0 && ` ${filterResult.hiddenShortCount} 部微短剧`}
+                </span>
+                <button
+                  type="button"
+                  className="text-accent hover:underline"
+                  onClick={clearResultFilters}
+                >
+                  显示全部
+                </button>
+              </div>
+            )}
+
+            {(failures.length > 0 || incomplete || (searchQuery.isError && list.length > 0)) && (
+              <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-chip px-3 py-2 text-xs">
+                <span className="text-faint">
+                  {incomplete || searchQuery.isError ? '搜索连接中断，已收到的结果仍可查看' : '部分点播源请求失败'}
+                </span>
                 {failures.map((f) => (
                   <span key={f.sourceKey} className={f.timedOut ? 'text-warning' : 'text-faint'}>
                     {f.timedOut ? '⏱' : '✗'} {sourceName(f.sourceKey)}
                     {f.timedOut ? ' 超时' : ''}
                   </span>
                 ))}
+                {selectedSources.length > 0 && (
+                  <button type="button" className="ml-auto text-accent hover:underline disabled:text-faint"
+                    disabled={searchQuery.isFetching} onClick={retrySearch}>
+                    {searchQuery.isFetching ? '搜索中…' : '重试搜索'}
+                  </button>
+                )}
               </div>
             )}
 
@@ -429,22 +532,42 @@ function HomeContent() {
               </div>
             )}
 
-            {selectedSources.length === 0 ? (
-              <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
-            ) : list.length > 0 ? (
+            {groups.length > 0 ? (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
-                  {visibleGroups.map((group, i) => (
-                    // 外层只负责入场错峰：动画的 fill 模式会锁住 transform，
-                    // 直接挂在卡片上会让它的悬停上浮失效
-                    <div
-                      key={group.key}
-                      className="anim-rise"
-                      style={{ animationDelay: `${Math.min(i, 12) * 35}ms` }}
-                    >
-                      <AggregatedCard group={group} sources={selectedSources} onOpen={(item) => setDetailItem(item)} />
-                    </div>
-                  ))}
+                  {visibleGroups.map((group, i) => {
+                    const item = group.items[0];
+                    const saved = group.items.some((entry) => savedForLater.has(watchlistItemId(entry)));
+                    const source = selectedSources.find((entry) => entry.key === item.sourceKey);
+                    const add = async () => {
+                      if (!watchlistOwner) return;
+                      try {
+                        const result = await addToWatchlist(watchlistOwner, {
+                          sourceKey: item.sourceKey, vodId: item.vodId, title: group.name,
+                          sourceUrl: source?.url ?? item.sourceUrl, detail: source?.detail,
+                        });
+                        if (result === 'added') toast('已加入稍后再看', 'success');
+                        else if (result !== 'exists') toast(result === 'limit' ? '待看清单已满' : '无法保存这部影片', 'warning');
+                      } catch {
+                        toast('未能保存影片，请重试', 'error');
+                      }
+                    };
+                    return (
+                      // 外层负责入场动画，卡片自身保留悬停效果。
+                      <div
+                        key={group.key}
+                        className="anim-rise"
+                        style={{ animationDelay: `${Math.min(i, 12) * 35}ms` }}
+                      >
+                        <AggregatedCard group={group} sources={selectedSources} onOpen={setDetailItem}
+                          watchlistAction={watchlistOwner && (saved ? (
+                            <Link href="/downloads?tab=watchlist" className="btn-ghost btn-sm text-accent">已加入稍后再看</Link>
+                          ) : (
+                            <button type="button" className="btn-ghost btn-sm" onClick={() => void add()}>稍后再看</button>
+                          ))} />
+                      </div>
+                    );
+                  })}
                 </div>
                 {groups.length > visibleCount && (
                   <div className="flex justify-center mt-4">
@@ -459,6 +582,16 @@ function HomeContent() {
               </>
             ) : isSearching ? (
               <ResultsSkeleton />
+            ) : searchQuery.isError ? (
+              <ErrorState
+                message={searchQuery.error instanceof Error ? searchQuery.error.message : '搜索暂时失败'}
+                onRetry={selectedSources.length > 0 ? retrySearch : undefined}
+                retryLabel="重试搜索"
+              />
+            ) : selectedSources.length === 0 ? (
+              <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
+            ) : incomplete || failures.length > 0 ? (
+              <EmptyState icon="search" title="暂时没有可显示的结果" description="本次搜索未能从所有片源取得结果。" className="!py-16" />
             ) : (
               <EmptyState
                 icon="search"
@@ -470,10 +603,11 @@ function HomeContent() {
           </section>
         )}
 
-        {/* 首页推荐（有搜索时隐藏）：先展示自己的本地影库，再展示远程榜单 */}
+        {/* 首页推荐（有搜索时隐藏）：先展示继续观看/记忆快返与本地影库，再展示远程榜单 */}
         {!urlQuery && (
           <>
-            <LocalLibraryRow onOpen={(item) => setDetailItem(item)} />
+            <ResumeStrip onOpenPicker={() => setPickerOpen(true)} />
+            <LocalLibraryRow />
             {/* 猜你喜欢：按本地记录的观看分类推送同类内容，无记录时不显示 */}
             <ForYouRow
               onPick={(title) => {
@@ -481,6 +615,15 @@ function HomeContent() {
                 runSearch(title);
               }}
             />
+            {/* 今日追番 · 每日放送：点新番直接搜索开播 */}
+            {doubanEnabled && (
+              <AnimeCalendarRow
+                onPick={(title) => {
+                  setInput(title);
+                  runSearch(title);
+                }}
+              />
+            )}
             <RecommendSection
               initialType={catType}
               initialTag={tagParam}
@@ -496,6 +639,14 @@ function HomeContent() {
       <SiteFooter />
 
       <DetailModal item={detailItem} onClose={() => setDetailItem(null)} />
+      <TonightPickerModal
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        onPick={(title) => {
+          setInput(title);
+          runSearch(title);
+        }}
+      />
     </div>
   );
 }
@@ -538,23 +689,3 @@ function NoSourceGuide({ hasSources = false }: { hasSources?: boolean }) {
   );
 }
 
-/**
- * 本地影库条目的 remarks 里，评分是服务端拼在最前面的（「8.6 分 高清」这种）。
- * 拆成「评分」与「剩余文字」，好让轮播把评分单独做成高亮徽章。
- */
-function splitRating(remarks?: string): { rating?: string; rest?: string } {
-  const m = /^\s*([\d.]+)\s*分/.exec(remarks ?? '');
-  if (!m) return { rest: remarks?.trim() || undefined };
-  const rest = (remarks ?? '').slice(m[0].length).trim();
-  return { rating: m[1], rest: rest || undefined };
-}
-
-/**
- * 首页 banner 背景视频的地址：与「自动剪辑出来的高潮片段」约定为同源 /hero/<片名>.mp4
- * （片段由服务器上的 make_hero_clip.py 用 ffmpeg 生成，放在应用自己的 public/ 下，
- * 不塞进影库目录——否则会被 local-cms 扫成一条新影片）。
- * 片段不存在时 video 会触发 onError 并自动退回静图封面，所以这里不必先问服务端有没有。
- */
-function heroClipUrl(name: string): string {
-  return `/hero/${encodeURIComponent(name)}.mp4`;
-}

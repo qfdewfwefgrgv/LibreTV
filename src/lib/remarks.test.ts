@@ -14,6 +14,8 @@ describe('formatRemarks', () => {
     expect(formatRemarks('更新至12集')).toBe('更新至12集');
     expect(formatRemarks('更新至第12集')).toBe('更新至12集');
     expect(formatRemarks('第12集')).toBe('更新至12集');
+    expect(formatRemarks('未完结，更新至12集')).toBe('更新至12集');
+    expect(formatRemarks('第12集已完結')).toBe('全12集');
   });
 
   it('「全」「共」「集全」都是完结信号', () => {

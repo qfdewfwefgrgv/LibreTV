@@ -34,7 +34,10 @@ function fakeResponse(url: string, init: FakeInit): Response {
     headers: { get: (k: string) => headers.get(k.toLowerCase()) ?? null },
     text: async () => init.text ?? '',
     arrayBuffer: async () => body.buffer.slice(0),
-    body: { cancel: async () => undefined },
+    body: new ReadableStream({ start(controller) {
+      if (body.byteLength) controller.enqueue(body);
+      controller.close();
+    } }),
   } as unknown as Response;
 }
 
@@ -65,6 +68,21 @@ afterEach(() => {
 });
 
 describe('probeStream', () => {
+  it('直链只做限量 Range 取样，服务端忽略 Range 时会取消后续读取', async () => {
+    const cancel = vi.fn();
+    const video = 'https://cdn.example.com/video.mp4';
+    vi.mocked(fetch).mockImplementation(async (_, init) => {
+      if (range(init) === 'bytes=0-0') return new Response(null, { headers: { 'content-length': '2097152' } });
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new Uint8Array(512 * 1024)); },
+        cancel,
+      }), { headers: { 'content-type': 'video/mp4' } });
+    });
+    const result = await probeStream(video);
+    expect(result).toMatchObject({ ok: true, sizeMB: 2, segCount: 0 });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(vi.mocked(fetch).mock.calls.every(([url, init]) => url === video && Boolean(range(init)))).toBe(true);
+  });
   it('普通媒体列表：解析分片、按 Content-Range 推算整集体积、给出正吞吐', async () => {
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockImplementation(async (input, init) => {

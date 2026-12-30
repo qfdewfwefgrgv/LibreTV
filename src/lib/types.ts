@@ -46,6 +46,7 @@ export interface VideoInfo {
 
 export interface VideoDetail {
   episodes: string[];
+  episodeLabels?: string[];
   videoInfo: VideoInfo;
 }
 
@@ -107,6 +108,7 @@ export interface QualityProbeResult {
 export interface SearchResponse {
   list: SearchResultItem[];
   failures: { sourceKey: string; error: string; timedOut?: boolean }[];
+  incomplete?: boolean;
 }
 
 /** /api/search?stream=1 的 NDJSON 事件：逐源推送 + 最终聚合 */

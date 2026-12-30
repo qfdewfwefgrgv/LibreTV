@@ -10,27 +10,78 @@ export function oauthConfigured(provider: OAuthProvider): boolean {
   return Boolean(process.env.QQ_APP_ID && process.env.QQ_APP_KEY);
 }
 
-export function signOAuthState(provider: OAuthProvider): string {
+export const OAUTH_COOKIE = 'ltv_oauth';
+const usedOAuthNonces = new Set<string>();
+
+export function signOAuthState(provider: OAuthProvider, scanTicket?: string): string {
+  const ticket = String(scanTicket || '').trim();
   const body = Buffer.from(
-    JSON.stringify({ provider, exp: Date.now() + STATE_TTL_MS, nonce: crypto.randomBytes(8).toString('hex') }),
+    JSON.stringify({
+      provider,
+      exp: Date.now() + STATE_TTL_MS,
+      nonce: crypto.randomBytes(8).toString('hex'),
+      ...(ticket ? { scanTicket: ticket } : {}),
+    }),
     'utf8'
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', getSessionSecret()).update(body).digest('base64url');
   return `${body}.${sig}`;
 }
 
-export function readOAuthState(state: string | undefined, provider: OAuthProvider): boolean {
+function parseOAuthState(state: string | undefined, provider: OAuthProvider): { nonce: string; scanTicket: string } | null {
   const [body, sig] = String(state || '').split('.');
-  if (!body || !sig) return false;
+  if (!body || !sig) return null;
   const expected = crypto.createHmac('sha256', getSessionSecret()).update(body).digest('base64url');
   const a = Buffer.from(sig);
   const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { provider?: string; exp?: number };
-    return parsed.provider === provider && typeof parsed.exp === 'number' && parsed.exp > Date.now();
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as {
+      provider?: string;
+      exp?: number;
+      nonce?: string;
+      scanTicket?: string;
+    };
+    if (parsed.provider !== provider || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+    if (!parsed.nonce) return null;
+    return { nonce: parsed.nonce, scanTicket: typeof parsed.scanTicket === 'string' ? parsed.scanTicket : '' };
   } catch {
-    return false;
+    return null;
+  }
+}
+
+export function oauthStateNonce(state: string | undefined): string | null {
+  const [body] = String(state || '').split('.');
+  if (!body) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { nonce?: string };
+    return parsed.nonce || null;
+  } catch {
+    return null;
+  }
+}
+
+export function readOAuthState(state: string | undefined, provider: OAuthProvider, cookieNonce?: string | null): boolean {
+  const parsed = parseOAuthState(state, provider);
+  if (!parsed) return false;
+  if (!cookieNonce || cookieNonce !== parsed.nonce) return false;
+  if (usedOAuthNonces.has(parsed.nonce)) return false;
+  usedOAuthNonces.add(parsed.nonce);
+  return true;
+}
+
+export function oauthStateScanTicket(state: string | undefined): string {
+  const [body, sig] = String(state || '').split('.');
+  if (!body || !sig) return '';
+  const expected = crypto.createHmac('sha256', getSessionSecret()).update(body).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return '';
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { scanTicket?: string };
+    return typeof parsed.scanTicket === 'string' ? parsed.scanTicket : '';
+  } catch {
+    return '';
   }
 }
 
@@ -39,6 +90,10 @@ export interface OAuthClient {
   mobile: boolean;
   /** 微信内置浏览器，才能拉起当前微信账号确认 */
   inWechat: boolean;
+  /** Android 应用或 WebView，处理不了 QQ 的 wtloginmqq 跳转 */
+  inApp?: boolean;
+  /** QQ 扫码登录：强制官方电脑扫码页，让手机 QQ 扫官方二维码 */
+  qr?: boolean;
 }
 
 export function readOAuthClient(req: Request): OAuthClient {
@@ -46,19 +101,23 @@ export function readOAuthClient(req: Request): OAuthClient {
   return {
     mobile: /Android|iPhone|iPad|Mobile/i.test(ua),
     inWechat: /MicroMessenger/i.test(ua),
+    inApp: /Android/i.test(ua) && (/LibreTV/i.test(ua) || /;\s*wv\)/i.test(ua)),
   };
 }
 
 /**
  * 官方授权地址。
  * 微信：在微信里打开时走网页授权，用当前登录的微信确认；电脑上走开放平台扫码。
- * QQ：手机上带 display=mobile，由 QQ 拉起已登录的账号确认。
+ * QQ：手机浏览器和 LibreTV 客户端统一走 /oauth2.0/authorize?display=mobile，
+ *     由 QQ 直接拉起本机已登录 QQ 授权（客户端通过原生 on_navigation 拦截 wtloginmqq/intent 协议）；
+ *     电脑扫码走官方电脑扫码页。手机上再出示电脑二维码时，确认后页面不会跳回本站，
+ *     所以手机扫码同样走官方手机确认页，确认完成后回到网站。
  */
 export function oauthStartUrl(
   provider: OAuthProvider,
   redirectUri: string,
   state: string,
-  client: OAuthClient = { mobile: false, inWechat: false }
+  client: OAuthClient = { mobile: false, inWechat: false, inApp: false }
 ): string {
   if (provider === 'wechat' && client.inWechat) {
     const url = new URL('https://open.weixin.qq.com/connect/oauth2/authorize');
@@ -78,13 +137,18 @@ export function oauthStartUrl(
     url.searchParams.set('state', state);
     return `${url.toString()}#wechat_redirect`;
   }
-  const url = new URL('https://graph.qq.com/oauth2.0/authorize');
+  const desktopQr = Boolean(client.qr && !client.mobile && !client.inApp);
+  const url = new URL(
+    desktopQr ? 'https://graph.qq.com/oauth2.0/show' : 'https://graph.qq.com/oauth2.0/authorize'
+  );
+  if (desktopQr) url.searchParams.set('which', 'Login');
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', process.env.QQ_APP_ID || '');
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('state', state);
   url.searchParams.set('scope', 'get_user_info');
-  if (client.mobile) url.searchParams.set('display', 'mobile');
+  if (desktopQr) url.searchParams.set('display', 'pc');
+  else if (client.mobile || client.inApp) url.searchParams.set('display', 'mobile');
   return url.toString();
 }
 
@@ -147,11 +211,26 @@ export async function exchangeOAuthCode(
   tokenUrl.searchParams.set('client_secret', process.env.QQ_APP_KEY || '');
   tokenUrl.searchParams.set('code', code);
   tokenUrl.searchParams.set('redirect_uri', redirectUri);
+  tokenUrl.searchParams.set('fmt', 'json');
   const tokenText = await (await fetch(tokenUrl, { signal: AbortSignal.timeout(8000) })).text();
-  const accessToken = new URLSearchParams(tokenText).get('access_token');
+  let accessToken = new URLSearchParams(tokenText).get('access_token');
+  if (!accessToken) {
+    const tokenJson = tokenText.match(/\{[\s\S]*\}/);
+    if (tokenJson) {
+      try {
+        const parsed = JSON.parse(tokenJson[0]) as { access_token?: unknown };
+        if (typeof parsed.access_token === 'string' && parsed.access_token) accessToken = parsed.access_token;
+      } catch {
+        /* 非 JSON */
+      }
+    }
+  }
   if (!accessToken) throw new Error(`QQ 没有返回登录身份${qqErrorDetail(tokenText)}`);
+  const meUrl = new URL('https://graph.qq.com/oauth2.0/me');
+  meUrl.searchParams.set('access_token', accessToken);
+  meUrl.searchParams.set('fmt', 'json');
   const meText = await (
-    await fetch(`https://graph.qq.com/oauth2.0/me?access_token=${encodeURIComponent(accessToken)}`, {
+    await fetch(meUrl, {
       signal: AbortSignal.timeout(8000),
     })
   ).text();

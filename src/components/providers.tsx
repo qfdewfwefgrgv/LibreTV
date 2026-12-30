@@ -10,10 +10,12 @@ import { MobileNav } from './mobile-nav';
 import { MobileDownloadPill } from './mobile-download-pill';
 import { ThemeProvider } from './theme';
 import { GlobalDownloadManager } from './download-manager';
+import { ClientUpdateBanner, GlobalClientDownload } from './client-download';
 import { CloudSyncBridge } from './cloud-sync';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
 import { api, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
+import { recordAssetDiagnostic, recordRuntimeDiagnostic, resumeDiagnosticUploads } from '@/lib/diagnostic-log';
 
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
@@ -24,6 +26,28 @@ export function Providers({ children }: { children: ReactNode }) {
         },
       })
   );
+
+  useEffect(() => {
+    const onError = (event: Event) => {
+      if (event instanceof ErrorEvent && event.target === window) {
+        recordRuntimeDiagnostic('runtime-error', event.error, {
+          filename: event.filename, line: event.lineno, column: event.colno,
+        });
+      } else if (event.target instanceof HTMLScriptElement && event.target.src) {
+        recordAssetDiagnostic(event.target.src);
+      }
+    };
+    const onRejection = (event: PromiseRejectionEvent) => recordRuntimeDiagnostic('promise-error', event.reason);
+    window.addEventListener('error', onError, true);
+    window.addEventListener('unhandledrejection', onRejection);
+    window.addEventListener('online', resumeDiagnosticUploads);
+    resumeDiagnosticUploads();
+    return () => {
+      window.removeEventListener('error', onError, true);
+      window.removeEventListener('unhandledrejection', onRejection);
+      window.removeEventListener('online', resumeDiagnosticUploads);
+    };
+  }, []);
 
   // store 配置了 skipHydration：等挂载后再读 localStorage，
   // 保证 hydration 阶段客户端与服务端渲染结果一致。
@@ -54,6 +78,8 @@ export function Providers({ children }: { children: ReactNode }) {
         <ToastProvider>
           <AuthProvider>
             <GlobalDownloadManager />
+            <GlobalClientDownload />
+            <ClientUpdateBanner />
             {/* 账号云同步 + 追更后台检查：登录后常驻，不渲染任何 UI */}
             <CloudSyncBridge />
             {children}

@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>LibreTV 游戏模块体检与重构方案报告</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+    color: var(--foreground, #0f172a);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap {
+    width: 100%;
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 4px 0 24px;
+  }
+
+  /* 顶部摘要卡片 */
+  .header-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  .subtitle {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--muted-foreground, #64748b);
+  }
+  .badge-date {
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border, #e2e8f0);
+    background: var(--card, #f8fafc);
+    color: var(--muted-foreground, #64748b);
+    white-space: nowrap;
+  }
+
+  /* KPI 四宫格 */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  @media (max-width: 620px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .kpi {
+    background: var(--card, #f8fafc);
+    border: 1px solid var(--border, #e2e8f0);
+    border-radius: var(--radius, 10px);
+    padding: 12px 14px;
+  }
+  .kpi-label {
+    font-size: 12px;
+    color: var(--muted-foreground, #64748b);
+  }
+  .kpi-val {
+    font-size: 22px;
+    font-weight: 700;
+    margin-top: 2px;
+  }
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--muted-foreground, #64748b);
+    margin-top: 2px;
+  }
+  .c-ok { color: var(--success, #16a34a); }
+  .c-warn { color: var(--warning, #d97706); }
+  .c-bad { color: var(--destructive, #dc2626); }
+  .c-info { color: var(--info, #2563eb); }
+
+  /* 评分对比图（固定高度） */
+  .panel {
+    background: var(--card, #f8fafc);
+    border: 1px solid var(--border, #e2e8f0);
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .panel-title {
+    margin: 0 0 10px;
+    font-size: 14px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--muted-foreground, #64748b);
+  }
+  .dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+  .chart-list {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+  .chart-row {
+    display: grid;
+    grid-template-columns: 110px 1fr 44px 72px;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+  }
+  @media (max-width: 520px) {
+    .chart-row { grid-template-columns: 88px 1fr 34px 60px; font-size: 11px; }
+  }
+  .bar-track {
+    height: 10px;
+    border-radius: 999px;
+    background: var(--secondary, #e2e8f0);
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+  }
+  .tier-pill {
+    font-size: 10px;
+    text-align: center;
+    padding: 2px 6px;
+    border-radius: 999px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .t-keep { background: var(--accent-surface, rgba(22,163,74,.14)); color: var(--success, #15803d); }
+  .t-p0 { background: var(--destructive-surface, rgba(220,38,38,.14)); color: var(--destructive, #b91c1c); }
+  .t-p1 { background: var(--warning-surface, rgba(217,119,6,.15)); color: var(--warning, #b45309); }
+  .t-p2 { background: var(--secondary, rgba(37,99,235,.12)); color: var(--info, #1d4ed8); }
+
+  /* 筛选 Tabs */
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .tab-btn {
+    border: 1px solid var(--border, #cbd5e1);
+    background: var(--card, #ffffff);
+    color: var(--foreground, #0f172a);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all .15s ease;
+  }
+  .tab-btn:hover {
+    border-color: var(--primary, #ea580c);
+  }
+  .tab-btn.active {
+    background: var(--primary, #ea580c);
+    border-color: var(--primary, #ea580c);
+    color: var(--primary-foreground, #ffffff);
+  }
+
+  /* 问题 -> 解决方案 卡片 */
+  .cards {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .gcard {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e2e8f0);
+    border-radius: var(--radius, 10px);
+    padding: 14px 16px;
+  }
+  .gcard.hidden { display: none; }
+  .ghead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border, #e2e8f0);
+  }
+  .gtitle {
+    font-size: 15px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .gmeta {
+    font-size: 11px;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    color: var(--muted-foreground, #64748b);
+  }
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 640px) {
+    .two-col { grid-template-columns: 1fr; }
+  }
+  .box {
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    border: 1px solid var(--border, #e2e8f0);
+  }
+  .box-prob {
+    background: var(--destructive-surface, rgba(220,38,38,.06));
+  }
+  .box-fix {
+    background: var(--accent-surface, rgba(22,163,74,.07));
+  }
+  .box h4 {
+    margin: 0 0 6px;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
+  .box-prob h4 { color: var(--destructive, #dc2626); }
+  .box-fix h4 { color: var(--success, #15803d); }
+  .box ul {
+    margin: 0;
+    padding-left: 16px;
+  }
+  .box li {
+    margin-bottom: 4px;
+  }
+  .box li:last-child { margin-bottom: 0; }
+
+  .gfoot {
+    margin-top: 9px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--muted-foreground, #64748b);
+  }
+  .chip {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--secondary, #f1f5f9);
+    color: var(--foreground, #334155);
+    font-size: 11px;
+    font-family: var(--font-mono, ui-monospace, monospace);
+  }
+
+  /* 路线图表格 */
+  .table-wrap {
+    overflow-x: auto;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  th, td {
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border, #e2e8f0);
+    vertical-align: top;
+  }
+  th {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #64748b);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  code {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11.5px;
+    background: var(--code-background, rgba(148,163,184,.16));
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header-row">
+    <div>
+      <h1 class="title">LibreTV 游戏模块体检与重构方案报告</h1>
+      <p class="subtitle">基于当前代码逐款审查（13 款游戏 + 游戏大厅底座），按「具体问题 → 根因定位 → 落地修复方案」逐项拆解</p>
+    </div>
+    <span class="badge-date">审查基线：fix/carrier-login-auto-bind · 2026-12-25</span>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-label">现存游戏总数</div>
+      <div class="kpi-val">13 款</div>
+      <div class="kpi-sub">12 可玩 + 1 占位空壳</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">体验达标（保留）</div>
+      <div class="kpi-val c-ok">2 款</div>
+      <div class="kpi-sub">豆公主 · 云顶自走棋</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">需重点重制 / 精修</div>
+      <div class="kpi-val c-warn">9 款</div>
+      <div class="kpi-sub">缺动画、AI弱、缺核心玩法</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">建议清理 / 收起</div>
+      <div class="kpi-val c-bad">2 款</div>
+      <div class="kpi-sub">地铁跑酷空壳 · 奶娃灰盒</div>
+    </div>
+  </div>
+
+  <!-- 可视化评分图 -->
+  <div class="panel">
+    <div class="panel-title">
+      <span>各游戏实际完成度横向对比（满分 100）</span>
+      <div class="legend">
+        <span><i class="dot" style="background:var(--success,#16a34a)"></i>达标保留</span>
+        <span><i class="dot" style="background:var(--warning,#d97706)"></i>重点重制</span>
+        <span><i class="dot" style="background:var(--info,#2563eb)"></i>算法/手感升级</span>
+        <span><i class="dot" style="background:var(--destructive,#dc2626)"></i>下架或折叠</span>
+      </div>
+    </div>
+    <div class="chart-list">
+      <div class="chart-row"><span>👸 豆公主</span><div class="bar-track"><div class="bar-fill" style="width:90%;background:var(--success,#16a34a)"></div></div><strong>90</strong><span class="tier-pill t-keep">标杆保留</span></div>
+      <div class="chart-row"><span>♟️ 云顶自走棋</span><div class="bar-track"><div class="bar-fill" style="width:88%;background:var(--success,#16a34a)"></div></div><strong>88</strong><span class="tier-pill t-keep">标杆保留</span></div>
+      <div class="chart-row"><span>🗡️ 江湖风云录</span><div class="bar-track"><div class="bar-fill" style="width:68%;background:var(--info,#2563eb)"></div></div><strong>68</strong><span class="tier-pill t-p2">减负拆分</span></div>
+      <div class="chart-row"><span>⚔️ 三国杀</span><div class="bar-track"><div class="bar-fill" style="width:58%;background:var(--warning,#d97706)"></div></div><strong>58</strong><span class="tier-pill t-p1">牌桌重构</span></div>
+      <div class="chart-row"><span>🥕 保卫萝卜</span><div class="bar-track"><div class="bar-fill" style="width:52%;background:var(--warning,#d97706)"></div></div><strong>52</strong><span class="tier-pill t-p1">核心重制</span></div>
+      <div class="chart-row"><span>🀄 中国象棋</span><div class="bar-track"><div class="bar-fill" style="width:50%;background:var(--info,#2563eb)"></div></div><strong>50</strong><span class="tier-pill t-p2">AI+残局</span></div>
+      <div class="chart-row"><span>⚫ 五子棋</span><div class="bar-track"><div class="bar-fill" style="width:48%;background:var(--info,#2563eb)"></div></div><strong>48</strong><span class="tier-pill t-p2">AI+手感</span></div>
+      <div class="chart-row"><span>♟️ 国际象棋</span><div class="bar-track"><div class="bar-fill" style="width:45%;background:var(--info,#2563eb)"></div></div><strong>45</strong><span class="tier-pill t-p2">规则+AI</span></div>
+      <div class="chart-row"><span>💣 扫雷</span><div class="bar-track"><div class="bar-fill" style="width:44%;background:var(--info,#2563eb)"></div></div><strong>44</strong><span class="tier-pill t-p2">触控优化</span></div>
+      <div class="chart-row"><span>🍎 开心消消乐</span><div class="bar-track"><div class="bar-fill" style="width:36%;background:var(--warning,#d97706)"></div></div><strong>36</strong><span class="tier-pill t-p1">引擎重写</span></div>
+      <div class="chart-row"><span>🐲 奶龙快跑</span><div class="bar-track"><div class="bar-fill" style="width:32%;background:var(--warning,#d97706)"></div></div><strong>32</strong><span class="tier-pill t-p1">玩法扩充</span></div>
+      <div class="chart-row"><span>🍼 奶娃闯关</span><div class="bar-track"><div class="bar-fill" style="width:28%;background:var(--destructive,#dc2626)"></div></div><strong>28</strong><span class="tier-pill t-p0">灰盒收起</span></div>
+      <div class="chart-row"><span>🚇 地铁跑酷</span><div class="bar-track"><div class="bar-fill" style="width:5%;background:var(--destructive,#dc2626)"></div></div><strong>0</strong><span class="tier-pill t-p0">立即下架</span></div>
+    </div>
+  </div>
+
+  <!-- 筛选按钮 -->
+  <div class="tabs" id="filterTabs">
+    <button class="tab-btn active" data-filter="all">全部问题（12 项）</button>
+    <button class="tab-btn" data-filter="p0">P0 立即清理 / 底座（3）</button>
+    <button class="tab-btn" data-filter="p1">P1 核心重制（4）</button>
+    <button class="tab-btn" data-filter="p2">P2 精修提质（5）</button>
+  </div>
+
+  <!-- 逐项 问题 -> 解决方案 -->
+  <div class="cards" id="cardsList">
+    <!-- 1. 游戏大厅底座 -->
+    <div class="gcard" data-group="p0">
+      <div class="ghead">
+        <div class="gtitle">🏛️ 游戏大厅与公共底座 <span class="tier-pill t-p0">P0 优先</span></div>
+        <span class="gmeta">src/app/game/game-client.tsx (1830 行)</span>
+      </div>
+      <div class="two-col">
+        <div class="box box-prob">
+          <h4>存在问题</h4>
+          <ul>
+            <li><strong>空壳与假内容拉低信任感</strong>：地铁跑酷标 <code>coming</code> 根本玩不了；非江湖游戏的“礼包领取”没有实际奖励字段，点完无效果；评分与人气数字全写死。</li>
+            <li><strong>缺少统一沉浸外壳</strong>：除云顶自走棋和豆公主外，其余游戏挤在说明文案下方，没有全屏按钮、没有统一音效静音开关。</li>
+            <li><strong>本地成绩换设备就丢</strong>：最高分仅存在 <code>localStorage</code>，未接入站内已有 <code>/api/sync</code>。</li>
+          </ul>
+        </div>
+        <div class="box box-fix">
+          <h4>对应解决方案</h4>
+          <ul>
+            <li><strong>剔除假内容</strong>：移除 <code>subway</code> 占位项与无效礼包，改展示真实「最近游玩」与「本地/云端最高分」。</li>
+            <li><strong>新增 <code>GameStage</code> 公共壳子</strong>：提供统一「全屏游玩 / 音效开关 / 重开 / 手机横竖屏适配」工具条，自动隐藏多余大段文字。</li>
+            <li><strong>新增 <code>src/lib/game-sfx.ts</code> + 云同步</strong>：用 Web Audio 合成通用点击/消除/落子/胜利/失败音效（0 外部素材体积），并将最高分与通关数写入现有 <code>/api/sync</code>。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="gfoot"><span>预期收益：所有游戏即刻拥有统一沉浸感与账号跨设备存档</span><span class="chip">预计改动：大厅 + 公共工具库</span></div>
+    </div>
+
+    <!-- 2. 地铁跑酷 & 奶娃闯关 -->
+    <div class="gcard" data-group="p0">
+      <div class="ghead">
+        <div class="gtitle">🚇 地铁跑酷 &amp; 🍼 奶娃闯关 <span class="tier-pill t-p0">P0 清理</span></div>
+        <span class="gmeta">game-client.tsx · src/games/naiwa/*</span>
+      </div>
+      <div class="two-col">
+        <div class="box box-prob">
+          <h4>存在问题</h4>
+          <ul>
+            <li><strong>地铁跑酷</strong>：只有静态封面和“下一轮迭代”提示，点击无游戏可玩。</li>
+            <li><strong>奶娃闯关</strong>：简介直写“灰盒原型”，画面全是几何色块占位，缺乏美术贴图、音效和完整通关反馈，普通用户点进会误以为页面坏了。</li>
+          </ul>
+        </div>
+        <div class="box box-fix">
+          <h4>对应解决方案</h4>
+          <ul>
+            <li><strong>地铁跑酷</strong>：直接从主列表移除；如需跑酷品类，集中打磨好「奶龙快跑」或后续直接上三轨 Canvas 成品再上架。</li>
+            <li><strong>奶娃闯关</strong>：从主大厅下架或折叠进「实验室/原型」折叠区（不占首页推荐位），等换上像素/矢量精灵图、关卡 Boss 与受击反馈后再转正。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="gfoot"><span>预期收益：立刻消除“半成品/空壳”第一印象，大厅整体观感跳升一档</span><span class="chip">预计改动：配置清理即可生效</span></div>
+    </div>
+
+    <!-- 3. 开心消消乐 -->
+    <div class="gcard" data-group="p1">
+      <div class="ghead">
+        <div class="gtitle">🍎 开心消消乐 <span class="tier-pill t-p1">P1 重点重制</span></div>
+        <span class="gmeta">src/components/match3.tsx (269 行)</span>
+      </div>
+      <div class="two-col">
+        <div class="box box-prob">
+          <h4>存在问题</h4>
+          <ul>
+            <li><strong>无动画纯瞬移</strong>：<code>resolveCascade()</code> 同步 <code>while</code> 循环一次把连锁全算完，棋子瞬间替换，完全没有下落和消除爽感。</li>
+            <li><strong>缺三消核心深度</strong>：没有 4 连直线特效、L/T 炸弹、5 连彩虹魔力鸟，也没有双特效交换清屏。</li>
+            <li><strong>体验断点</strong>：无死局检测/自动洗牌、无操作提示、无音效，只有单调的 90 秒倒计时。</li>
+          </ul>
+        </div>
+        <div class="box box-fix">
+          <h4>对应解决方案</h4>
+          <ul>
+            <li><strong>改为 Canvas 60fps 状态机</strong>：拆分 <code>swapping → clearing → falling → refilling</code> 阶段，补齐缓动交换回弹、重力弹跳下落、粒子爆裂与连击震屏。</li>
+            <li><strong>补齐特殊方块体系</strong>：4 连生成横/竖闪电、L/T 生成 3×3 炸弹、5 连生成全屏魔力鸟，支持任意两个特殊块互换触发超级连锁。</li>
+            <li><strong>双模式 + 爽感反馈</strong>：提供「闯关模式（限步破冰/收集）」+「90秒竞速」；加入 5 秒无操作高亮提示、死局自动洗牌，以及按 Combo 升调的 Web Audio 音效。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="gfoot"><span>预期收益：从“极简课堂作业”升级到接近商业 H5 消消乐手感</span><span class="chip">建议重写：Canvas 独立引擎</span></div>
+    </div>
+
+    <!-- 4. 保卫萝卜 -->
+    <div class="gcard" data-group="p1">
+      <div class="ghead">
+        <div class="gtitle">🥕 保卫萝卜 <span class="tier-pill t-p1">P1 重点重制</span></div>
+        <span class="gmeta">src/components/carrot.tsx (810 行)</span>
+      </div>
+      <div class="two-col">
+        <div class="box box-prob">
+          <h4>存在问题</h4>
+          <ul>
+            <li><strong>丢失保卫萝卜灵魂玩法</strong>：地图空荡荡，没有可攻击的树桩/石块/宝箱障碍物（拆障碍爆金币和隐藏塔是原版最大乐趣）。</li>
+            <li><strong>内容单薄</strong>：只有 1 张折线地图、3 种 emoji 塔、10 波固定怪，打完就没了。</li>
+            <li><strong>操作不便</strong>：缺少 2 倍速、暂停布阵、卖塔退款预览，怪物和炮塔辨识度低且无音效。</li>
+          </ul>
+        </div>
+        <div class="box box-fix">
+          <h4>对应解决方案</h4>
+          <ul>
+            <li><strong>加入可拆除道具系统</strong>：空地随机/预设布置草丛、钱袋、宝箱，玩家点击道具可让附近炮塔优先集火，打爆给金币或直接掉免费 2 级塔。</li>
+            <li><strong>3 套主题关卡 + 5 种炮塔</strong>：草地 / 沙漠 / 雪地 3 张不同路径图（各 15~20 波）；扩展至 瓶子、太阳花、冰冻星（强减速）、风扇（穿透）、跟踪导弹 5 种矢量绘制炮塔。</li>
+            <li><strong>战斗控制 &amp; 视听</strong>：增加 <code>1x / 2x</code> 加速、暂停建造、攻击射程半透明圆环、萝卜扣血哭脸表情与受击/升级/爆金币音效。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="gfoot"><span>预期收益：耐玩度从 2 分钟提升到 30+ 分钟，手机与电脑都极顺手</span><span class="chip">建议升级：多关卡 + 道具系统</span></div>
+    </div>
+
+    <!-- 5. 三国杀 -->
+    <div class="gcard" data-group="p1">
+      <div class="ghead">
+        <div class="gtitle">⚔️ 三国杀（简化版） <span class="tier-pill t-p1">P1 牌桌重构</span></div>
+        <span class="gmeta">src/components/sanguosha.tsx (1075 行) + src/lib/sanguosha/*</span>
+      </div>
+      <div class="two-col">
+        <div class="box box-prob">
+          <h4>存在问题</h4>
+          <ul>
+            <li><strong>画布过小且交互别扭</strong>：440×440 小圆桌硬塞 5 人头像/血量/装备，手机端点目标极易点错。</li>
+            <li><strong>缺乏卡牌表现力</strong>：手牌是纯文字块，出【杀】【闪】【决斗】【南蛮】没有飞牌轨迹、伤害飘字和阶段提示，玩家经常看不清 AI 刚干了什么。</li>
+            <li><strong>节奏偏拖沓</strong>：AI 回合不能加速，也没有托管开关。</li>
+          </ul>
+        </div>
+        <div class="box box-fix">
+          <h4>对应解决方案</h4>
+          <ul>
+            <li><strong>保留引擎，重构响应式牌桌 UI</strong>：改用自适应 HTML/SVG 牌桌布局（上方 4 名 AI 角色卡，中间公共弃牌/出牌动效区，底部扇形大牌面手牌）。</li>
+            <li><strong>补齐视觉与战报</strong>：为基本牌/锦囊/装备设计花色+边框+图标，出牌时播放从出牌人飞向目标的动画与掉血红闪/回血绿字。</li>
+            <li><strong>节奏优化</strong>：新增「1x / 2x AI 出牌速度」「出牌合法目标高亮」「一键托管」，手机端支持点牌浮起再点头像确认。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="gfoot"><span>预期收益：已有完整规则引擎的投入彻底释放，牌局观感接近手游</span><span class="chip">复用引擎 · 重做 UI 层</span></div>
+    </div>
+
+    <!-- 6. 奶龙快跑 -->
+    <div class="gcard" data-group="p1">
+      <div class="ghead">
+        <div class="gtitle">🐲 奶龙快跑 <span class="tier-pill t-p1">P1 玩法扩充</span></div>
+        <span class="gmeta">src/components/runner.tsx (299 行)</span>
+      </div>
+      <div class="two-col">
+        <div class="box box-prob">
+          <h4>存在问题</h4>
+          <ul>
+            <li><strong>机制过于单一</strong>：仅有单段跳跃躲障碍，20 秒后进入机械重复，缺少成长感和爽点。</li>
+            <li><strong>美术与反馈干瘪</strong>：白底线框风、没有多层视差背景、无金币/磁铁/护盾道具，碰撞盒按矩形直判显得“空气撞死”。</li>
+          </ul>
+        </div>
+        <div class="box box-fix">
+          <h4>对应解决方案</h4>
+          <ul>
+            <li><strong>动作与手感升级</strong>：新增「二段跳 + 下蹲滑行（躲低空飞鸟）+ 缩小 20% 宽容碰撞盒」，手机端支持左半屏滑行 / 右半屏跳跃（或上下滑动手势）。</li>
+            <li><strong>道具与节奏曲线</strong>：加入金币链、护盾（抵消 1 次碰撞）、磁铁、冲刺无敌星，以及每 500 米切换「晴天 → 黄昏 → 星空」视差背景与提速提示。</li>
+            <li><strong>或者直接替换为爆款替代品</strong>：若不想继续做横版 Dino，可直接升级为 3D 感三轨跑酷或替换为高魔性《合成大西瓜》/《肉鸽割草》。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="gfoot"><span>预期收益：从 15 秒尝鲜变成“再来一局刷高分”的休闲神器</span><span class="chip">可重制或替换为爆款品类</span></div>
+    </div>
+
+    <!-- 7. 中国象棋 -->
+    <div class="gcard" data-group="p2">
+      <div class="ghead">
+        <div class="gtitle">🀄 中国象棋 <span class="tier-pill t-p2">P2 精修</span></div>
+        <span class="gmeta">src/components/xiangqi.tsx (422 行)</span>
+      </div>
+      <div class="two-col">
+        <div class="box box-prob">
+          <h4>存在问题</h4>
+          <ul>
+            <li><strong>AI 棋力太弱</strong>：仅 2 层 Alpha-Beta 且只有纯子力价值，没有位置估值表（不懂车占肋道、马卧槽、炮镇中路），很容易乱走送子。</li>
+            <li><strong>缺对局辅助</strong>：无难度切换、无悔棋、无走法提示、无残局玩法，纯文字棋盘缺乏木质棋感与落子/将军音效。</li>
+          </ul>
+        </div>
+        <div class="box box-fix">
+          <h4>对应解决方案</h4>
+          <ul>
+            <li><strong>升级 AI 评估 + 3 档难度</strong>：加入经典象棋 Piece-Square Table（位置分表）+ 吃子排序（MVV-LVA）+ 异步 Web Worker 跑 3~4 层搜索，不卡界面。</li>
+            <li><strong>补齐功能与残局模式</strong>：增加悔棋、AI 走法推荐、上一手起止高亮、木纹棋盘 + 3D 立体棋子样式 + 落子/吃/将军音效，内置 15 关经典残局（如七星聚会简化、双车错等）。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="gfoot"><span>预期收益：真正能让棋类玩家认真下一盘的精品象棋</span><span class="chip">算法 + UI 质感双升级</span></div>
+    </div>
+
+    <!-- 8. 国际象棋 -->
+    <div class="gcard" data-group="p2">
+      <div class="ghead">
+        <div class="gtitle">♟️ 国际象棋 <span class="tier-pill t-p2">P2 精修</span></div>
+        <span class="gmeta">src/components/chess.tsx (376 行)</span>
+      </div>
+      <div class="two-col">
+        <div class="box box-prob">
+          <h4>存在问题</h4>
+          <ul>
+            <li><strong>规则残缺</strong>：代码注释明确缺失「王车易位」「吃过路兵」「兵升变选子（强制升后）」「三次重复和棋」。</li>
+            <li><strong>AI 与交互简陋</strong>：同象棋一样是 2 层浅搜索，Unicode 符号在不同系统字体大小不一，无悔棋、无坐标标注、无音效。</li>
+          </ul>
+        </div>
+        <div class="box box-fix">
+          <h4>对应解决方案</h4>
+          <ul>
+            <li><strong>补全标准国际象棋规则</strong>：实现长/短易位、吃过路兵、升变四选一弹窗（后/车/象/马），或直接引入轻量开源引擎 <code>chess.js</code> 保证规则 100% 严谨。</li>
+            <li><strong>统一矢量 SVG 棋子 + 3 档 AI</strong>：替换系统 Unicode 字符为统一高清 SVG 棋子，增加位置分表 + 3 层搜索（或按需加载轻量 Stockfish WASM），配齐悔棋与棋谱记录。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="gfoot"><span>预期收益：消除规则缺失和不同手机字体错位问题</span><span class="chip">规则补全 + SVG 棋子</span></div>
+    </div>
+
+    <!-- 9. 五子棋 -->
+    <div class="gcard" data-group="p2">
+      <div class="ghead">
+        <div class="gtitle">⚫ 五子棋 <span class="tier-pill t-p2">P2 精修</span></div>
+        <span class="gmeta">src/components/gomoku.tsx (329 行)</span>
+      </div>
+      <div class="two-col">
+        <div class="box box-prob">
+          <h4>存在问题</h4>
+          <ul>
+            <li><strong>单步贪心 AI 容易被“双活三”秒杀</strong>：<code>scoreMove()</code> 只看当前 1 步，不会提前预判两步后的必胜杀棋，也未识别跳活三（如 <code>● ● _ ●</code>）。</li>
+            <li><strong>手机端易误点</strong>：15×15 棋盘在 375px 手机屏上格子仅 ~22px，没有“二次确认落子”或放大准星，经常点歪。</li>
+          </ul>
+        </div>
+        <div class="box box-fix">
+          <h4>对应解决方案</h4>
+          <ul>
+            <li><strong>升级模式匹配 + 2~4 步 VCF 算杀</strong>：补齐跳活三/跳冲四评分，加入基于候选邻域的 2~3 层极小极大搜索，区分「休闲 / 进阶 / 大师」三档。</li>
+            <li><strong>优化落子体验</strong>：手机端支持「点选预览落点 → 再点确认」开关；增加星位/天元标点、落子清脆木声、胜负五连高亮连线与手数编号切换。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="gfoot"><span>预期收益：AI 从“随便赢”变为有来有回，手机端不再点偏</span><span class="chip">启发式 + 触控防误触</span></div>
+    </div>
+
+    <!-- 10. 扫雷 -->
+    <div class="gcard" data-group="p2">
+      <div class="ghead">
+        <div class="gtitle">💣 扫雷 <span class="tier-pill t-p2">P2 精修</span></div>
+        <span class="gmeta">src/components/minesweeper.tsx (269 行)</span>
+      </div>
+      <div class="two-col">
+        <div class="box box-prob">
+          <h4>存在问题</h4>
+          <ul>
+            <li><strong>缺少老玩家必备的“双击快开（Chording）”</strong>：周围旗子插满后点数字不能自动展开周围安全格，节奏很慢。</li>
+            <li><strong>移动端操作不顺手</strong>：困难 16×30 横向很宽，单靠长按插旗慢且容易和滚动冲突；没有各难度最佳通关耗时榜。</li>
+          </ul>
+        </div>
+        <div class="box box-fix">
+          <h4>对应解决方案</h4>
+          <ul>
+            <li><strong>补齐 Chording 快开</strong>：点击已翻开的数字格时，若周围旗数等于该数字，自动翻开其余未插旗邻居。</li>
+            <li><strong>移动端双模式切换 + 缩放</strong>：底部放醒目的「⛏️ 挖雷 / 🚩 插旗」一键切换按钮，支持困难模式横向流畅拖拽与最佳纪录（云同步）。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="gfoot"><span>预期收益：改动极小但扫雷老玩家体验立竿见影</span><span class="chip">轻量高效精修</span></div>
+    </div>
+
+    <!-- 11. 江湖风云录 -->
+    <div class="gcard" data-group="p2">
+      <div class="ghead">
+        <div class="gtitle">🗡️ 江湖风云录 <span class="tier-pill t-p2">P2 减负拆分</span></div>
+        <span class="gmeta">src/components/jianghu.tsx (5100 行 / 245KB) + public/game/videos (~42MB)</span>
+      </div>
+      <div class="two-col">
+        <div class="box box-prob">
+          <h4>存在问题</h4>
+          <ul>
+            <li><strong>单文件过胖 &amp; 信息过载</strong>：主组件 5100 行，一进游戏经脉/锻造/藏宝/天牢/伴侣/门派/悬赏全堆在界面上，新手不知道先点什么。</li>
+            <li><strong>资源体积偏大</strong>：<code>public/game/videos/</code> 下 5 个宣传 MP4 合计约 42MB，拖慢仓库与镜像打包体积。</li>
+            <li><strong>存档与全站脱节</strong>：仅存在本地 <code>jianghu.save.v1</code>，换浏览器需手动导出/导入 JSON。</li>
+          </ul>
+        </div>
+        <div class="box box-fix">
+          <h4>对应解决方案</h4>
+          <ul>
+            <li><strong>渐进式解锁 UI</strong>：按章节逐步解锁功能 Tab（第 1 章只露剧情+战斗+背包，第 2 章解锁门派/经脉，第 3 章开锻造/藏宝/天牢），降低新手认知压力。</li>
+            <li><strong>组件拆分 + 云存档打通</strong>：按面板拆分为独立懒加载子组件，把 <code>jianghu.save.v1</code> 接入现有 <code>/api/sync</code>，登录自动漫游存档。</li>
+            <li><strong>媒体瘦身</strong>：宣传视频按需懒加载或压缩/转码，避免进入大厅就预载大文件。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="gfoot"><span>预期收益：保留其丰富内容深度，同时显著提升新手留存与维护效率</span><span class="chip">UI 渐进引导 + 云存档</span></div>
+    </div>
+
+    <!-- 12. 可选新增爆款替代 -->
+    <div class="gcard" data-group="p0">
+      <div class="ghead">
+        <div class="gtitle">🔥 可选：引入 2~3 款高魔性自托管爆款 <span class="tier-pill t-p0">高性价比提质</span></div>
+        <span class="gmeta">参考云顶自走棋架构：public/game/*.html 或独立 Canvas 组件</span>
+      </div>
+      <div class="two-col">
+        <div class="box box-prob">
+          <h4>为什么值得换血</h4>
+          <ul>
+            <li>单纯修补 10 个普通小游戏耗时很长，而用户在看电影间隙真正想点开的，是<strong>10 秒上手、3 分钟上头、手机电脑通杀</strong>的强反馈游戏。</li>
+            <li>站内已经验证过「云顶自走棋（独立全屏 Canvas）」模式非常成功，可直接复制这套高完成度范式。</li>
+          </ul>
+        </div>
+        <div class="box box-fix">
+          <h4>推荐新增 / 替换清单</h4>
+          <ul>
+            <li><strong>《合成大西瓜》</strong>：真实圆球物理碰撞 + 合成弹跳粒子 + 音阶音效，手机单手即可玩。</li>
+            <li><strong>《肉鸽割草（幸存者）》</strong>：自动攻击 + 满屏经验宝石 + 升级三选一武器进化 + Boss 战，极易上瘾。</li>
+            <li><strong>《俄罗斯方块 Pro》</strong>：7-Bag 算法 + 落点幽灵投影 + Hold 暂存 + T-Spin + 消行连击特效。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="gfoot"><span>预期收益：和「豆公主」「云顶自走棋」共同组成 5 款王牌主力矩阵</span><span class="chip">零外链依赖 · 全自托管</span></div>
+    </div>
+  </div>
+
+  <!-- 推荐执行顺序路线图 -->
+  <div class="panel" style="margin-top:16px;margin-bottom:0;">
+    <div class="panel-title"><span>推荐分阶段落地顺序（低风险、见效最快）</span></div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>阶段</th>
+            <th>执行内容</th>
+            <th>涉及文件</th>
+            <th>用户体感变化</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>第一阶段</strong><br/>立竿见影</td>
+            <td>下架地铁跑酷空壳、收起奶娃灰盒、清理无效假礼包；上线公共全屏壳子 + Web Audio 音效库 + 最高分云同步</td>
+            <td><code>game-client.tsx</code><br/><code>game-sfx.ts</code> (新增)</td>
+            <td>大厅瞬间清爽，不再点到残次/空壳页；全站游戏可全屏、有音效、存云端</td>
+          </tr>
+          <tr>
+            <td><strong>第二阶段</strong><br/>王牌重制</td>
+            <td>重制「开心消消乐 Pro」（动画+4/5连特效）与「保卫萝卜 Pro」（拆障碍爆金币+3关5塔+2倍速）</td>
+            <td><code>match3.tsx</code><br/><code>carrot.tsx</code></td>
+            <td>除豆公主/自走棋外，立刻多出 2 款高完成度主力休闲游戏</td>
+          </tr>
+          <tr>
+            <td><strong>第三阶段</strong><br/>精修或换血</td>
+            <td>二选一或并行：① 重构三国杀牌桌 + 升级象棋/五子棋 AI 与残局；② 新增合成大西瓜 / 肉鸽割草</td>
+            <td><code>sanguosha.tsx</code> / <code>xiangqi.tsx</code><br/>或新游戏独立模块</td>
+            <td>整个 <code>/game</code> 板块全部达到统一高水准，无明显短板</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var tabs = document.querySelectorAll('#filterTabs .tab-btn');
+    var cards = document.querySelectorAll('#cardsList .gcard');
+    tabs.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        tabs.forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        var f = btn.getAttribute('data-filter');
+        cards.forEach(function (c) {
+          if (f === 'all' || c.getAttribute('data-group') === f) {
+            c.classList.remove('hidden');
+          } else {
+            c.classList.add('hidden');
+          }
+        });
+      });
+    });
+  })();
+</script>
+</body>
+</html>

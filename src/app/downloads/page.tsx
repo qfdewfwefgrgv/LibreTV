@@ -1,11 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
 import { Icon } from '@/components/icon';
+import { BookmarkLibrary } from '@/components/bookmark-library';
+import { WatchlistLibrary } from '@/components/watchlist-library';
 import { SmartImage } from '@/components/smart-image';
 import { EmptyState, LoadingState } from '@/components/states';
 import { useAuth } from '@/components/auth';
@@ -24,14 +27,34 @@ import {
   type DownloadEpisode,
   type DownloadedFileMeta,
 } from '@/lib/db';
-import { downloadAccountId, groupDownloadedFiles } from '@/lib/download-storage';
+import {
+  downloadAccountId,
+  findAdjacentOfflineEpisode,
+  getOfflineLibraryPlayback,
+  groupDownloadedFiles,
+  readOfflineSeriesFile,
+  rememberOfflineSeriesFile,
+} from '@/lib/download-storage';
 import {
   checkFavoriteUpdates,
   describeFavoriteUpdates,
-  useFavoriteUpdateCount,
 } from '@/lib/favorite-updates';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { buildWatchUrl, cn, formatRelativeTime, formatTime } from '@/lib/utils';
+import { formatRemarks } from '@/lib/remarks';
+import {
+  RECOMMEND_MIN_PERCENT,
+  categoryFromText,
+  recordWatchProgressSignal,
+} from '@/lib/watch-cats';
+import {
+  OFFLINE_PROGRESS_EVENT,
+  calcWatchPercent,
+  offlineResumePosition,
+  readOfflineFileProgress,
+  writeOfflineFileProgress,
+} from '@/lib/watch-progress';
+import { recordMemory } from '@/lib/user-memory';
 
 /**
  * /downloads 「我的片库」：把散落各处的本机数据收拢到一页——
@@ -41,12 +64,14 @@ import { buildWatchUrl, cn, formatRelativeTime, formatTime } from '@/lib/utils';
  * 与既有口径一致：下载 / 收藏 / 历史属账号数据，未登录不展示内容只给登录入口。
  */
 
-type TabKey = 'files' | 'favorites' | 'history';
+type TabKey = 'files' | 'favorites' | 'history' | 'bookmarks' | 'watchlist';
 
-const TABS: { key: TabKey; label: string; icon: 'download' | 'film' | 'clock' }[] = [
+const TABS: { key: TabKey; label: string; icon: 'download' | 'film' | 'clock' | 'book' }[] = [
   { key: 'files', label: '已下载', icon: 'download' },
   { key: 'favorites', label: '收藏', icon: 'film' },
   { key: 'history', label: '观看历史', icon: 'clock' },
+  { key: 'bookmarks', label: '片段书签', icon: 'book' },
+  { key: 'watchlist', label: '稍后再看', icon: 'clock' },
 ];
 
 function formatBytes(bytes: number): string {
@@ -56,27 +81,21 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
-/** 已下载影片的本地续播位（键：文件 id，仅本机） */
-const FILE_POS_PREFIX = 'libretv-file-pos-';
-function readFilePos(id: string): number {
-  try {
-    return parseFloat(localStorage.getItem(FILE_POS_PREFIX + id) || '0') || 0;
-  } catch {
-    return 0;
-  }
-}
-function writeFilePos(id: string, position: number): void {
-  try {
-    localStorage.setItem(FILE_POS_PREFIX + id, String(Math.floor(position)));
-  } catch {
-    /* 隐私模式忽略 */
-  }
+export default function DownloadsPage() {
+  return (
+    <Suspense fallback={null}>
+      <DownloadsContent />
+    </Suspense>
+  );
 }
 
-export default function DownloadsPage() {
+function DownloadsContent() {
   const { checked, verified, user, openLogin } = useAuth();
   const ownerId = downloadAccountId(verified, user);
-  const [tab, setTab] = useState<TabKey>('files');
+  const watchlistLink = useSearchParams().get('tab') === 'watchlist';
+  const [tabOverride, setTab] = useState<TabKey | null>(null);
+  const selectedTab = tabOverride ?? (watchlistLink ? 'watchlist' : 'files');
+  const tab = (selectedTab === 'bookmarks' || selectedTab === 'watchlist') && !ownerId ? 'files' : selectedTab;
 
   const favorites = useLiveQuery(() => db.favorites.orderBy('addedAt').reverse().toArray(), []);
   const history = useLiveQuery(() => db.history.orderBy('timestamp').reverse().limit(100).toArray(), []);
@@ -104,9 +123,9 @@ export default function DownloadsPage() {
             <div
               role="tablist"
               aria-label="片库分区"
-              className="flex items-center gap-1 rounded-xl border border-line bg-card p-1 mb-4"
+              className="flex flex-wrap items-center gap-1 rounded-xl border border-line bg-card p-1 mb-4"
             >
-              {TABS.map((t) => {
+              {TABS.filter((t) => (t.key !== 'bookmarks' && t.key !== 'watchlist') || ownerId).map((t) => {
                 const active = tab === t.key;
                 return (
                   <button
@@ -120,7 +139,7 @@ export default function DownloadsPage() {
                       active ? 'bg-chip text-accent font-medium' : 'text-muted hover:text-content'
                     )}
                   >
-                    <Icon name={t.icon} className="h-4 w-4 shrink-0" />
+                    <Icon name={t.icon} className="hidden h-4 w-4 shrink-0 sm:block" />
                     <span className="whitespace-nowrap">{t.label}</span>
                   </button>
                 );
@@ -137,6 +156,8 @@ export default function DownloadsPage() {
             )}
             {tab === 'favorites' && <FavoritesTab favorites={favorites} />}
             {tab === 'history' && <HistoryTab history={history} />}
+            {tab === 'bookmarks' && ownerId && <BookmarkLibrary key={ownerId} ownerId={ownerId} />}
+            {tab === 'watchlist' && ownerId && <WatchlistLibrary key={ownerId} ownerId={ownerId} />}
           </>
         )}
       </main>
@@ -147,31 +168,60 @@ export default function DownloadsPage() {
 
 // —— 已下载 ——
 
-type PlayingFile = { id: string; url: string; title: string; episode?: DownloadEpisode };
-
-function seriesResumeKey(ownerId: string, seriesId: string) {
-  return `libretv-offline-series-${JSON.stringify([ownerId, seriesId])}`;
-}
-
-function lastSeriesFile(ownerId: string, seriesId: string) {
-  try {
-    return localStorage.getItem(seriesResumeKey(ownerId, seriesId));
-  } catch {
-    return null;
-  }
-}
+type PlayingFile = { id: string; url: string; title: string; filename: string; mime: string; episode?: DownloadEpisode };
 
 function FilesTab({ ownerId }: { ownerId: string }) {
   const { toast } = useToast();
+  const searchParams = useSearchParams();
+  const playId = searchParams.get('play') || '';
   const files = useLiveQuery(() => listDownloadedFilesMeta(ownerId), [ownerId]);
   const autoplayNext = useAppStore((store) => store.autoplayNext);
   useHideCornerActions(Boolean(files && files.length > 0));
   const [playing, setPlaying] = useState<PlayingFile | null>(null);
+  const [query, setQuery] = useState('');
+  const [playingProgress, setPlayingProgress] = useState<{ position: number; duration: number; percent: number }>({
+    position: 0,
+    duration: 0,
+    percent: 0,
+  });
+  const [, setProgressTick] = useState(0);
   const activeFile = useRef<PlayingFile | null>(null);
   const playRequest = useRef(0);
+  const handledPlayIdRef = useRef('');
   const mounted = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastSavedRef = useRef(0);
+
+  useEffect(() => {
+    const onProgress = () => setProgressTick((n) => n + 1);
+    window.addEventListener(OFFLINE_PROGRESS_EVENT, onProgress);
+    return () => window.removeEventListener(OFFLINE_PROGRESS_EVENT, onProgress);
+  }, []);
+
+  const syncOfflineSignal = useCallback((file: PlayingFile, position: number, duration: number) => {
+    const saved = writeOfflineFileProgress(file.id, position, duration);
+    setPlayingProgress({ position: saved.position, duration: saved.duration, percent: saved.percent });
+    const cat = categoryFromText(undefined, file.episode?.title ?? file.title) ?? (file.episode ? 'tv' : 'movie');
+    if (saved.percent >= RECOMMEND_MIN_PERCENT) {
+      recordWatchProgressSignal({
+        id: `offline:${file.id}`,
+        title: file.episode?.title ?? file.title,
+        category: cat,
+        percent: saved.percent,
+      });
+    }
+    if (saved.percent >= 5) {
+      recordMemory({
+        id: `watch:offline:${file.episode?.id ?? file.id}`,
+        kind: 'watch',
+        title: file.episode?.title ?? file.title,
+        detail: `${file.episode ? `离线第 ${file.episode.index + 1} 集 · ` : '离线片库 · '}已看 ${saved.percent}%`,
+        href: `/downloads?play=${encodeURIComponent(file.id)}`,
+        percent: saved.percent,
+        incrementCount: false,
+      });
+    }
+  }, []);
 
   const releaseFile = useCallback(() => {
     const current = activeFile.current;
@@ -180,15 +230,22 @@ function FilesTab({ ownerId }: { ownerId: string }) {
     const video = videoRef.current;
     if (video) {
       video.pause();
-      if (video.currentTime > 5) writeFilePos(current.id, video.currentTime);
+      if (video.currentTime > 3) {
+        syncOfflineSignal(current, video.currentTime, Number.isFinite(video.duration) ? video.duration : 0);
+      }
     }
     URL.revokeObjectURL(current.url);
-  }, []);
+  }, [syncOfflineSignal]);
 
   const closePlayer = () => {
     playRequest.current += 1;
     releaseFile();
     setPlaying(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('play=')) {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete('play');
+      window.history.replaceState(null, '', nextUrl.pathname + nextUrl.search);
+    }
   };
 
   useLayoutEffect(() => {
@@ -199,6 +256,39 @@ function FilesTab({ ownerId }: { ownerId: string }) {
       releaseFile();
     };
   }, [releaseFile]);
+
+  useEffect(() => {
+    if (!playId || !files?.length) return;
+    if (handledPlayIdRef.current === playId) return;
+    const target = files.find((file) => file.id === playId);
+    if (target) {
+      handledPlayIdRef.current = playId;
+      void onPlay(target);
+    }
+    // 只在首次带 ?play= 参数进入时自动开播一次，关闭后不再重复弹出播放框
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playId, files]);
+
+  useEffect(() => {
+    if (!playing || !videoRef.current) return;
+    const isTs = /\.ts$/i.test(playing.filename) || playing.mime === 'video/mp2t';
+    if (!isTs) return;
+    let player: { destroy: () => void } | null = null;
+    let cancelled = false;
+    void import('mpegts.js').then((mod) => {
+      const mpegts = mod.default;
+      if (cancelled || !videoRef.current || !mpegts.isSupported()) return;
+      const next = mpegts.createPlayer({ type: 'mpegts', url: playing.url, isLive: false });
+      next.attachMediaElement(videoRef.current);
+      next.load();
+      void next.play();
+      player = next;
+    });
+    return () => {
+      cancelled = true;
+      player?.destroy();
+    };
+  }, [playing]);
 
   if (!files) return <LoadingState />;
 
@@ -228,8 +318,17 @@ function FilesTab({ ownerId }: { ownerId: string }) {
       if (!blob) throw new Error('文件缺失或不完整，请重新下载');
       releaseFile();
       lastSavedRef.current = 0;
-      const file = { id: f.id, url: URL.createObjectURL(blob), title: f.title, episode: f.episode };
+      const file = {
+        id: f.id,
+        url: URL.createObjectURL(blob),
+        title: f.title,
+        filename: f.filename,
+        mime: f.mime,
+        episode: f.episode,
+      };
       activeFile.current = file;
+      const saved = readOfflineFileProgress(f.id);
+      setPlayingProgress({ position: saved.position, duration: saved.duration, percent: saved.percent });
       setPlaying(file);
     } catch {
       if (playRequest.current === request) toast('无法读取影片，请检查文件或重新下载', 'error');
@@ -276,39 +375,56 @@ function FilesTab({ ownerId }: { ownerId: string }) {
   };
 
   const groups = groupDownloadedFiles(files);
+  const search = query.trim().toLowerCase();
+  const visibleGroups = groups.filter((group) => !search || group.title.toLowerCase().includes(search)
+    || group.files.some((file) => file.title.toLowerCase().includes(search) || file.filename.toLowerCase().includes(search)));
   const episode = playing?.episode;
-  const nextEpisode = episode
-    ? files.find((file) => file.episode?.id === episode.id && file.episode.index === episode.index + 1)
-    : undefined;
+  const previousEpisode = episode ? findAdjacentOfflineEpisode(files, episode, -1) : undefined;
+  const nextEpisode = episode ? findAdjacentOfflineEpisode(files, episode, 1) : undefined;
 
-  const renderFile = (file: DownloadedFileMeta, insideSeries = false) => (
-    <li key={file.id} className={insideSeries ? 'border-t border-line px-3 py-2.5' : 'card p-3'}>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm text-content">
-            {insideSeries && file.episode ? `第 ${file.episode.index + 1} 集` : file.title}
-          </p>
-          <p className="mt-0.5 text-xs text-faint">{formatBytes(file.bytes)} · {new Date(file.createdAt).toLocaleString()}</p>
+  const renderFile = (file: DownloadedFileMeta, insideSeries = false) => {
+    const prog = readOfflineFileProgress(file.id);
+    return (
+      <li key={file.id} className={insideSeries ? 'border-t border-line px-3 py-2.5' : 'card p-3'}>
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm text-content">
+              {insideSeries && file.episode ? `第 ${file.episode.index + 1} 集` : file.title}
+            </p>
+            <p className="mt-0.5 text-xs text-faint">
+              {formatBytes(file.bytes)} · {new Date(file.createdAt).toLocaleString()}
+              {prog.percent > 0 && (
+                <span className="ml-1.5 text-accent font-medium">
+                  · {prog.percent >= 100 ? '已看完 100%' : `已看 ${prog.percent}%`}
+                </span>
+              )}
+            </p>
+            {prog.percent > 0 && (
+              <div className="mt-1.5 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-chip">
+                <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${prog.percent}%` }} />
+              </div>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button type="button" className="rounded bg-accent/15 px-2.5 py-1.5 text-xs font-medium text-accent" onClick={() => void onPlay(file)}>
+              {prog.percent >= 100 ? '重看' : prog.position > 5 ? '续播' : '播放'}
+            </button>
+            <button type="button" className="rounded bg-chip px-2.5 py-1.5 text-xs text-content" onClick={() => void onExport(file)}>
+              导出
+            </button>
+            <button
+              type="button"
+              aria-label={`删除 ${file.title}`}
+              className="rounded bg-chip p-1.5 text-muted transition-colors hover:text-danger"
+              onClick={() => void onDelete(file)}
+            >
+              <Icon name="trash" className="h-4 w-4" />
+            </button>
+          </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <button type="button" className="rounded bg-accent/15 px-2.5 py-1.5 text-xs font-medium text-accent" onClick={() => void onPlay(file)}>
-            播放
-          </button>
-          <button type="button" className="rounded bg-chip px-2.5 py-1.5 text-xs text-content" onClick={() => void onExport(file)}>
-            导出
-          </button>
-          <button
-            type="button"
-            aria-label={`删除 ${file.title}`}
-            className="rounded bg-chip p-1.5 text-muted transition-colors hover:text-danger"
-            onClick={() => void onDelete(file)}
-          >
-            <Icon name="trash" className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-    </li>
-  );
+      </li>
+    );
+  };
 
   return (
     <div className="space-y-3">
@@ -321,26 +437,43 @@ function FilesTab({ ownerId }: { ownerId: string }) {
           className="shrink-0 rounded bg-chip px-2 py-1 text-xs text-danger transition-colors hover:bg-hover"
           onClick={() => void onClear()}
         >
-          清空
+          清空片库
         </button>
       </div>
 
+      <input
+        type="search"
+        className="w-full rounded-md border border-line bg-surface px-3 py-2 text-sm text-content"
+        aria-label="搜索已下载影片"
+        placeholder="搜索片名或文件名"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      {visibleGroups.length === 0 && (
+        <EmptyState icon="download" title="没有匹配的影片" description="试试其他片名或文件名。" />
+      )}
       <ul className="space-y-2">
-        {groups.map((group) => {
+        {visibleGroups.map((group) => {
           const first = group.files[0];
           if (!first.episode) return renderFile(first);
-          const savedId = lastSeriesFile(ownerId, first.episode.id);
-          const resume = group.files.find((file) => file.id === savedId);
+          const selected = getOfflineLibraryPlayback(group.files, readOfflineSeriesFile(ownerId, first.episode.id));
+          if (!selected) return null;
+          const { file, progress, episodeCount, completedEpisodes } = selected;
+          const episodeNumber = (file.episode?.index ?? 0) + 1;
+          const action = progress.percent >= 100 ? '从头重看'
+            : progress.position > 5 ? `续播第 ${episodeNumber} 集` : `播放第 ${episodeNumber} 集`;
           return (
             <li key={group.key} className="card overflow-hidden">
               <div className="flex items-center justify-between gap-3 px-3 pt-3">
                 <p className="min-w-0 truncate text-sm font-medium text-content">{group.title}</p>
-                <button type="button" className="btn-primary btn-sm shrink-0" onClick={() => void onPlay(resume ?? first)}>
-                  {resume ? '继续观看' : '播放'}
+                <button type="button" className="btn-primary btn-sm shrink-0" onClick={() => void onPlay(file)}>
+                  {action}
                 </button>
               </div>
               <details>
-                <summary className="cursor-pointer px-3 pb-3 pt-1.5 text-xs text-muted">已下载 {group.files.length} 集</summary>
+                <summary className="cursor-pointer px-3 pb-3 pt-1.5 text-xs text-muted">
+                  已下载 {episodeCount} 集{completedEpisodes > 0 && ` · 已看完 ${completedEpisodes} 集`}
+                </summary>
                 <ul>{group.files.map((file) => renderFile(file, true))}</ul>
               </details>
             </li>
@@ -367,29 +500,78 @@ function FilesTab({ ownerId }: { ownerId: string }) {
             <video
               key={playing.url}
               ref={videoRef}
-              src={playing.url}
+              src={/\.ts$/i.test(playing.filename) || playing.mime === 'video/mp2t' ? undefined : playing.url}
               controls
               autoPlay
               playsInline
               onError={() => toast('设备暂时无法播放此文件，可导出后用本机播放器打开', 'error')}
               className="max-h-[75vh] w-full rounded-lg bg-black"
               onLoadedMetadata={(e) => {
+                if (activeFile.current?.url !== playing.url) return;
                 const v = e.currentTarget;
-                const pos = readFilePos(playing.id);
-                if (pos > 5 && Number.isFinite(v.duration) && pos < v.duration - 3) v.currentTime = pos;
+                const dur = Number.isFinite(v.duration) ? v.duration : 0;
+                const pos = offlineResumePosition(readOfflineFileProgress(playing.id), dur);
+                if (pos > 0) v.currentTime = pos;
+                if (dur > 0) {
+                  setPlayingProgress({ position: v.currentTime, duration: dur, percent: calcWatchPercent(v.currentTime, dur) });
+                }
                 if (playing.episode) {
-                  try { localStorage.setItem(seriesResumeKey(ownerId, playing.episode.id), playing.id); } catch { /* 隐私模式 */ }
+                  rememberOfflineSeriesFile(ownerId, playing.episode.id, playing.id);
                 }
               }}
-              onEnded={() => { if (autoplayNext && nextEpisode) void onPlay(nextEpisode); }}
+              onPause={(e) => {
+                const v = e.currentTarget;
+                if (activeFile.current?.url === playing.url && v.currentTime > 3 && Number.isFinite(v.duration)) {
+                  syncOfflineSignal(playing, v.currentTime, v.duration);
+                }
+              }}
+              onEnded={(e) => {
+                if (activeFile.current?.url !== playing.url) return;
+                const dur = Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : playingProgress.duration;
+                syncOfflineSignal(playing, dur || 1, dur || 1);
+                if (autoplayNext && nextEpisode) void onPlay(nextEpisode);
+              }}
               onTimeUpdate={(e) => {
-                const t = e.currentTarget.currentTime;
-                if (t > 5 && t - lastSavedRef.current >= 5) {
+                if (activeFile.current?.url !== playing.url) return;
+                const v = e.currentTarget;
+                const t = v.currentTime;
+                const dur = Number.isFinite(v.duration) ? v.duration : 0;
+                if (t > 3 && Math.abs(t - lastSavedRef.current) >= 4) {
                   lastSavedRef.current = t;
-                  writeFilePos(playing.id, t);
+                  syncOfflineSignal(playing, t, dur);
                 }
               }}
             />
+            {(previousEpisode || nextEpisode) && (
+              <div className="mt-2 flex justify-between gap-2">
+                <button type="button" className="btn-ghost btn-sm text-white" disabled={!previousEpisode}
+                  onClick={() => { if (previousEpisode) void onPlay(previousEpisode); }}>
+                  上一集
+                </button>
+                <button type="button" className="btn-ghost btn-sm text-white" disabled={!nextEpisode}
+                  onClick={() => { if (nextEpisode) void onPlay(nextEpisode); }}>
+                  下一集
+                </button>
+              </div>
+            )}
+            {playingProgress.duration > 0 && (
+              <div className="mt-2 rounded-lg bg-white/10 px-3 py-2 text-xs text-white/90">
+                <div className="flex items-center justify-between gap-2">
+                  <span>
+                    已观看 <strong className="text-accent">{playingProgress.percent}%</strong>
+                    <span className="ml-2 text-white/60">
+                      {formatTime(playingProgress.position)} / {formatTime(playingProgress.duration)}
+                    </span>
+                  </span>
+                  {playingProgress.percent >= RECOMMEND_MIN_PERCENT && (
+                    <span className="text-[11px] text-white/70">已同步至「猜你喜欢」推荐</span>
+                  )}
+                </div>
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/20">
+                  <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${playingProgress.percent}%` }} />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -402,8 +584,8 @@ function FilesTab({ ownerId }: { ownerId: string }) {
 /** 追更角标文案：完结剧显示「已完结」，连载剧显示「更新至 N 集」 */
 function favoriteUpdateBadge(item: import('@/lib/db').FavoriteEntry): string {
   const count = Math.max(item.latestEpisodes ?? 0, item.totalEpisodes ?? 0);
-  const remarks = item.latestRemarks || '';
-  if (/全|完结|完結/.test(remarks)) return `已完结 · 共 ${count} 集`;
+  const remarks = formatRemarks(item.latestRemarks) || '';
+  if (remarks === '已完结' || /^全\d+集$/.test(remarks)) return `已完结 · 共 ${count} 集`;
   return `有更新 · 更新至 ${count} 集`;
 }
 
@@ -413,8 +595,8 @@ function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEnt
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const customAPIs = useAppStore((s) => s.customAPIs);
   const envSources = useAppStore((s) => s.envSources);
-  const updateCount = useFavoriteUpdateCount();
   const [checking, setChecking] = useState(false);
+  const [onlyUpdates, setOnlyUpdates] = useState(false);
 
   // 进入收藏页自动检查一轮（每个收藏 6 小时 TTL 内不重复打源站）
   useEffect(() => {
@@ -435,11 +617,14 @@ function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEnt
     try {
       const s = await checkFavoriteUpdates({ force: true });
       if (s.updated.length > 0) {
-        toast(describeFavoriteUpdates(s.updated), 'success', { duration: 5000 });
+        const failed = s.failed > 0 ? `，另有 ${s.failed} 部暂时无法检查` : '';
+        toast(`${describeFavoriteUpdates(s.updated)}${failed}`, 'success', { duration: 5000 });
       } else if (s.checked === 0 && s.failed > 0) {
         toast('检查失败：点播源暂时无法访问', 'error');
+      } else if (s.failed > 0) {
+        toast(`已检查 ${s.checked} 部，未发现新集。另有 ${s.failed} 部暂时无法检查`, 'warning');
       } else {
-        toast(s.checked > 0 ? '已检查，暂无新集' : '没有可检查的收藏', 'info');
+        toast(s.checked > 0 ? `已检查 ${s.checked} 部，暂无新集` : '没有可检查的收藏', 'info');
       }
     } catch {
       toast('检查更新失败，请稍后重试', 'error');
@@ -460,28 +645,34 @@ function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEnt
   }
 
   const lastCheckedAt = favorites.reduce((max, f) => Math.max(max, f.lastCheckedAt ?? 0), 0);
+  const updatedFavorites = favorites.filter((favorite) => favorite.hasUpdate);
+  const visibleFavorites = onlyUpdates ? updatedFavorites : favorites;
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-faint">
           共 {favorites.length} 部
-          {updateCount > 0 ? ` · ${updateCount} 部有更新` : ''}
+          {updatedFavorites.length > 0 ? ` · ${updatedFavorites.length} 部有更新` : ''}
           {lastCheckedAt > 0 ? ` · 上次检查 ${formatRelativeTime(lastCheckedAt)}` : ''}
         </p>
-        <button
-          type="button"
-          className="btn-ghost btn-sm shrink-0"
-          disabled={checking}
-          onClick={() => void runCheck()}
-        >
-          {checking ? '检查中…' : '检查更新'}
-        </button>
+        <div className="flex flex-wrap gap-1">
+          <button type="button" className={cn('btn-ghost btn-sm', onlyUpdates && 'text-accent')}
+            aria-pressed={onlyUpdates} onClick={() => setOnlyUpdates((value) => !value)}>
+            只看有更新
+          </button>
+          <button type="button" className="btn-ghost btn-sm" disabled={checking} onClick={() => void runCheck()}>
+            {checking ? '检查中…' : '检查更新'}
+          </button>
+        </div>
       </div>
 
+      {visibleFavorites.length === 0 && (
+        <EmptyState icon="film" title="暂无待追更的收藏" description="可以检查更新，或切回全部收藏。" />
+      )}
       <ul className="space-y-2">
-        {favorites.map((item) => {
-          const source = resolveSource({ customAPIs, envSources }, item.sourceKey);
+        {visibleFavorites.map((item) => {
+          const source = resolveSource({ customAPIs, envSources }, item.sourceKey, { url: item.sourceUrl });
           const href = buildWatchUrl({
             sourceKey: item.sourceKey,
             vodId: item.vodId,
@@ -491,10 +682,12 @@ function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEnt
             detail: source?.detail,
           });
           const latestCount = Math.max(item.latestEpisodes ?? 0, item.totalEpisodes ?? 0);
-          const latestHref = buildWatchUrl({
+          const latestIndex = Math.max(0, latestCount - 1);
+          const firstNew = Math.min(latestIndex, Math.max(0, item.firstNewEpisodeIndex ?? latestIndex));
+          const nextHref = buildWatchUrl({
             sourceKey: item.sourceKey,
             vodId: item.vodId,
-            index: Math.max(0, latestCount - 1),
+            index: firstNew,
             title: item.title,
             sourceUrl: source?.url,
             detail: source?.detail,
@@ -516,19 +709,19 @@ function FavoritesTab({ favorites }: { favorites: import('@/lib/db').FavoriteEnt
                       <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent">
                         {favoriteUpdateBadge(item)}
                       </span>
-                      <Link href={latestHref} className="font-medium text-accent hover:underline">
-                        看新集
+                      <Link href={nextHref} className="font-medium text-accent hover:underline">
+                        追更第 {firstNew + 1} 集
                       </Link>
                       <button
                         type="button"
                         className="text-faint transition-colors hover:text-content"
                         onClick={() => {
                           void dismissFavoriteUpdate(item.sourceKey, item.vodId).then(() =>
-                            toast(`已将《${item.title}》标为已看`, 'info')
+                            toast(`已标记《${item.title}》的更新为已读`, 'info')
                           );
                         }}
                       >
-                        标为已看
+                        标为已读
                       </button>
                     </p>
                   )}
@@ -605,9 +798,9 @@ function HistoryTab({ history }: { history: import('@/lib/db').HistoryEntry[] | 
           sourceUrl: source?.url,
           detail: source?.detail,
         });
-        const hasPercent =
-          item.playbackPosition > 10 && item.duration > 0 && item.playbackPosition < item.duration * 0.95;
-        const percent = hasPercent ? Math.round((item.playbackPosition / item.duration) * 100) : 0;
+        const percent = calcWatchPercent(item.playbackPosition, item.duration);
+        const hasPercent = item.duration > 0 && percent > 0;
+        const canResume = hasPercent && percent < 100;
         return (
           <li key={`${item.sourceKey}_${item.vodId}`} className="group relative">
             <Link
@@ -623,16 +816,20 @@ function HistoryTab({ history }: { history: import('@/lib/db').HistoryEntry[] | 
                   <p className="truncate text-sm font-medium text-content">{item.title}</p>
                   <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-faint">
                     {item.totalEpisodes > 1 && <span>第 {item.episodeIndex + 1}/{item.totalEpisodes} 集</span>}
-                    {hasPercent && <span>· 看到 {formatTime(item.playbackPosition)}</span>}
+                    {hasPercent && (
+                      <span className="text-accent font-medium">
+                        · {percent >= 100 ? '已看完 100%' : `已看 ${percent}%`}（{formatTime(item.playbackPosition)}）
+                      </span>
+                    )}
                     <span>· {formatRelativeTime(item.timestamp)}</span>
                   </p>
                   {hasPercent && (
-                    <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-hover">
+                    <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-hover">
                       <div className="h-full rounded-full bg-accent" style={{ width: `${percent}%` }} />
                     </div>
                   )}
                 </div>
-                {hasPercent && <span className="shrink-0 text-xs text-accent">续播</span>}
+                {canResume && <span className="shrink-0 text-xs text-accent">续播</span>}
               </div>
             </Link>
             <button

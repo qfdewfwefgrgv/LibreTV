@@ -25,7 +25,7 @@ async function create(provider: 'wechat' | 'qq', headers?: HeadersInit) {
       body: JSON.stringify({ provider }),
     })
   );
-  const data = (await res.json()) as { ticket?: string; url?: string; image?: string; error?: string };
+  const data = (await res.json()) as { ticket?: string; pollSecret?: string; url?: string; image?: string; error?: string };
   return { status: res.status, data };
 }
 
@@ -41,7 +41,18 @@ describe('站内扫码登录', () => {
     expect(created.data.image?.startsWith('data:image/svg+xml')).toBe(true);
     expect(created.data.url).toContain(`/login/scan?ticket=${created.data.ticket}`);
 
-    const waiting = await GET(new Request(`http://localhost/api/auth/scan?ticket=${created.data.ticket}`));
+    const qq = await create('qq');
+    expect(qq.status).toBe(200);
+    expect(qq.data.url).toContain(`/login/qq-scan?ticket=${qq.data.ticket}`);
+    expect(qq.data.url).not.toContain(qq.data.pollSecret || 'missing-secret');
+
+    expect(created.data.url).not.toContain(created.data.pollSecret || 'missing-secret');
+    const stolen = await GET(new Request(`http://localhost/api/auth/scan?ticket=${created.data.ticket}`));
+    expect(stolen.status).toBe(403);
+
+    const waiting = await GET(
+      new Request(`http://localhost/api/auth/scan?ticket=${created.data.ticket}&poll=${created.data.pollSecret}`)
+    );
     expect(((await waiting.json()) as { status: string }).status).toBe('pending');
 
     const denied = await confirm(
@@ -64,14 +75,18 @@ describe('站内扫码登录', () => {
     );
     expect(ok.status).toBe(200);
 
-    const done = await GET(new Request(`http://localhost/api/auth/scan?ticket=${created.data.ticket}`));
+    const done = await GET(
+      new Request(`http://localhost/api/auth/scan?ticket=${created.data.ticket}&poll=${created.data.pollSecret}`)
+    );
     const body = (await done.json()) as { status: string; user?: { username: string } };
     expect(done.status).toBe(200);
     expect(body.status).toBe('confirmed');
     expect(body.user?.username).toBe('scanner');
     expect(done.cookies.get(SESSION_COOKIE)?.value).toBeTruthy();
 
-    const again = await GET(new Request(`http://localhost/api/auth/scan?ticket=${created.data.ticket}`));
-    expect(((await again.json()) as { status: string }).status).toBe('expired');
+    const again = await GET(
+      new Request(`http://localhost/api/auth/scan?ticket=${created.data.ticket}&poll=${created.data.pollSecret}`)
+    );
+    expect(again.status).toBe(403);
   });
 });

@@ -13,9 +13,11 @@ services:
     # 账号数据持久化：邮箱、手机号、密码分表写入 /app/data/accounts.sqlite，重建容器不丢
     volumes:
       - libretv-data:/app/data
+      # 客户端安装包：放到宿主机 ./client-dist，容器内只读提供下载
+      - ./client-dist:/app/client-dist:ro
     environment:
-      - 'DEFAULT_SOURCES=[{"name":"百度资源","url":"https://api.apibdzy.com/api.php/provide/vod"},{"name":"极速资源","url":"https://jszyapi.com/api.php/provide/vod"},{"name":"红牛资源","url":"https://www.hongniuzy2.com/api.php/provide/vod"},{"name":"量子资源","url":"https://cj.lziapi.com/api.php/provide/vod/"},{"name":"光速资源","url":"https://api.guangsuapi.com/api.php/provide/vod"},{"name":"无尽资源","url":"https://api.wujinapi.me/api.php/provide/vod"},{"name":"非凡资源","url":"https://api.ffzyapi.com/api.php/provide/vod"}]'
-      - 'DEFAULT_LIVE_SOURCES=[{"name":"精选频道（20）","url":"https://www.dianying.online/live/cn-verified.m3u"},{"name":"本地影院轮播（9）","url":"https://www.dianying.online/live/local-cinema.m3u"},{"name":"个人直播（1）","url":"https://www.dianying.online/live/personal.m3u"}]'
+      - 'DEFAULT_SOURCES=[{"name":"百度资源","url":"https://api.apibdzy.com/api.php/provide/vod"},{"name":"红牛资源","url":"https://www.hongniuzy2.com/api.php/provide/vod"},{"name":"光速资源","url":"https://api.guangsuapi.com/api.php/provide/vod"},{"name":"虎牙资源","url":"https://www.huyaapi.com/api.php/provide/vod"},{"name":"淘片资源","url":"https://taopianapi.com/cjapi/mc10/vod/json.html"},{"name":"奇艺资源","url":"https://www.iqiyizyapi.com/api.php/provide/vod"},{"name":"火狐资源","url":"https://hhzyapi.com/api.php/provide/vod"},{"name":"金鹰资源","url":"https://jinyingzy.com/api.php/provide/vod"},{"name":"U酷资源","url":"https://api.ukuapi88.com/api.php/provide/vod"}]'
+      - 'DEFAULT_LIVE_SOURCES=[{"name":"精选频道（16）","url":"https://www.dianying.online/live/cn-verified.m3u"},{"name":"本地影院轮播（6）","url":"https://www.dianying.online/live/local-cinema.m3u"}]'
       - 'DEFAULT_SUBSCRIPTIONS=["https://www.dianying.online/sources.json"]'
       # 必填：访问密码（在 .env 中设置，缺失时 compose 启动即报错提醒）
       - PASSWORD=${PASSWORD:?请在 .env 中设置 PASSWORD}
@@ -53,6 +55,14 @@ services:
       - WECHAT_APP_SECRET=${WECHAT_APP_SECRET:-}
       - QQ_APP_ID=${QQ_APP_ID:-}
       - QQ_APP_KEY=${QQ_APP_KEY:-}
+      - OAUTH_REDIRECT_BASE=${OAUTH_REDIRECT_BASE:-}
+      - CLIENT_DIST_DIR=/app/client-dist
+      # 首页「我的影库」：指向本机 CMS。容器访问宿主机服务时用 host.docker.internal 或内网地址。
+      - LOCAL_LIBRARY_URL=${LOCAL_LIBRARY_URL:-}
+      - TIANDITU_TK=${TIANDITU_TK:-}
+      - CESIUM_ION_TOKEN=${CESIUM_ION_TOKEN:-}
+      - MAP_HTTP_PROXY=${MAP_HTTP_PROXY:-}
+      - SOURCE_ALLOW_PRIVATE=${SOURCE_ALLOW_PRIVATE:-}
       - ALIYUN_ONE_TAP_ORIGIN=${ALIYUN_ONE_TAP_ORIGIN:-}
       - ALIYUN_ONE_TAP_SCENE_CODE=${ALIYUN_ONE_TAP_SCENE_CODE:-}
       - ALIYUN_ONE_TAP_ACCESS_KEY_ID=${ALIYUN_ONE_TAP_ACCESS_KEY_ID:-}
@@ -92,9 +102,9 @@ services:
       - TENCENT_SMS_REGION=${TENCENT_SMS_REGION:-ap-guangzhou}
       # 双变量短信模板（验证码 + 分钟）才填，例如 5；单变量模板留空
       - TENCENT_SMS_TEMPLATE_MINUTES=${TENCENT_SMS_TEMPLATE_MINUTES:-}
-      # 内置管理员，默认 admin / admin；上线后建议显式改掉密码
+      # 内置管理员。生产环境必须在 .env 里显式设置 ADMIN_PASSWORD，不再回落到弱口令。
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
-      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
 
 volumes:
   libretv-data:

@@ -132,7 +132,7 @@ export function Drawer({
   if (!mounted) return null;
 
   return (
-    <div className="fixed inset-0 z-50">
+    <div className="fixed inset-0 z-[120]">
       <div
         className={cn(
           'absolute inset-0 bg-black/60 transition-opacity duration-200',

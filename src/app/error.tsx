@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect } from 'react';
 import { ErrorState } from '@/components/states';
+import { recordRuntimeDiagnostic } from '@/lib/diagnostic-log';
 
 /**
  * 路由段级错误边界：捕获页面渲染/数据异常，避免落到 Next 默认英文白屏。
@@ -16,7 +17,7 @@ export default function ErrorPage({
   reset: () => void;
 }) {
   useEffect(() => {
-    console.error('[LibreTV] 页面渲染异常:', error);
+    recordRuntimeDiagnostic('page-render', error, { digest: error.digest });
   }, [error]);
 
   return (
@@ -34,6 +35,8 @@ export default function ErrorPage({
           <Link href="/" className="hover:text-accent">
             返回首页
           </Link>
+          {' · '}
+          <Link href="/diagnostics" className="hover:text-accent">查看诊断日志</Link>
         </p>
       </footer>
     </div>

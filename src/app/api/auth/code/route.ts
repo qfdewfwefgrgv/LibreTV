@@ -1,4 +1,7 @@
 import { NextResponse } from 'next/server';
+import { checkBucketRateLimit } from '@/lib/auth';
+import { enforceDosGuard } from '@/lib/dos-guard';
+import { clientIp, isCrossSiteWrite } from '@/lib/session-attach';
 import {
   cancelOtp,
   channelConfigured,
@@ -98,6 +101,17 @@ function maskEmail(email: string): string {
 }
 
 export async function POST(req: Request) {
+  if (isCrossSiteWrite(req)) {
+    return NextResponse.json({ success: false, error: '拒绝跨站请求' }, { status: 403 });
+  }
+  const dosDenied = enforceDosGuard(req, 'auth');
+  if (dosDenied) return dosDenied;
+  if (!checkBucketRateLimit(`otp:${clientIp(req)}`, 10, 10 * 60 * 1000)) {
+    return NextResponse.json(
+      { success: false, error: '发送验证码过于频繁，请 10 分钟后再试' },
+      { status: 429 }
+    );
+  }
   let body: {
     channel?: OtpChannel;
     target?: string;
@@ -161,8 +175,13 @@ export async function POST(req: Request) {
     cancelOtp(channel, target);
     const hint = providerCode ? PROVIDER_HINTS[providerCode] : undefined;
     const rawMessage = err instanceof Error ? err.message : '验证码发送失败';
-    const message = providerCode === 'LOCAL_QUOTA' ? rawMessage : hint ? hint.text : rawMessage;
-    const status = providerCode === 'LOCAL_QUOTA' ? 429 : (hint?.status ?? 502);
+    const message =
+      providerCode === 'LOCAL_QUOTA'
+        ? rawMessage
+        : hint
+          ? `${hint.text}（${rawMessage}）`
+          : rawMessage;
+    const status = providerCode === 'LOCAL_QUOTA' ? 429 : 502;
     return NextResponse.json(
       { success: false, error: message, providerCode, canFallbackEmail: channel === 'sms' },
       { status }

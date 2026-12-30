@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { isPrivateIP, isValidProxyUrl } from './ssrf';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { checkUpstreamAllowed, isPrivateIP, isValidProxyUrl } from './ssrf';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('isPrivateIP', () => {
   it.each([
@@ -11,6 +16,10 @@ describe('isPrivateIP', () => {
     ['172.32.0.1', false],
     ['169.254.169.254', true],
     ['100.64.0.1', true],
+    ['100.100.100.200', true],
+    ['100.127.255.254', true],
+    ['100.128.0.1', false],
+    ['0.1.2.3', true],
     ['::1', true],
     ['fe80::1', true],
     ['fd00::1', true],
@@ -48,6 +57,7 @@ describe('isValidProxyUrl', () => {
     expect(isValidProxyUrl('http://127.0.0.1/x')).toBe(false);
     expect(isValidProxyUrl('http://192.168.1.1/x')).toBe(false);
     expect(isValidProxyUrl('http://169.254.169.254/latest/meta-data')).toBe(false);
+    expect(isValidProxyUrl('http://100.100.100.200/latest/meta-data/')).toBe(false);
   });
 
   it('拦截带方括号的 IPv6 与 IPv4-mapped 写法', () => {
@@ -66,5 +76,14 @@ describe('isValidProxyUrl', () => {
     expect(isValidProxyUrl('file:///etc/passwd')).toBe(false);
     expect(isValidProxyUrl('ftp://x.com/a')).toBe(false);
     expect(isValidProxyUrl('not a url')).toBe(false);
+  });
+});
+
+describe('checkUpstreamAllowed', () => {
+  it('域名解析失败时拒绝，避免把失败当成公网放行', async () => {
+    const dns = await import('node:dns/promises');
+    vi.spyOn(dns.default, 'lookup').mockRejectedValue(new Error('ENOTFOUND'));
+    const verdict = await checkUpstreamAllowed('https://cdn.example.com/video.m3u8');
+    expect(verdict.ok).toBe(false);
   });
 });

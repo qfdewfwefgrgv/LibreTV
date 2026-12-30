@@ -24,12 +24,12 @@ function toIPv4(ip: string): string | null {
 export function isPrivateIP(ip: string): boolean {
   let v = stripBrackets(ip.trim());
   v = toIPv4(v) ?? v;
-  if (/^(127\.|0\.0\.0\.0$|::1$|::$|fe80:|fc|fd)/i.test(v)) return true;
+  if (/^(127\.|0\.|::1$|::$|fe80:|fc|fd)/i.test(v)) return true;
   if (v.startsWith('10.')) return true;
   if (v.startsWith('192.168.')) return true;
   if (/^172\.(1[6-9]|2\d|3[01])\./.test(v)) return true;
   if (v.startsWith('169.254.')) return true; // 链路本地（含云元数据 169.254.169.254）
-  if (v.startsWith('100.64.')) return true; // CGNAT
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(v)) return true; // CGNAT 100.64.0.0/10（含阿里云元数据 100.100.100.200）
   if (v.startsWith('192.0.0.')) return true; // 协议分配块
   return false;
 }
@@ -62,8 +62,22 @@ export async function isBlockedByDNS(urlString: string): Promise<boolean> {
     const result = await dns.lookup(hostname, { all: true });
     return result.some((r) => isPrivateIP(r.address));
   } catch {
-    return false; // 解析失败不阻断，交给后续请求处理
+    return true; // 解析失败视为不可信，避免失败后被当成公网放行
   }
+}
+
+/** 解析并固定本次请求要用的公网地址，避免校验后再被 DNS 重绑到内网 */
+export async function resolvePublicAddresses(urlString: string): Promise<string[]> {
+  const hostname = stripBrackets(new URL(urlString).hostname);
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || hostname.includes(':')) {
+    if (isPrivateIP(hostname)) throw new Error('目标地址解析到私有/保留网络');
+    return [hostname];
+  }
+  const result = await dns.lookup(hostname, { all: true });
+  if (!result.length || result.some((item) => isPrivateIP(item.address))) {
+    throw new Error('目标地址解析到私有/保留网络');
+  }
+  return result.map((item) => item.address);
 }
 
 export type UpstreamVerdict = { ok: true } | { ok: false; reason: string };

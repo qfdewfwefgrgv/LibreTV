@@ -22,6 +22,7 @@ vi.mock('@/lib/api-guard', () => ({
     state.guardCalls += 1;
     return state.guard ? new NextResponse(JSON.stringify({ error: '未登录' }), { status: 401 }) : null;
   }),
+  jsonError: (message: string, status: number) => NextResponse.json({ error: message }, { status }),
 }));
 
 vi.mock('@/lib/proxy-handlers', () => ({
@@ -69,6 +70,20 @@ describe('GET /api/proxy', () => {
   it('缺 name 时用目标地址的文件名，避免落成无意义的默认名', async () => {
     await hit('&dl=1');
     expect(state.passedOpts).toEqual({ attachment: 'movie.mp4' });
+  });
+
+  it('带 dl 且为访客身份：返回 403，禁止访客用服务器出口批量下载', async () => {
+    process.env.PASSWORD = 'proxy-test-pw';
+    const { SESSION_COOKIE, signSessionFor } = await import('@/lib/auth');
+    const { token } = signSessionFor({ sub: 'guest', username: '访客', role: 'guest' });
+    const { GET } = await import('./route');
+    const res = await GET(
+      new Request(`https://dianying.online/api/proxy?url=${encodeURIComponent(TARGET)}&dl=1`, {
+        headers: { cookie: `${SESSION_COOKIE}=${encodeURIComponent(token)}` },
+      })
+    );
+    expect(res.status).toBe(403);
+    expect(state.passedOpts).toBe('NOT_CALLED');
   });
 
   it('缺 url 参数仍然 400 且不查登录', async () => {

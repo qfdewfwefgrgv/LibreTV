@@ -20,7 +20,8 @@ export type CoverKind =
   | 'carrot'
   | 'autochess'
   | 'jianghu'
-  | 'naiwa';
+  | 'naiwa'
+  | 'survivor';
 
 function Frame({ id, accent, children }: { id: string; accent: string; children: ReactNode }) {
   return (
@@ -400,6 +401,43 @@ const SCENES: Record<CoverKind, (accent: string) => ReactNode> = {
         strokeOpacity="0.6"
         strokeDasharray="4 4"
       />
+    </>
+  ),
+
+  // —— 星火突围：提灯游侠 + 环绕飞剑 + 暗夜余烬 ——
+  survivor: (accent) => (
+    <>
+      <rect y="0" width="320" height="180" fill="#130f18" opacity="0.65" />
+      <circle cx="160" cy="96" r="68" fill={accent} opacity="0.18" />
+      <circle cx="160" cy="96" r="56" fill="none" stroke="#34d399" strokeOpacity="0.45" strokeDasharray="6 8" strokeWidth="1.5" />
+      {/* 环绕飞剑 */}
+      {[30, 150, 270].map((deg) => (
+        <g key={deg} transform={`translate(160 96) rotate(${deg}) translate(56 0) rotate(90)`}>
+          <path d="M0 -13 L4.5 4 L0 8 L-4.5 4 Z" fill="#34d399" />
+          <rect x="-1" y="-10" width="2" height="12" fill="#ecfdf5" />
+        </g>
+      ))}
+      {/* 主角提灯剪影 */}
+      <g transform="translate(160 96)">
+        <ellipse cx="0" cy="18" rx="16" ry="5" fill="#000" opacity="0.5" />
+        <path d="M-14 16 Q0 -8 14 16 Z" fill="#b91c1c" />
+        <circle cx="0" cy="-4" r="9" fill="#fef3c7" />
+        <path d="M-18 -7 L0 -18 L18 -7 Z" fill="#451a03" />
+        <circle cx="15" cy="4" r="5.5" fill="#fbbf24" />
+      </g>
+      {/* 敌群剪影与余烬 */}
+      {[[66, 62], [254, 68], [82, 134], [242, 128]].map(([x, y], i) => (
+        <g key={i} transform={`translate(${x} ${y})`}>
+          <circle r="11" fill="#3b2c44" stroke="#f97316" strokeOpacity="0.4" />
+          <circle cx="-3.5" cy="-1.5" r="1.8" fill="#fde047" />
+          <circle cx="3.5" cy="-1.5" r="1.8" fill="#fde047" />
+        </g>
+      ))}
+      <g fill="#fbbf24" opacity="0.85">
+        <circle cx="118" cy="48" r="2" />
+        <circle cx="212" cy="42" r="2.4" />
+        <circle cx="198" cy="144" r="1.8" />
+      </g>
     </>
   ),
 };

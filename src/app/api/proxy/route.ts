@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { handleProxyRequest } from '@/lib/proxy-handlers';
-import { guardRequest } from '@/lib/api-guard';
+import { guardRequest, jsonError } from '@/lib/api-guard';
+import { guardAntiHotlink } from '@/lib/anti-hotlink';
+import { sessionIdentityFromRequest } from '@/lib/auth';
 
 export const runtime = 'nodejs';
 
@@ -28,6 +30,9 @@ function attachmentName(sp: URLSearchParams, target: string): string {
 }
 
 export async function GET(req: Request) {
+  const hotlinkDenied = guardAntiHotlink(req);
+  if (hotlinkDenied) return hotlinkDenied;
+
   const sp = new URL(req.url).searchParams;
   const targetUrl = sp.get('url');
   if (!targetUrl) return new NextResponse('缺少 url 参数', { status: 400 });
@@ -37,6 +42,10 @@ export async function GET(req: Request) {
   if (asDownload) {
     const denied = guardRequest(req);
     if (denied) return denied;
+    const identity = sessionIdentityFromRequest(req);
+    if (identity?.role === 'guest') {
+      return jsonError('访客身份不支持下载，请登录个人账号', 403);
+    }
   }
   return handleProxyRequest(
     req,

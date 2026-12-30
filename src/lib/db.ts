@@ -1,8 +1,10 @@
 import Dexie, { type EntityTable } from 'dexie';
+import type { WatchlistItem } from './watchlist';
 import type { SourceConfig } from './types';
 // 仅类型引入：store.ts 运行时会引用本模块，反向只取类型不会形成运行时循环
 import type { LiveProbeEntry } from './store';
 import { PERSIST_KEY, flushPendingPersist } from './persist-storage';
+import { makeBookmarkItem, parseLegacyBookmarkKey, type WatchBookmarkGroup, type WatchBookmarkItem } from './watch-bookmarks';
 
 /**
  * IndexedDB 持久化（替代旧版 localStorage 数据库）：
@@ -77,6 +79,8 @@ export interface DownloadTaskEntry {
   title: string;
   episode?: DownloadEpisode;
   variant?: DownloadVariant;
+  /** 批量任务的清晰度偏好，0 表示自动选档。 */
+  preferredHeight?: number;
   estimatedBytes?: number;
   /** 输出格式 */
   format: 'TS' | 'MP4';
@@ -143,7 +147,7 @@ export interface FavoriteEntry {
   vodId: string;
   title: string;
   pic?: string;
-  /** 收藏时所在集（0 基），用于「从第 N 集继续」 */
+  /** 上次打开的集数（0 基），用于「从第 N 集继续」 */
   episodeIndex: number;
   totalEpisodes: number;
   addedAt: number;
@@ -153,6 +157,8 @@ export interface FavoriteEntry {
   latestRemarks?: string;
   /** 是否有新集未看 */
   hasUpdate?: boolean;
+  /** 本轮更新中尚未打开的第一集（0 基）。 */
+  firstNewEpisodeIndex?: number;
   /** 最近一次发现更新的时间 */
   updateDetectedAt?: number;
   /** 最近一次检查更新的时间 */
@@ -181,6 +187,8 @@ export const db = new Dexie('libretv') as Dexie & {
   downloadChunks: EntityTable<DownloadChunkEntry, 'key'>;
   favorites: EntityTable<FavoriteEntry, 'id'>;
   syncTombstones: EntityTable<SyncTombstoneEntry, 'key'>;
+  watchBookmarkItems: EntityTable<WatchBookmarkItem, 'key'>;
+  watchlistItems: EntityTable<WatchlistItem, 'key'>;
 };
 
 db.version(1).stores({
@@ -227,6 +235,26 @@ db.version(7).stores({
 db.version(8).stores({
   downloadedFiles: 'id, createdAt, ownerId',
 });
+db.version(9).stores({
+  watchBookmarks: 'key',
+});
+db.version(10).stores({
+  watchBookmarkItems: 'key, ownerId, episodeKey',
+}).upgrade(async (tx) => {
+  const legacy = tx.table<WatchBookmarkGroup>('watchBookmarks');
+  for (const group of await legacy.toArray()) {
+    const target = parseLegacyBookmarkKey(group.key);
+    if (!target || !Array.isArray(group.bookmarks)) continue;
+    // 旧版无写入时间，迁移记录优先级低于云端已存在的书签和删除记录。
+    await tx.table<WatchBookmarkItem>('watchBookmarkItems').bulkPut(
+      group.bookmarks.map((bookmark) => makeBookmarkItem(target.ownerId, target, bookmark, '', 1, true)),
+    );
+  }
+  await legacy.clear();
+});
+db.version(11).stores({
+  watchlistItems: 'key, ownerId',
+});
 
 /** 本地账号数据变更事件：cloud-sync 监听后防抖推送（db.ts 不反向依赖云同步模块） */
 export const LOCAL_DATA_CHANGED_EVENT = 'libretv:local-data-changed';
@@ -252,41 +280,47 @@ export const MAX_SEARCH_HISTORY = 10;
 
 export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>): Promise<void> {
   const id = `${entry.sourceKey}_${entry.vodId}`;
-  const existing = await db.history.get(id);
-  const merged: HistoryEntry = {
-    ...existing,
-    ...entry,
-    id,
-    playbackPosition: entry.playbackPosition > 10 ? entry.playbackPosition : existing?.playbackPosition ?? 0,
-    duration: entry.duration || existing?.duration || 0,
-    timestamp: Date.now(),
-  };
-  await db.history.put(merged);
-  // 淘汰最旧记录
-  const count = await db.history.count();
-  if (count > MAX_HISTORY) {
-    const oldest = await db.history.orderBy('timestamp').limit(count - MAX_HISTORY).toArray();
-    await db.history.bulkDelete(oldest.map((o) => o.id));
-  }
+  await db.transaction('rw', db.history, async () => {
+    const existing = await db.history.get(id);
+    const sameEpisode = existing?.episodeIndex === entry.episodeIndex ? existing : undefined;
+    const hasProgress = entry.duration > 0 || entry.playbackPosition > 10;
+    await db.history.put({
+      ...existing,
+      ...entry,
+      id,
+      playbackPosition: hasProgress ? entry.playbackPosition : (sameEpisode?.playbackPosition ?? entry.playbackPosition),
+      duration: entry.duration || sameEpisode?.duration || 0,
+      timestamp: Date.now(),
+    });
+    const count = await db.history.count();
+    if (count > MAX_HISTORY) {
+      const oldest = await db.history.orderBy('timestamp').limit(count - MAX_HISTORY).primaryKeys();
+      await db.history.bulkDelete(oldest);
+    }
+  });
   notifyLocalDataChanged();
 }
 
 export async function updateHistoryProgress(
   sourceKey: string,
   vodId: string,
+  episodeIndex: number,
   position: number,
   duration: number
 ): Promise<void> {
   const id = `${sourceKey}_${vodId}`;
-  const existing = await db.history.get(id);
-  if (!existing) return;
-  if (Math.abs(existing.playbackPosition - position) < 2 && Math.abs(existing.duration - duration) < 2) return;
-  await db.history.update(id, {
-    playbackPosition: position,
-    duration,
-    timestamp: Date.now(),
+  const updated = await db.transaction('rw', db.history, async () => {
+    const existing = await db.history.get(id);
+    if (!existing || existing.episodeIndex !== episodeIndex) return false;
+    if (Math.abs(existing.playbackPosition - position) < 2 && Math.abs(existing.duration - duration) < 2) return false;
+    await db.history.update(id, {
+      playbackPosition: position,
+      duration,
+      timestamp: Date.now(),
+    });
+    return true;
   });
-  notifyLocalDataChanged();
+  if (updated) notifyLocalDataChanged();
 }
 
 export async function removeHistory(sourceKey: string, vodId: string): Promise<void> {
@@ -579,6 +613,7 @@ export async function addFavorite(entry: Omit<FavoriteEntry, 'id' | 'addedAt'>):
     // 收藏当下就拿得到集数，视为已完成一次更新检查
     latestEpisodes: entry.latestEpisodes ?? entry.totalEpisodes,
     hasUpdate: false,
+    firstNewEpisodeIndex: undefined,
     updateDetectedAt: undefined,
     lastCheckedAt: now,
     updatedAt: now,
@@ -599,29 +634,6 @@ export async function removeFavorite(sourceKey: string, vodId: string): Promise<
 
 export async function isFavorited(sourceKey: string, vodId: string): Promise<boolean> {
   return (await db.favorites.get(favoriteId(sourceKey, vodId))) !== undefined;
-}
-
-/** 收藏时同步一次定位信息（看到第几集），但不改变收藏顺序 */
-export async function updateFavoritePosition(
-  sourceKey: string,
-  vodId: string,
-  episodeIndex: number,
-  totalEpisodes: number
-): Promise<void> {
-  const id = favoriteId(sourceKey, vodId);
-  const existing = await db.favorites.get(id);
-  if (!existing) return;
-  const latest = Math.max(totalEpisodes, existing.latestEpisodes ?? 0);
-  // 看到最新一集即视为追平，清除「有更新」标记
-  const onLatest = latest > 0 && episodeIndex >= latest - 1;
-  if (existing.episodeIndex === episodeIndex && existing.totalEpisodes === totalEpisodes && !onLatest) return;
-  await db.favorites.update(id, {
-    episodeIndex,
-    totalEpisodes,
-    updatedAt: Date.now(),
-    ...(onLatest ? { hasUpdate: false, updateDetectedAt: undefined } : null),
-  });
-  notifyLocalDataChanged();
 }
 
 /** 一次追更检查的结果（供 UI 汇总提示） */
@@ -649,47 +661,66 @@ export async function applyFavoriteCheck(
   vodId: string,
   episodes: number,
   remarks?: string,
-  watchingIndex?: number
+  watchingIndex?: number,
+  expectedAddedAt?: number,
 ): Promise<FavoriteUpdateInfo | null> {
   const id = favoriteId(sourceKey, vodId);
-  const fav = await db.favorites.get(id);
-  if (!fav || episodes <= 0) return null;
-  const now = Date.now();
-  const prevKnown = Math.max(fav.latestEpisodes ?? 0, fav.totalEpisodes ?? 0, 0);
-  const grew = episodes > prevKnown;
-  const onLatest = watchingIndex !== undefined && watchingIndex >= episodes - 1;
-  let hasUpdate = fav.hasUpdate ?? false;
-  if (onLatest) hasUpdate = false;
-  else if (grew) hasUpdate = true;
-  const patch: Partial<FavoriteEntry> = {
-    latestEpisodes: Math.max(episodes, fav.latestEpisodes ?? 0),
-    latestRemarks: remarks || fav.latestRemarks,
-    lastCheckedAt: now,
-    updatedAt: now,
-    hasUpdate,
-  };
-  if (episodes > (fav.totalEpisodes ?? 0)) patch.totalEpisodes = episodes;
-  if (hasUpdate && !fav.hasUpdate) patch.updateDetectedAt = now;
-  if (!hasUpdate) patch.updateDetectedAt = undefined;
-  await db.favorites.update(id, patch);
-  notifyLocalDataChanged();
-  return { id, title: fav.title, sourceKey, vodId, previousEpisodes: prevKnown, latestEpisodes: episodes, grew, hasUpdate };
+  if (!Number.isSafeInteger(episodes) || episodes <= 0) return null;
+  const info = await db.transaction('rw', db.favorites, async () => {
+    const fav = await db.favorites.get(id);
+    if (!fav || (expectedAddedAt !== undefined && fav.addedAt !== expectedAddedAt)) return null;
+    const now = Date.now();
+    const prevKnown = Math.max(fav.latestEpisodes ?? 0, fav.totalEpisodes ?? 0, 0);
+    const latestEpisodes = Math.max(episodes, prevKnown);
+    const grew = prevKnown > 0 && episodes > prevKnown;
+    const watched = watchingIndex !== undefined && Number.isSafeInteger(watchingIndex)
+      && watchingIndex >= 0 && watchingIndex < episodes ? watchingIndex : undefined;
+    const caughtUp = watched === latestEpisodes - 1;
+    const hasUpdate = !caughtUp && (Boolean(fav.hasUpdate) || grew);
+
+    let firstNewEpisodeIndex: number | undefined;
+    if (hasUpdate) {
+      firstNewEpisodeIndex = fav.hasUpdate ? (fav.firstNewEpisodeIndex ?? Math.max(0, prevKnown - 1)) : prevKnown;
+      if (watched === firstNewEpisodeIndex) firstNewEpisodeIndex += 1;
+    }
+    await db.favorites.update(id, {
+      episodeIndex: watched ?? fav.episodeIndex,
+      totalEpisodes: latestEpisodes,
+      latestEpisodes,
+      latestRemarks: episodes >= prevKnown && remarks ? remarks : fav.latestRemarks,
+      lastCheckedAt: now,
+      updatedAt: Math.max(now, (fav.updatedAt ?? fav.addedAt) + 1),
+      hasUpdate,
+      firstNewEpisodeIndex,
+      updateDetectedAt: hasUpdate ? (fav.updateDetectedAt ?? now) : undefined,
+    });
+    return { id, title: fav.title, sourceKey, vodId, previousEpisodes: prevKnown, latestEpisodes, grew, hasUpdate };
+  });
+  if (info) notifyLocalDataChanged();
+  return info;
 }
 
-/** 用户手动「标为已看」：只清标记，不动集数 */
+/** 用户手动清除更新提醒，观看进度保留。 */
 export async function dismissFavoriteUpdate(sourceKey: string, vodId: string): Promise<void> {
   const id = favoriteId(sourceKey, vodId);
-  const fav = await db.favorites.get(id);
-  if (!fav) return;
-  await db.favorites.update(id, { hasUpdate: false, updateDetectedAt: undefined, updatedAt: Date.now() });
-  notifyLocalDataChanged();
+  const changed = await db.transaction('rw', db.favorites, async () => {
+    const fav = await db.favorites.get(id);
+    if (!fav?.hasUpdate) return false;
+    await db.favorites.update(id, {
+      hasUpdate: false, firstNewEpisodeIndex: undefined, updateDetectedAt: undefined,
+      updatedAt: Math.max(Date.now(), (fav.updatedAt ?? fav.addedAt) + 1),
+    });
+    return true;
+  });
+  if (changed) notifyLocalDataChanged();
 }
 
 /** 检查失败时只刷新 lastCheckedAt，避免源站临时不可达时每次进入页面都重试 */
-export async function markFavoriteChecked(id: string, checkedAt = Date.now()): Promise<void> {
-  const fav = await db.favorites.get(id);
-  if (!fav) return;
-  await db.favorites.update(id, { lastCheckedAt: checkedAt });
+export async function markFavoriteChecked(id: string, expectedAddedAt: number): Promise<void> {
+  await db.transaction('rw', db.favorites, async () => {
+    const fav = await db.favorites.get(id);
+    if (fav?.addedAt === expectedAddedAt) await db.favorites.update(id, { lastCheckedAt: Date.now() });
+  });
 }
 
 // —— 配置导入导出（兼容旧版 LibreTV-Settings JSON 结构的导出格式） ——

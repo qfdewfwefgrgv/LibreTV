@@ -33,6 +33,7 @@ export interface AesConf {
 export interface ParsedPlaylist {
   /** master 播放列表时非空（已按 preferredHeight 选档） */
   variants?: ParsedVariant[];
+  selectedVariant?: ParsedVariant;
   segments: ParsedSegment[];
   /** AES-128 解密参数；method=NONE 时为 undefined */
   aesConf?: AesConf;
@@ -102,6 +103,16 @@ export interface ParseOptions {
   stripLeadAd?: boolean;
   signal?: AbortSignal;
   variant?: Pick<ParsedVariant, 'height' | 'bandwidth'>;
+  preferAtMost?: boolean;
+}
+
+function pickDownloadVariant(variants: ParsedVariant[], height: number): ParsedVariant {
+  const eligible = variants.filter((variant) => variant.height <= height);
+  return eligible.length
+    ? eligible.reduce((best, variant) => variant.height > best.height ||
+      (variant.height === best.height && variant.bandwidth > best.bandwidth) ? variant : best)
+    : variants.reduce((best, variant) => variant.height < best.height ||
+      (variant.height === best.height && variant.bandwidth < best.bandwidth) ? variant : best);
 }
 
 /** 解析播放列表：master 递归选档，media 输出分片清单。fetch 失败 / 超限直接抛错由调用方降级 */
@@ -151,10 +162,12 @@ export async function parseM3u8Playlist(
     const selected = opts?.variant;
     const chosen = selected && depth === 0
       ? variants.find((variant) => variant.height === selected.height && variant.bandwidth === selected.bandwidth)
-      : pickVariant(variants, preferredHeight);
+      : opts?.preferAtMost && preferredHeight
+        ? pickDownloadVariant(variants, preferredHeight)
+        : pickVariant(variants, preferredHeight);
     if (!chosen) throw new Error('所选清晰度已不可用，请重新选择');
-    const inner = await parseM3u8Playlist(chosen.url, depth + 1, selected?.height ?? preferredHeight, opts);
-    return { ...inner, variants };
+    const inner = await parseM3u8Playlist(chosen.url, depth + 1, preferredHeight ?? selected?.height, opts);
+    return { ...inner, variants, selectedVariant: chosen };
   }
 
   // —— media：分片 / 时长 / AES / BYTERANGE ——

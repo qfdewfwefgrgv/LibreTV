@@ -38,6 +38,7 @@ describe('账号库', () => {
       .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
       .all() as { name: string }[];
     expect(tables.map((t) => t.name)).toEqual([
+      'diagnostic_reports',
       'scan_tickets',
       'user_emails',
       'user_oauth',

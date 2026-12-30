@@ -2,6 +2,8 @@
 
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, SessionUser, ManagedUser, AdminOverview } from './types';
 import type { SyncChange, SyncRow } from './sync-types';
+import { aggregateSearchOutcomes } from './search-results';
+import { recordApiDiagnostic } from './diagnostic-log';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -91,8 +93,12 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     res = await fetch(url, init);
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    if (init?.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) throw err;
+    recordApiDiagnostic('api-network', url);
     throw new ApiError('网络请求失败，请检查网络连接', 0);
+  }
+  if (res.status >= 500 || res.status === 429 || (res.status === 404 && url.startsWith('/api/detail?'))) {
+    recordApiDiagnostic('api-response', url, res.status);
   }
   throwForAuthStatus(res);
   if (!res.ok) {
@@ -103,11 +109,16 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     } catch { /* 忽略解析失败 */ }
     throw new ApiError(msg, res.status);
   }
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch (error) {
+    if (!init?.signal?.aborted) recordApiDiagnostic('api-json', url, res.status);
+    throw error;
+  }
 }
 
 export const api = {
-  status: () => request<AuthStatusResponse>('/api/status'),
+  status: () => request<AuthStatusResponse>('/api/status', { cache: 'no-store' }),
 
   /** 首页「我的影库」：本地点播源（LOCAL_LIBRARY_URL）的全部条目 */
   localList: () => request<{ list: SearchResultItem[]; unrecognized?: string[] }>('/api/local-list'),
@@ -164,16 +175,16 @@ export const api = {
 
   /** 申请站内扫码登录二维码 */
   createScan: (provider: 'wechat' | 'qq') =>
-    request<{ success: boolean; ticket: string; url: string; image: string }>('/api/auth/scan', {
+    request<{ success: boolean; ticket: string; pollSecret: string; url: string; image: string }>('/api/auth/scan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider }),
     }),
 
   /** 电脑端轮询扫码结果。confirmed 时响应里已经写好登录会话。 */
-  pollScan: (ticket: string) =>
+  pollScan: (ticket: string, pollSecret: string) =>
     request<{ success: boolean; status: 'pending' | 'confirmed' | 'expired'; user?: SessionUser }>(
-      `/api/auth/scan?ticket=${encodeURIComponent(ticket)}`
+      `/api/auth/scan?ticket=${encodeURIComponent(ticket)}&poll=${encodeURIComponent(pollSecret)}`
     ),
 
   /** 手机确认把当前账号交给电脑 */
@@ -242,17 +253,17 @@ export const api = {
   adminOverview: () => request<AdminOverview & { success: boolean }>('/api/admin/overview'),
 
   /** 当前会话身份 */
-  me: () => request<{ success: boolean; verified: boolean; user: SessionUser | null }>('/api/auth'),
+  me: () => request<{ success: boolean; verified: boolean; user: SessionUser | null }>('/api/auth', { cache: 'no-store' }),
 
   /** 账号云同步：拉取全部同步行（含删除墓碑） */
   syncPull: () => request<{ success: boolean; rows: SyncRow[] }>('/api/sync'),
 
   /** 账号云同步：提交本地全量快照，服务端 LWW 合并后返回合并结果 */
-  syncPush: (changes: SyncChange[]) =>
-    request<{ success: boolean; rows: SyncRow[]; error?: string }>('/api/sync', {
+  syncPush: (changes: SyncChange[], userId: string) =>
+    request<{ success: boolean; rows: SyncRow[]; bookmarkSync?: boolean; watchlistSync?: boolean; error?: string }>('/api/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ changes }),
+      body: JSON.stringify({ changes, userId }),
     }),
 
   /** 用户管理（仅管理员/开发者） */
@@ -456,19 +467,27 @@ async function searchStream(
     body: JSON.stringify({ wd, sources, filterAdult }),
     signal,
   });
-    throwForAuthStatus(res);
-    if (!res.ok || !res.body) throw new ApiError(`请求失败 (${res.status})`, res.status);
+  throwForAuthStatus(res);
+  if (!res.ok || !res.body) throw new ApiError(`请求失败 (${res.status})`, res.status);
 
-    // done 事件缺失（流被截断）时退化为空结果，不让整次搜索报错
-    let final: SearchResponse = { list: [], failures: [] };
+  const outcomes = new Map<string, SourceSearchOutcome>();
+  let final: SearchResponse | undefined;
+  try {
     await consumeNdjson<SearchStreamEvent>(res, (event) => {
-      if (event.type === 'source') {
+      if (event.type === 'source' && Array.isArray(event.list)) {
+        outcomes.set(event.sourceKey, event);
         onSource(event);
-      } else if (event.type === 'done') {
+      } else if (event.type === 'done' && Array.isArray(event.list) && Array.isArray(event.failures)) {
         final = { list: event.list, failures: event.failures };
       }
     });
-    return final;
+  } catch (error) {
+    if (signal?.aborted) throw error;
   }
+  signal?.throwIfAborted();
+  if (final) return final;
+  if (!outcomes.size) throw new ApiError('搜索连接中断，请重试', 502);
+  return { ...aggregateSearchOutcomes([...outcomes.values()], wd, filterAdult), incomplete: true };
+}
 
 export type { SearchResponse, SearchResultItem };

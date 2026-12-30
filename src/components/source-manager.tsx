@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { Drawer } from './drawer';
 import { useHideCornerActions } from './hide-corner';
 import { ConfirmDialog } from './confirm-dialog';
@@ -41,7 +42,7 @@ import { syncNow, useSyncStore } from '@/lib/cloud-sync';
  */
 
 type PrimaryTab = 'sources' | 'prefs' | 'data';
-type SecondaryTab = 'vod' | 'live' | 'subs' | 'playback' | 'image' | 'home' | 'io';
+type SecondaryTab = 'vod' | 'live' | 'subs' | 'playback' | 'image' | 'home' | 'io' | 'diagnostics';
 
 const PRIMARY_TABS: { id: PrimaryTab; label: string; icon: IconName }[] = [
   { id: 'sources', label: '源管理', icon: 'link' },
@@ -60,7 +61,7 @@ const SECONDARY_TABS: Record<PrimaryTab, { id: SecondaryTab; label: string }[]> 
     { id: 'image', label: '封面图加载' },
     { id: 'home', label: '首页与内容' },
   ],
-  data: [{ id: 'io', label: '配置导入导出' }],
+  data: [{ id: 'io', label: '配置导入导出' }, { id: 'diagnostics', label: '诊断日志' }],
 };
 
 const TAB_STORAGE_KEY = 'libretv-settings-tab';
@@ -140,6 +141,12 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
       {current === 'home' && <HomePanel />}
       {current === 'subs' && <SourceSubscriptions />}
       {current === 'io' && <ConfigIoPanel />}
+      {current === 'diagnostics' && (
+        <div className="space-y-3">
+          <SectionTitle title="诊断日志" hint="查看运行错误、管理自动上报并记录功能异常" />
+          <Link href="/diagnostics" className="btn-primary btn-sm" onClick={onClose}>打开诊断日志</Link>
+        </div>
+      )}
     </Drawer>
   );
 }
@@ -227,6 +234,7 @@ function VodSourcesPanel() {
   const [editing, setEditing] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<VodFilter>('all');
+  const [sortBySpeed, setSortBySpeed] = useState(false);
   const { tests, runTest } = useSourceTests();
   const { progress, probe, cancel, isProbing } = useSourceProbe();
 
@@ -235,7 +243,7 @@ function VodSourcesPanel() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return all.filter((s) => {
+    const list = all.filter((s) => {
       const fromSub = s.key.startsWith('sub_');
       // 已启用 = 勾选中且当前未被自动停用（即真正在参与搜索的源）
       if (filter === 'enabled' && !(store.selectedKeys.includes(s.key) && !isSourceDisabled(store, s.key))) return false;
@@ -246,7 +254,15 @@ function VodSourcesPanel() {
       if (!q) return true;
       return s.name.toLowerCase().includes(q) || s.url.toLowerCase().includes(q);
     });
-  }, [all, query, filter, store, envKeys]);
+    if (!sortBySpeed) return list;
+    const rankOf = (key: string): number => {
+      const h = store.sourceHealth[key];
+      if (!h) return 500_000;
+      if (!h.ok) return 1_000_000 + (h.ms ?? 99_999);
+      return h.ms ?? 50_000;
+    };
+    return [...list].sort((a, b) => rankOf(a.key) - rankOf(b.key));
+  }, [all, query, filter, sortBySpeed, store, envKeys]);
 
   const visibleKeys = filtered.map((s) => s.key);
   const allSelected = visibleKeys.length > 0 && visibleKeys.every((k) => store.selectedKeys.includes(k));
@@ -346,6 +362,17 @@ function VodSourcesPanel() {
                 disabled={filtered.length === 0}
               >
                 {isProbing ? '取消测活' : '批量测活'}
+              </button>
+              <button
+                className={cn(
+                  'btn-ghost btn-sm',
+                  sortBySpeed && '!border-accent/50 !text-accent !bg-accent/10'
+                )}
+                onClick={() => setSortBySpeed((v) => !v)}
+                disabled={filtered.length < 2}
+                title="按最近一次测活或搜索响应速度从快到慢排列"
+              >
+                {sortBySpeed ? '⚡ 已按最快排序' : '⚡ 按速度排序'}
               </button>
               {/* 查看「已停用」时提供一键恢复，省去逐个点击 */}
               {filter === 'disabled' && (

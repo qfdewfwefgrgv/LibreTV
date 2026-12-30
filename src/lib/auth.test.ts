@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
-import { SESSION_COOKIE, checkPassword, checkRateLimit, clearRateLimit, sessionFromCookieHeader, signSession, verifySession } from './auth';
+import { SESSION_COOKIE, checkPassword, checkRateLimit, clearRateLimit, sessionFromCookieHeader, sessionIdentityFromCookieHeader, signSession, signSessionFor, verifySession } from './auth';
 
 /**
  * 会话鉴权单测：HMAC 签名/校验、过期、防篡改、密码恒定时间比较、登录限流。
@@ -93,6 +93,17 @@ describe('sessionFromCookieHeader', () => {
     expect(sessionFromCookieHeader('')).toBe(false);
     expect(sessionFromCookieHeader(`other=1`)).toBe(false);
     expect(sessionFromCookieHeader(`${SESSION_COOKIE}=${token}x`)).toBe(false);
+  });
+
+  it('同名失效 Cookie 在前、有效 Cookie 在后时仍能识别有效会话', () => {
+    const { token } = signSessionFor({ sub: 'guest', username: '访客', role: 'guest' });
+    const header = `${SESSION_COOKIE}=stale.invalid; ${SESSION_COOKIE}=${token}`;
+    expect(sessionFromCookieHeader(header)).toBe(true);
+    expect(sessionIdentityFromCookieHeader(header)).toEqual({
+      sub: 'guest',
+      username: '访客',
+      role: 'guest',
+    });
   });
 });
 

@@ -3,12 +3,17 @@
  */
 
 export type QuestKind = '除害' | '寻物' | '护送' | '链式';
+export type QuestAction = 'fight' | 'explore' | 'gather' | 'mine' | 'dig' | 'brew' | 'forge' | 'deliver' | 'talk';
+
+type QuestItems = { names: readonly string[]; count: number };
 
 export type QuestStep = {
   id: string;
   hint: string;
   /** 完成该步需要的动作标记 */
-  action: 'fight' | 'explore' | 'deliver' | 'craft' | 'talk';
+  action: QuestAction;
+  requires?: QuestItems;
+  handover?: QuestItems;
 };
 
 export type QuestDef = {
@@ -39,9 +44,11 @@ export const QUEST_CHAINS: QuestDef[] = [
     tag: '寻宝',
     desc: '集齐三片藏宝图碎片 → 榕下挖宝 → 将一件紫装交还坊间老人。',
     steps: [
-      { id: 'collect', hint: '在行程中探索或接悬赏，集齐 3 片藏宝图碎片', action: 'explore' },
-      { id: 'dig', hint: '在福州使用「挖宝」掘出紫装', action: 'explore' },
-      { id: 'return', hint: '再次接取本任务，将任意一件紫装「交还」（消耗一件紫装换厚礼）', action: 'deliver' },
+      { id: 'collect', hint: '集齐 3 片藏宝图碎片后，在悬赏里交验残图', action: 'talk', requires: { names: ['藏宝图碎片'], count: 3 } },
+      { id: 'dig', hint: '在悬赏的场景探索里使用「挖宝」', action: 'dig' },
+      { id: 'return', hint: '交还一件未穿戴的紫装，可先到行囊卸下装备', action: 'deliver', handover: {
+        names: ['青冥剑', '支离', '摘音剑', '金刀', '非攻', '修罗刀', '乌缕衣', '紫金护手', '青云戒', '冰蚕手套'], count: 1,
+      } },
     ],
     reward: { exp: 120, silver: 80, contribution: 15, items: ['金创药', '金创药', '草药'] },
   },
@@ -56,9 +63,9 @@ export const QUEST_CHAINS: QuestDef[] = [
     difficulty: 40,
     desc: '探明雁荡黑旗虚实：先探路，再除护法哨卫，最后回报华山。',
     steps: [
-      { id: 'scout', hint: '在雁荡/华山一带探索一次', action: 'explore' },
+      { id: 'scout', hint: '在悬赏的场景探索里选择「打探」', action: 'explore' },
       { id: 'fight', hint: '击败魔教护法哨卫', action: 'fight' },
-      { id: 'report', hint: '再次接取以回报华山（发奖）', action: 'talk' },
+      { id: 'report', hint: '在悬赏里回报华山', action: 'talk' },
     ],
     reward: { exp: 180, silver: 120, contribution: 25, items: ['还魂草'] },
     nextQuestId: 'q-ember-letter',
@@ -72,9 +79,9 @@ export const QUEST_CHAINS: QuestDef[] = [
     tag: '余烬',
     desc: '核对殷无咎血书：寻物证 → 破庙问老者 → 交出物证。',
     steps: [
-      { id: 'find', hint: '探索获得「无名琴谱」或「藏宝图碎片」任一作为物证', action: 'explore' },
-      { id: 'ask', hint: '在破庙场景探索一次（触发问老者）', action: 'talk' },
-      { id: 'submit', hint: '再次接取提交物证', action: 'deliver' },
+      { id: 'find', hint: '带着「无名琴谱」或一片「藏宝图碎片」到悬赏交验', action: 'talk', requires: { names: ['无名琴谱', '藏宝图碎片'], count: 1 } },
+      { id: 'ask', hint: '在悬赏里向破庙老者求证', action: 'talk' },
+      { id: 'submit', hint: '向老者提交琴谱或一片藏宝图碎片', action: 'deliver', handover: { names: ['藏宝图碎片', '无名琴谱'], count: 1 } },
     ],
     reward: { exp: 200, silver: 100, contribution: 20, items: ['灵芝散'] },
   },
@@ -99,8 +106,8 @@ export const QUEST_CHAINS: QuestDef[] = [
     tag: '主线支线',
     desc: '药王谷缺草药炼忘忧散的引子，采满 5 株草药交还。',
     steps: [
-      { id: 'gather', hint: '通过探索/采药凑齐 5 株草药', action: 'explore' },
-      { id: 'deliver', hint: '再次接取交付草药', action: 'deliver' },
+      { id: 'gather', hint: '凑齐 5 株草药后，在悬赏里交验药材', action: 'talk', requires: { names: ['草药'], count: 5 } },
+      { id: 'deliver', hint: '交付 5 株草药', action: 'deliver', handover: { names: ['草药'], count: 5 } },
     ],
     reward: { exp: 70, silver: 40, contribution: 10, items: ['还魂草', '草药'] },
   },
@@ -121,6 +128,33 @@ export const QUEST_CHAINS: QuestDef[] = [
 /** 任务进度存档结构 */
 export type QuestProgress = Record<string, { step: number; done?: boolean }>;
 
+export function questStep(q: QuestDef, progress: QuestProgress): QuestStep | undefined {
+  return progress[q.id]?.done ? undefined : q.steps?.[progress[q.id]?.step ?? 0];
+}
+
+export function questBoardAction(q: QuestDef, progress: QuestProgress, tracked: boolean): string {
+  if (!q.steps) return q.kind === '寻物' ? '跑一趟' : '接取';
+  const step = questStep(q, progress);
+  if (!step) return '领取奖励';
+  if (step.action === 'fight') return '开始战斗';
+  if (step.action === 'deliver') return '交付';
+  if (step.action === 'talk') return step.requires ? '交验物品' : '对话';
+  if (!tracked) return '追踪';
+  return step.action === 'forge' || step.action === 'brew' ? '前往行囊' : '已追踪';
+}
+
+export function questItems(
+  required: QuestItems, inventory: readonly string[], equipped: readonly (string | null)[] = [],
+): string[] | null {
+  const remaining = [...inventory];
+  for (const item of equipped) {
+    const index = item ? remaining.indexOf(item) : -1;
+    if (index >= 0) remaining.splice(index, 1);
+  }
+  const picked = required.names.flatMap((name) => remaining.filter((item) => item === name)).slice(0, required.count);
+  return picked.length === required.count ? picked : null;
+}
+
 export function questStepHint(q: QuestDef, progress: QuestProgress): string {
   const steps = q.steps;
   if (!steps?.length) return q.desc;
@@ -134,7 +168,7 @@ export function questStepHint(q: QuestDef, progress: QuestProgress): string {
 export function advanceQuestStep(
   progress: QuestProgress,
   questId: string,
-  action: QuestStep['action'],
+  action: QuestAction,
   quests: QuestDef[],
 ): { progress: QuestProgress; completedId?: string; message?: string } {
   const q = quests.find((x) => x.id === questId);

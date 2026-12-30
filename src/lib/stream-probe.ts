@@ -45,7 +45,7 @@ async function loadPlaylist(
     try {
       const res = await fetch(cand, {
         signal,
-        credentials: 'omit',
+        credentials: isProxiedUri(cand) ? 'same-origin' : 'omit',
         headers: { Accept: '*/*' },
       });
       if (!res.ok) {
@@ -53,7 +53,13 @@ async function loadPlaylist(
         res.body?.cancel().catch(() => {});
         continue;
       }
+      const type = res.headers.get('content-type') ?? '';
+      if (/^(?:video\/|text\/html|application\/json)/i.test(type) && !/mpegurl/i.test(type)) {
+        void res.body?.cancel().catch(() => {});
+        throw new Error('响应不是播放列表');
+      }
       const text = await res.text();
+      if (!text.trimStart().startsWith('#EXTM3U')) throw new Error('响应不是播放列表');
       return { text, from: res.url || cand };
     } catch (err) {
       if (signal.aborted) throw err;
@@ -92,7 +98,7 @@ async function resolveSegmentUrls(url: string, signal: AbortSignal): Promise<str
 async function segmentTotalBytes(segUrl: string, signal: AbortSignal): Promise<number> {
   const res = await fetch(segUrl, {
     signal,
-    credentials: 'omit',
+    credentials: isProxiedUri(segUrl) ? 'same-origin' : 'omit',
     headers: { Range: 'bytes=0-0' },
   });
   try {
@@ -115,16 +121,27 @@ async function sampleThroughput(
   const start = Date.now();
   const res = await fetch(segUrl, {
     signal,
-    credentials: 'omit',
+    credentials: isProxiedUri(segUrl) ? 'same-origin' : 'omit',
     headers: { Range: `bytes=0-${SAMPLE_BYTES - 1}` },
   });
-  try {
-    if (!res.ok && res.status !== 206) throw new Error(`HTTP ${res.status}`);
-    const buf = await res.arrayBuffer();
-    return { bytes: buf.byteLength, ms: Math.max(Date.now() - start, 1) };
-  } finally {
-    res.body?.cancel().catch(() => {});
+  if (!res.ok || /^(?:text\/html|application\/json)/i.test(res.headers.get('content-type') ?? '')) {
+    void res.body?.cancel().catch(() => {});
+    throw new Error(`没有收到视频数据（HTTP ${res.status}）`);
   }
+  const reader = res.body?.getReader();
+  let bytes = 0;
+  if (reader) {
+    try {
+      while (bytes < SAMPLE_BYTES) {
+        const part = await reader.read();
+        if (part.done) break;
+        bytes += Math.min(part.value.byteLength, SAMPLE_BYTES - bytes);
+      }
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+  }
+  return { bytes, ms: Math.max(Date.now() - start, 1) };
 }
 
 /** 均匀取 SAMPLE_SEGMENTS 个分片下标（避开首片与末片） */
@@ -168,7 +185,8 @@ export async function probeStream(
   }, opts.budgetMs ?? BUDGET_MS);
 
   try {
-    const segs = await resolveSegmentUrls(url, ac.signal);
+    const isFile = /\.(mp4|m4v|webm|mov|mkv)(?:[?#]|$)/i.test(url);
+    const segs = isFile ? [url] : await resolveSegmentUrls(url, ac.signal);
     if (!segs.length) return fail('没有分片');
     const picks = pickIndices(segs.length).map((i) => segs[i]);
 
@@ -195,7 +213,7 @@ export async function probeStream(
     const avg = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 0;
     const sizeMB = avg > 0 ? Math.round((avg * segs.length) / (1024 * 1024)) : 0;
 
-    return { ok: true, kbps, sizeMB, segCount: segs.length };
+    return { ok: true, kbps, sizeMB, segCount: isFile ? 0 : segs.length };
   } catch (err) {
     if (opts.signal?.aborted) return fail('已取消');
     return fail(err instanceof Error ? err.message : '探测失败');

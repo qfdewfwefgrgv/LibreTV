@@ -123,6 +123,38 @@ describe('POST /api/search', () => {
     expect(lines[lines.length - 1].type).toBe('done');
   });
 
+  it('流式首批结果与最终结果使用同一成人内容过滤规则', async () => {
+    mockUpstream();
+    const res = await POST(makeRequest({ wd: '流式过滤测试', sources: [SOURCES[0]], filterAdult: true }, true));
+    const events = (await res.text()).trim().split('\n').map((line) => JSON.parse(line));
+    for (const event of events) {
+      expect(event.list.length).toBeGreaterThan(0);
+      expect(event.list.map((item: { vodId: string }) => item.vodId)).not.toContain('3');
+    }
+  });
+
+  it('片源恢复后，相同关键词的重试获取新结果', async () => {
+    let available = false;
+    vi.stubGlobal('fetch', vi.fn(async () => available
+      ? new Response(cmsList([{ vod_id: 1, vod_name: '恢复测试' }]))
+      : new Response('', { status: 500 })));
+    const body = { wd: '恢复测试', sources: [SOURCES[0]] };
+    expect((await (await POST(makeRequest(body))).json()).failures).toHaveLength(1);
+    available = true;
+    const second = await (await POST(makeRequest(body))).json();
+    expect(second.failures).toEqual([]);
+    expect(second.list[0]).toMatchObject({ name: '恢复测试' });
+  });
+
+  it('相同地址的不同片源配置各自返回正确的卡片标识', async () => {
+    mockUpstream();
+    const first = { wd: '缓存标识测试', sources: [SOURCES[0]] };
+    await POST(makeRequest(first));
+    const renamed = { ...SOURCES[0], key: 'renamed-a', name: '改名后的源' };
+    const second = await (await POST(makeRequest({ ...first, sources: [renamed] }))).json();
+    expect(second.list[0]).toMatchObject({ sourceKey: 'renamed-a', sourceName: '改名后的源' });
+  });
+
   it('免登录即可搜索：不带会话 Cookie 也能正常返回', async () => {
     mockUpstream();
     const noCookie = new Request('https://local.test/api/search', {

@@ -1,3 +1,6 @@
+import { DEEP_PRISON_BOSS } from './prison';
+import { FERRY_STORY_BOSS } from './story-ch6';
+
 /**
  * 技能 / 连招 / 敌人 AI / Boss 阶段
  */
@@ -111,6 +114,9 @@ export function bossPhaseLabel(name: string, phase: BossPhase): string | null {
   if (name === '魔教护法') {
     return phase === 2 ? '【阶段二】护法唤来魔焰护身' : '【阶段三】护法决死一搏';
   }
+  if (name === DEEP_PRISON_BOSS) {
+    return phase === 2 ? '【阶段二】封门客横刀贴地，准备换招。' : '【阶段三】封门客扯开铁闸，刀势随水声而起。';
+  }
   return phase === 2 ? `【阶段二】${name}开始认真了` : `【阶段三】${name}陷入狂怒`;
 }
 
@@ -132,7 +138,12 @@ export function pickEnemyAction(
   return 'attack';
 }
 
-export const BOSS_NAMES = new Set(['殷无咎', '黑塔', '魔教护法', '铁拳门主']);
+export const BOSS_NAMES = new Set(['殷无咎', '黑塔', '魔教护法', '铁拳门主', DEEP_PRISON_BOSS, FERRY_STORY_BOSS, '归潮客']);
+
+export function prisonBossAction(phase: BossPhase, announced: BossPhase, charged: boolean): EnemyAiAction | undefined {
+  if (charged) return 'rage';
+  if (phase > announced) return 'charge';
+}
 
 /** 阶段伤害倍率 */
 export function phasePowerMul(phase: BossPhase): number {

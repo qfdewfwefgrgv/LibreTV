@@ -9,9 +9,10 @@ import { Drawer } from './drawer';
 import { HistoryPanel } from './history-panel';
 import { Icon, type IconName } from './icon';
 import { requestShowDownloadManager } from './download-manager';
+import { requestShowClientDownload } from './client-download';
 import { SourceManagerDrawer } from './source-manager';
 import { useFavoriteUpdateCount } from '@/lib/favorite-updates';
-import { CarrierPhoneConfirmation, useCarrierLogin } from './carrier-phone-confirmation';
+import { useCarrierLogin } from './carrier-phone-confirmation';
 import { useToast } from './toast';
 
 /**
@@ -117,7 +118,7 @@ export function MobileNav() {
 function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { checked, verified, user, carrierAvailable, openLogin, logout } = useAuth();
   const { toast } = useToast();
-  const { start: startCarrierLogin, cancel: cancelCarrierLogin, prompt: carrierPrompt } = useCarrierLogin();
+  const { start: startCarrierLogin, cancel: cancelCarrierLogin } = useCarrierLogin();
   const [authorizing, setAuthorizing] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -215,6 +216,14 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
               }}
             />
           )}
+          <Row
+            icon="download"
+            label="下载客户端"
+            onClick={() => {
+              close();
+              requestShowClientDownload();
+            }}
+          />
           {verified && (
             <Row
               icon="film"
@@ -224,6 +233,7 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
               onClick={close}
             />
           )}
+          <Row icon="clock" label="我的记忆" href="/memory" onClick={close} />
           <Row
             icon="gear"
             label="设置"
@@ -232,6 +242,7 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
               setSettingsOpen(true);
             }}
           />
+          <Row icon="globe" label="世界地图" href="/map" onClick={close} />
           <Row icon="alert" label="关于" href="/about" onClick={close} />
         </div>
 
@@ -248,7 +259,6 @@ function MeDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
         )}
       </Drawer>
 
-      <CarrierPhoneConfirmation prompt={carrierPrompt} />
       <HistoryPanel open={historyOpen} onClose={() => setHistoryOpen(false)} />
       <SourceManagerDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </>

@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from './auth';
+import { requestShowClientDownload } from './client-download';
 import { Icon } from './icon';
 import { cn } from '@/lib/utils';
 
@@ -77,6 +78,33 @@ export function UserMenu() {
             <p className="text-sm text-content truncate">{name}</p>
             <p className="text-[11px] text-faint">{ROLE_LABEL[role] ?? role}</p>
           </div>
+          <Link
+            href="/downloads"
+            role="menuitem"
+            onClick={() => setOpen(false)}
+            className="block px-2 py-1.5 rounded-md text-sm text-muted hover:text-accent hover:bg-hover"
+          >
+            我的影库
+          </Link>
+          <Link
+            href="/memory"
+            role="menuitem"
+            onClick={() => setOpen(false)}
+            className="block px-2 py-1.5 rounded-md text-sm text-muted hover:text-accent hover:bg-hover"
+          >
+            我的记忆
+          </Link>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              requestShowClientDownload();
+            }}
+            className="w-full text-left px-2 py-1.5 rounded-md text-sm text-muted hover:text-accent hover:bg-hover"
+          >
+            下载客户端
+          </button>
           {isManager && (
             <>
               <Link

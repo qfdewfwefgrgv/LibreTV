@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
 import { cn } from '@/lib/utils';
+import { diagnosticReason, recordDiagnostic } from '@/lib/diagnostic-log';
 
 // —— Toast —— 替代旧版 3 秒/条串行队列，支持并行堆叠与自动过期；
 // 支持可选操作按钮（如「撤销」），用于轻量破坏性操作的即时回退。
@@ -61,6 +62,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const toast = useCallback(
     (message: string, type: ToastType = 'info', options?: ToastOptions) => {
+      if (type === 'error') recordDiagnostic('ui-error', { reason: diagnosticReason(new Error(message)) });
       const id = ++idRef.current;
       const duration = options?.duration ?? (options?.action ? 6000 : 3000);
       setItems((prev) => [...prev.slice(-3), { id, message, type, action: options?.action }]);

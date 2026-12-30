@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  * 江湖世界层：可自由行走的洛阳城（Canvas 2.5D 俯视）
  * - WASD / 方向键移动，手机端拖拽虚拟摇杆
  * - 建筑与城墙有碰撞，城门可出城（切换城市）
- * - 靠近 NPC 显示交互提示，点击/按 E 触发对应剧情节点
+ * - 靠近 NPC 可查看当前对话或对应悬赏
  */
 
 type Npc = {
@@ -25,6 +25,7 @@ type Npc = {
 };
 
 type Region = { key: string; name: string; x: number; y: number; w: number; h: number };
+type GatheringSpot = { id: string; x: number; y: number; kind: 'herb' | 'mine' | 'chest' };
 
 type Building = {
   x: number;
@@ -47,7 +48,7 @@ type City = {
   regions?: Region[];
   props?: { x: number; y: number; kind: 'tree' | 'lantern' | 'stall'; scale?: number }[];
   /** 可交互采集点：草药 / 矿脉 / 宝箱 */
-  spots?: { id: string; x: number; y: number; kind: 'herb' | 'mine' | 'chest' }[];
+  spots?: GatheringSpot[];
   water?: { x: number; y: number; w: number; h: number };
 };
 
@@ -164,20 +165,23 @@ export type WorldHud = {
 };
 
 export function WorldScene({
-  onEnterNode,
   onClose,
+  onViewQuest,
+  story,
   school,
   hud,
   npcQuests,
+  collectedSpots,
   onCollect,
 }: {
-  onEnterNode: (nodeId: string) => void;
   onClose: () => void;
+  onViewQuest: (questId: string) => void;
+  story: { id: string; title: string };
   school: 'quan' | 'jian' | 'dao';
   hud?: WorldHud;
   npcQuests?: Record<string, { title: string; done: boolean; active: boolean }>;
-  /** 采集回调：返回提示文案 */
-  onCollect?: (kind: 'herb' | 'mine' | 'chest') => string;
+  collectedSpots: string[];
+  onCollect: (kind: GatheringSpot['kind'], id: string) => string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
@@ -185,15 +189,14 @@ export function WorldScene({
   const playerRef = useRef({ x: 1000, y: 1000, vx: 0, vy: 0, face: 1 });
   const cameraRef = useRef({ x: 0, y: 0 });
   const nearRef = useRef<Npc | null>(null);
-  const nearSpotRef = useRef<{ id: string; x: number; y: number; kind: 'herb' | 'mine' | 'chest' } | null>(null);
+  const nearSpotRef = useRef<GatheringSpot | null>(null);
   const questsRef = useRef<Record<string, { title: string; done: boolean; active: boolean }>>({});
-  const [collected, setCollected] = useState<Record<string, boolean>>({});
+  const collectedRef = useRef(new Set(collectedSpots));
   const [toast, setToast] = useState('');
   const toastTimer = useRef<number | null>(null);
   useEffect(() => { questsRef.current = npcQuests ?? {}; }, [npcQuests]);
-  const collectedRef = useRef<Record<string, boolean>>({});
-  useEffect(() => { collectedRef.current = collected; }, [collected]);
   const [nearNpc, setNearNpc] = useState<Npc | null>(null);
+  const [nearSpot, setNearSpot] = useState<GatheringSpot | null>(null);
   const [cityKey, setCityKey] = useState('luoyang');
   const [entered, setEntered] = useState(false);
   const [regionName, setRegionName] = useState('');
@@ -236,39 +239,55 @@ export function WorldScene({
   const enterNpc = useCallback(
     (npc: Npc | null) => {
       if (!npc) return;
-      onEnterNode(npc.node);
-      onClose();
+      if (npc.node === story.id) onClose();
+      else if (WORLD_NPC_QUESTS[npc.id]) onViewQuest(WORLD_NPC_QUESTS[npc.id]);
     },
-    [onEnterNode, onClose]
+    [onViewQuest, onClose, story.id]
   );
+
+  const collect = useCallback(() => {
+    const spot = nearSpotRef.current;
+    if (!spot || collectedRef.current.has(spot.id)) return;
+    collectedRef.current.add(spot.id);
+    nearSpotRef.current = null;
+    setNearSpot(null);
+    setToast(onCollect(spot.kind, spot.id));
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(''), 2600);
+  }, [onCollect]);
+
+  useEffect(() => () => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      keysRef.current.add(e.key.toLowerCase());
-      if ((e.key === 'e' || e.key === 'E' || e.key === ' ') && nearRef.current) {
-        e.preventDefault();
-        enterNpc(nearRef.current);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
         return;
       }
-      if ((e.key === 'e' || e.key === 'E' || e.key === ' ') && nearSpotRef.current && onCollect) {
-        e.preventDefault();
-        const spot = nearSpotRef.current;
-        const msg = onCollect(spot.kind);
-        setCollected((prev) => ({ ...prev, [spot.id]: true }));
-        setToast(msg);
-        if (toastTimer.current) window.clearTimeout(toastTimer.current);
-        toastTimer.current = window.setTimeout(() => setToast(''), 2600);
-      }
-      if (e.key === 'Escape') onClose();
+      if (!entered) return;
+      const key = e.key.toLowerCase();
+      keysRef.current.add(key);
+      if (e.defaultPrevented || e.repeat || (key !== 'e' && key !== ' ')) return;
+      if (key === ' ' && e.target instanceof HTMLElement && e.target.closest('button')) return;
+      if (!nearRef.current && !nearSpotRef.current) return;
+      e.preventDefault();
+      if (nearRef.current) enterNpc(nearRef.current);
+      else collect();
     };
     const onKeyUp = (e: KeyboardEvent) => keysRef.current.delete(e.key.toLowerCase());
-    window.addEventListener('keydown', onKeyDown);
+    const onBlur = () => keysRef.current.clear();
+    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
-  }, [enterNpc, onClose]);
+  }, [collect, enterNpc, entered, onClose]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -349,18 +368,23 @@ export function WorldScene({
         setRegionName(rname);
       }
 
-      nearRef.current = best;
+      if (nearRef.current?.id !== best?.id) {
+        nearRef.current = best;
+        setNearNpc(best);
+      }
 
       // 最近的采集点
-      let bestSpot: { id: string; x: number; y: number; kind: 'herb' | 'mine' | 'chest' } | null = null;
+      let bestSpot: GatheringSpot | null = null;
       let bestSd = 78;
       for (const sp of city.spots ?? []) {
-        if (collectedRef.current[sp.id]) continue;
+        if (collectedRef.current.has(sp.id)) continue;
         const d = Math.hypot(p.x - sp.x, p.y - sp.y);
         if (d < bestSd) { bestSd = d; bestSpot = sp; }
       }
-      nearSpotRef.current = bestSpot;
-      setNearNpc((prev) => (prev?.id === best?.id ? prev : best));
+      if (nearSpotRef.current?.id !== bestSpot?.id) {
+        nearSpotRef.current = bestSpot;
+        setNearSpot(bestSpot);
+      }
 
       const vw = canvas.clientWidth;
       const vh = canvas.clientHeight;
@@ -724,7 +748,7 @@ export function WorldScene({
       }
       // 采集点
       for (const sp of city.spots ?? []) {
-        if (collected[sp.id]) continue;
+        if (collectedRef.current.has(sp.id)) continue;
         const isHerb = sp.kind === 'herb';
         const isMine = sp.kind === 'mine';
         const col = isHerb ? '#6fae5a' : isMine ? '#8b8f96' : '#d8b45a';
@@ -826,7 +850,7 @@ export function WorldScene({
               onClick={onClose}
               className="rounded-full border border-white/30 px-7 py-2.5 text-sm text-white/85 hover:bg-white/10"
             >
-              离开
+              继续主线
             </button>
           </div>
         </div>
@@ -845,9 +869,10 @@ export function WorldScene({
         <button
           type="button"
           onClick={onClose}
-          className="rounded-lg border border-white/25 px-3 py-1 text-xs text-white/85 hover:bg-white/10"
+          title={story.title}
+          className="shrink-0 rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-black"
         >
-          离开世界
+          继续主线
         </button>
       </div>
 
@@ -877,26 +902,36 @@ export function WorldScene({
           onPointerCancel={onPointerUp}
         />
         {/* 交互提示 */}
-        {nearNpc && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-24 flex justify-center px-4">
+        {(nearNpc || nearSpot) && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-16 flex flex-wrap justify-center gap-2 px-4">
+            {nearNpc && (
             <div className="pointer-events-auto flex items-center gap-3 rounded-xl border border-white/15 bg-black/80 px-3 py-2 backdrop-blur">
               <div>
                 <div className="text-[12px] font-semibold text-white/95">{nearNpc.name}</div>
-                <div className="text-[10px] text-white/55">{nearNpc.hint}</div>
+                <div className="text-[10px] text-white/55">
+                  {nearNpc.node === story.id ? story.title : npcQuests?.[nearNpc.id]?.title ?? nearNpc.hint}
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => enterNpc(nearNpc)}
                 className="rounded-lg bg-accent px-3 py-1.5 text-[11px] font-bold text-black"
               >
-                交谈 (E)
+                {nearNpc.node === story.id ? '继续对话' : '查看悬赏'}
               </button>
             </div>
+            )}
+            {nearSpot && (
+              <button type="button" onClick={collect}
+                className="pointer-events-auto rounded-xl border border-warning/40 bg-black/80 px-4 py-2.5 text-xs font-semibold text-warning">
+                {nearSpot.kind === 'herb' ? '采药' : nearSpot.kind === 'mine' ? '采矿' : '打开宝箱'}
+              </button>
+            )}
           </div>
         )}
         {/* 摇杆提示 */}
         <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded bg-black/50 px-2 py-1 text-[10px] text-white/45">
-          {toast || '拖动屏幕任意位置 = 走动 · 靠近草药/矿脉/宝箱按 E 采集'}
+          {toast || '拖动屏幕移动 · 靠近人物或采集点后点按钮'}
         </div>
       </div>
     </div>

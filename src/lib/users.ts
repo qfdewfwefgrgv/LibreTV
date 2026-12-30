@@ -55,9 +55,10 @@ function isUniqueConstraint(err: unknown, table: string): boolean {
   return err instanceof Error && err.message.includes('UNIQUE') && err.message.includes(table);
 }
 
-/** 内置开发者账号：不存在则创建（密码来自 DEV_PASSWORD） */
-export function ensureDeveloper(): StoredUser {
+/** 内置开发者账号：生产环境需显式配置 DEV_PASSWORD 才自动创建，避免使用默认弱口令 */
+export function ensureDeveloper(): StoredUser | null {
   const existing = getUserByUsername(DEV_USERNAME);
+  const configuredPassword = process.env.DEV_PASSWORD?.trim();
   if (existing) {
     if (existing.role !== 'developer') {
       updateUserRole(existing.id, 'developer');
@@ -65,8 +66,11 @@ export function ensureDeveloper(): StoredUser {
     }
     return existing;
   }
+  if (process.env.NODE_ENV === 'production' && !configuredPassword) {
+    return null;
+  }
   const salt = crypto.randomBytes(16).toString('hex');
-  const password = process.env.DEV_PASSWORD || 'libretv-dev';
+  const password = configuredPassword || 'libretv-dev';
   const user: StoredUser = {
     id: crypto.randomUUID(),
     username: DEV_USERNAME,
@@ -86,23 +90,23 @@ export function ensureDeveloper(): StoredUser {
 }
 
 /**
- * 内置管理员账号：默认账号 admin / 密码 admin。
- * 可用 ADMIN_USERNAME / ADMIN_PASSWORD 覆盖；显式配置密码时不覆盖已有密码。
- * 授予 developer 角色，拥有全部权限（用户管理、角色分配等）。
+ * 内置管理员账号：
+ * - 可用 ADMIN_USERNAME / ADMIN_PASSWORD 覆盖；
+ * - 生产环境未配置 ADMIN_PASSWORD 时绝不创建或把密码重置为弱口令 admin；
+ * - 非生产环境（本地开发/测试）未配置时默认 admin/admin 方便调试与单测。
  */
-export function ensureAdmin(): StoredUser {
+export function ensureAdmin(): StoredUser | null {
   const existing = getUserByUsername(ADMIN_USERNAME);
   const configuredPassword = process.env.ADMIN_PASSWORD?.trim();
-  const password = configuredPassword || 'admin';
+  const isProd = process.env.NODE_ENV === 'production';
   if (existing) {
     if (existing.role !== 'developer') {
       updateUserRole(existing.id, 'developer');
       existing.role = 'developer';
     }
-    // 未显式配置密码时，保证内置管理员始终是 admin/admin，
-    // 避免旧库里残留以前的默认密码导致用户进不去。
-    if (!configuredPassword) {
-      const expected = hashPassword(password, existing.salt);
+    // 仅在非生产环境且未显式配置 ADMIN_PASSWORD 时同步本地调试默认密码；生产环境绝不重置为弱口令
+    if (!isProd && !configuredPassword) {
+      const expected = hashPassword('admin', existing.salt);
       const a = Buffer.from(expected);
       const b = Buffer.from(existing.passwordHash);
       if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
@@ -112,6 +116,10 @@ export function ensureAdmin(): StoredUser {
     }
     return existing;
   }
+  if (isProd && !configuredPassword) {
+    return null;
+  }
+  const password = configuredPassword || 'admin';
   const salt = crypto.randomBytes(16).toString('hex');
   const user: StoredUser = {
     id: crypto.randomUUID(),

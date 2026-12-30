@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
+import { checkBucketRateLimit } from '@/lib/auth';
 import { getCache, setCache } from '@/lib/fetch-utils';
 import { withHostLimit } from '@/lib/host-gate';
 import { probeQuality } from '@/lib/quality-probe';
+import { clientIp, isCrossSiteWrite } from '@/lib/session-attach';
 import type { QualityProbeItem, QualityProbeResult } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -63,6 +65,12 @@ async function runWithConcurrency(
  * - `?stream=1` 以 NDJSON 逐条推送——展开来源面板时先到的先亮，不必等最慢的源。
  */
 export async function POST(req: Request) {
+  if (isCrossSiteWrite(req)) {
+    return NextResponse.json({ error: '拒绝跨站请求' }, { status: 403 });
+  }
+  if (!checkBucketRateLimit(`quality-probe:${clientIp(req)}`, 80, 10 * 60 * 1000)) {
+    return NextResponse.json({ error: '画质探测请求过于频繁，请稍后再试' }, { status: 429 });
+  }
   let body: QualityBody;
   try {
     body = (await req.json()) as QualityBody;

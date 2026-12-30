@@ -7,7 +7,8 @@ import type { SourceConfig, SearchResultItem } from '@/lib/types';
 import { buildWatchUrl, cn } from '@/lib/utils';
 import { formatProbeEta, formatProbeKbps, formatProbeSize, probeStream } from '@/lib/stream-probe';
 import { useAppStore, resolveSource } from '@/lib/store';
-import { useToast } from './toast';
+import { findSwitchEpisode, pickSwitchTitle } from '@/lib/source-switch';
+import { diagnosticReason, recordDiagnostic } from '@/lib/diagnostic-log';
 import { Icon } from './icon';
 import { SmartImage } from './smart-image';
 import { EmptyState, LoadingState } from './states';
@@ -30,6 +31,7 @@ interface Candidate {
   ms?: number;
   ok?: boolean;
   episodes?: number;
+  episode?: ReturnType<typeof findSwitchEpisode>;
   /** 实测并行吞吐 KB/s，0 = 没测出来 */
   kbps?: number;
   /** 该集预估体积 MB，0 = 源站不给 Content-Range */
@@ -39,22 +41,33 @@ interface Candidate {
 
 export function SwitchSourceModal({
   currentTitle,
+  currentYear,
   currentSourceKey,
   currentVodId,
   currentIndex,
+  currentEpisodeLabel,
+  getPosition,
   onClose,
 }: {
   currentTitle: string;
+  currentYear?: string;
   currentSourceKey: string;
   currentVodId: string;
   currentIndex: number;
+  currentEpisodeLabel?: string;
+  getPosition: () => number;
   onClose: () => void;
 }) {
-  const store = useAppStore();
+  const selectedKeys = useAppStore((s) => s.selectedKeys);
+  const customAPIs = useAppStore((s) => s.customAPIs);
+  const envSources = useAppStore((s) => s.envSources);
+  const yellowFilter = useAppStore((s) => s.yellowFilter);
+  const imageProxyMode = useAppStore((s) => s.imageProxyMode);
+  const customImageProxy = useAppStore((s) => s.customImageProxy);
   const router = useRouter();
-  const { toast } = useToast();
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [phase, setPhase] = useState<'searching' | 'testing' | 'done'>('searching');
+  const [searchError, setSearchError] = useState(false);
   /** 封面加载失败记录（按卡片 key）；失败后降级为占位图标，避免破图 */
   const [imgFailed, setImgFailed] = useState<Record<string, boolean>>({});
   const panelRef = useRef<HTMLDivElement>(null);
@@ -65,14 +78,14 @@ export function SwitchSourceModal({
   const sources = useMemo(() => {
     // selectedKeys 可能含历史残留的重复 key：按 key 去重，避免同源重复搜索/测速与 React key 撞车
     const seen = new Set<string>();
-    return store.selectedKeys
-      .map((key) => resolveSource(store, key))
+    return selectedKeys
+      .map((key) => resolveSource({ customAPIs, envSources }, key))
       .filter((s): s is SourceConfig => {
         if (!s || seen.has(s.key)) return false;
         seen.add(s.key);
         return true;
       });
-  }, [store]);
+  }, [selectedKeys, customAPIs, envSources]);
 
   useEffect(() => {
     // 弹窗打开期间锁定背景滚动；Esc 关闭（与其它弹窗一致）
@@ -99,47 +112,48 @@ export function SwitchSourceModal({
     (async () => {
       // 1) 并行搜索所有选中源
       setPhase('searching');
+      setCandidates([]);
+      setSearchError(false);
       try {
-        const { list } = await api.search(currentTitle, sources, store.yellowFilter, { signal: controller.signal });
+        const { list } = sources.length
+          ? await api.search(currentTitle, sources, yellowFilter, { signal: controller.signal })
+          : { list: [] };
         if (cancelled) return;
 
-        // 匹配口径：优先完全同名，其次名称以标题开头（兼容「小偷 HD」「小偷[电影解说]」这类修饰名）。
-        // 都没有则不展示该源——不再兜底取搜索第一条，避免把搜到的其他影片（如搜「小偷」
-        // 命中的《宝贝 小偷与大盗》）误当成换源目标。
-        const title = currentTitle.trim();
         const matched: Candidate[] = [];
         for (const s of sources) {
           const hits = list.filter((r) => r.sourceKey === s.key);
-          const exact =
-            hits.find((r) => (r.name || '').trim() === title) ??
-            hits.find((r) => (r.name || '').trim().startsWith(title));
+          const exact = s.key === currentSourceKey
+            ? hits.find((item) => item.vodId === currentVodId)
+            : pickSwitchTitle(currentTitle, currentYear, hits);
           if (exact) matched.push({ source: s, result: exact });
         }
 
         // 2) 并发实测：详情接口耗时 + 当前集的真实吞吐与体积
         setPhase('testing');
-        await Promise.all(
-          matched.map(async (c) => {
+        let cursor = 0;
+        const testNext = async () => {
+          while (!cancelled && cursor < matched.length) {
+            const c = matched[cursor++];
             const r = await api.detailSpeed(c.result.vodId, c.source, controller.signal);
             if (cancelled) return;
             c.ok = r.ok;
             c.ms = r.ms;
             c.episodes = r.detail?.episodes.length ?? 0;
+            c.episode = r.detail && findSwitchEpisode(r.detail, currentIndex, currentEpisodeLabel);
             // 先出一版结果，别让最慢的源把整个面板拖到全测完才可见
             setCandidates([...matched]);
 
-            const eps = r.detail?.episodes ?? [];
-            if (!r.ok || eps.length === 0) return;
-            const epUrl = eps[Math.min(currentIndex, eps.length - 1)];
-            if (!epUrl) return;
-            const p = await probeStream(epUrl, { signal: controller.signal });
+            if (!c.episode || c.source.key === currentSourceKey) continue;
+            const p = await probeStream(c.episode.url, { signal: controller.signal });
             if (cancelled) return;
             c.kbps = p.kbps;
             c.sizeMB = p.sizeMB;
             c.probeError = p.ok ? undefined : p.error;
             setCandidates([...matched]);
-          })
-        );
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, matched.length) }, testNext));
         if (cancelled) return;
         setCandidates(matched);
         setPhase('done');
@@ -147,7 +161,8 @@ export function SwitchSourceModal({
         // 主动中止不算失败，不提示
         const aborted = err instanceof DOMException && err.name === 'AbortError';
         if (!cancelled && !aborted) {
-          toast(err instanceof Error ? err.message : '换源搜索失败', 'error');
+          recordDiagnostic('source-switch-error', { feature: 'playback', reason: diagnosticReason(err) });
+          setSearchError(true);
           setPhase('done');
         }
       }
@@ -157,52 +172,31 @@ export function SwitchSourceModal({
       cancelled = true;
       controller.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentTitle, store.yellowFilter]);
+  }, [currentTitle, currentYear, currentSourceKey, currentVodId, currentIndex, currentEpisodeLabel, sources, yellowFilter]);
 
   const sorted = [...candidates].sort((a, b) => {
-    const aCurrent = a.source.key === currentSourceKey && String(a.result.vodId) === String(currentVodId);
-    const bCurrent = b.source.key === currentSourceKey && String(b.result.vodId) === String(currentVodId);
-    if (aCurrent !== bCurrent) return aCurrent ? -1 : 1;
-    // 主排序=实测吞吐（测不出的一律沉底），次排序=详情接口耗时
-    const kA = a.ok ? (a.kbps ?? -1) : -1;
-    const kB = b.ok ? (b.kbps ?? -1) : -1;
+    const kA = a.episode ? (a.kbps ?? 0) : -1;
+    const kB = b.episode ? (b.kbps ?? 0) : -1;
     if (kA !== kB) return kB - kA;
     const msA = a.ok ? a.ms ?? 99_999 : 99_999;
     const msB = b.ok ? b.ms ?? 99_999 : 99_999;
     return msA - msB;
   });
-  /** 测出吞吐的源里最快的那个（用来打「最快」标）
-   *  注意：不能在 sorted 上 find —— sorted 把当前源钉在第一位，
-   *  那样角标会永远落在当前源上，哪怕它其实最慢。 */
-  const bestKey = (() => {
-    let best = '';
-    let bestKbps = 0;
-    for (const c of candidates) {
-      const k = c.ok ? (c.kbps ?? 0) : 0;
-      if (k > bestKbps) {
-        bestKbps = k;
-        best = `${c.source.key}_${c.result.vodId}`;
-      }
-    }
-    return best;
-  })();
+  const best = sorted.find((c) => c.source.key !== currentSourceKey && c.episode && (c.kbps ?? 0) > 0);
 
   const switchTo = (c: Candidate) => {
-    if (!c.episodes) {
-      toast('该源无可用播放资源', 'warning');
-      return;
-    }
-    const targetIndex = currentIndex < c.episodes ? currentIndex : 0;
+    if (!c.episode || c.source.key === currentSourceKey) return;
+    const position = getPosition();
     onClose(); // 先关闭面板，避免路由参数变化后弹窗残留旧数据
     router.push(
       buildWatchUrl({
         sourceKey: c.source.key,
         vodId: c.result.vodId,
-        index: targetIndex,
-        title: c.result.name || currentTitle,
+        index: c.episode.index,
+        title: currentTitle,
         sourceUrl: c.source.url,
         detail: c.source.detail,
+        switchAt: Number.isFinite(position) && position >= 0 ? Math.round(position * 1000) / 1000 : undefined,
       })
     );
   };
@@ -232,7 +226,7 @@ export function SwitchSourceModal({
                 ? '正在搜索各资源...'
                 : phase === 'testing'
                   ? '正在测试各资源速率...'
-                  : `共 ${sorted.length} 个来源 · ${sorted.filter((c) => c.ok).length} 个可用`}
+                  : `${currentEpisodeLabel || `第 ${currentIndex + 1} 集`} · ${sorted.filter((c) => c.episode && c.source.key !== currentSourceKey).length} 条备选线路`}
             </p>
           </div>
           <button className="p-1.5 rounded-md text-muted hover:text-content hover:bg-hover" onClick={onClose} aria-label="关闭">
@@ -242,30 +236,35 @@ export function SwitchSourceModal({
           </button>
         </div>
 
-        {phase !== 'done' ? (
+        {phase !== 'done' && !sorted.length ? (
           <LoadingState label={phase === 'searching' ? '搜索各资源中...' : '测速中...'} />
         ) : sorted.length === 0 ? (
-          <EmptyState variant="plain" title="其他点播源未找到同名资源" />
+          <EmptyState variant="plain" title={searchError ? '暂时无法搜索备选线路' : '其他点播源未找到同名资源'} />
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {sorted.map((c) => {
-              const isCurrent = c.source.key === currentSourceKey && String(c.result.vodId) === String(currentVodId);
+              const isCurrent = c.source.key === currentSourceKey;
+              const canSwitch = !isCurrent && Boolean(c.episode);
+              const status = isCurrent ? '当前线路' : c.ok === undefined ? '检查中'
+                : !c.ok ? '详情失败' : !c.episode ? '缺少本集'
+                  : c.kbps === undefined ? '测速中' : c.kbps > 0 ? formatProbeKbps(c.kbps) : '未测通';
               const cardKey = `${c.source.key}_${c.result.vodId}`;
               const img = c.result.pic;
               const coverFailed = imgFailed[cardKey] ?? false;
               return (
                 <button
                   key={`${c.source.key}_${c.result.vodId}`}
-                  className={cn('text-left group relative rounded-lg overflow-hidden bg-card transition-transform', !isCurrent && 'hover:scale-[1.03] cursor-pointer', isCurrent && 'cursor-default')}
-                  onClick={() => !isCurrent && switchTo(c)}
-                  disabled={isCurrent}
+                  className={cn('text-left group relative rounded-lg overflow-hidden bg-card transition-transform', canSwitch && 'hover:scale-[1.03] cursor-pointer')}
+                  aria-label={`${c.source.name} · ${status}`}
+                  onClick={() => switchTo(c)}
+                  disabled={!canSwitch}
                 >
                   <div className="relative aspect-[2/3] bg-chip">
                     {img && !coverFailed ? (
                       <SmartImage
                         url={c.result.pic}
-                        mode={store.imageProxyMode}
-                        customProxy={store.customImageProxy}
+                        mode={imageProxyMode}
+                        customProxy={customImageProxy}
                         alt={c.result.name}
                         className="w-full h-full object-cover"
                         onExhausted={() => setImgFailed((prev) => ({ ...prev, [cardKey]: true }))}
@@ -300,14 +299,10 @@ export function SwitchSourceModal({
                       }
                     >
                       {/* 用 === undefined 判「还没测完」，不能用 falsy —— 否则 0/NaN 会永远显示测速中 */}
-                      {!c.ok
-                        ? '失败'
-                        : c.kbps === undefined
-                          ? '测速中'
-                          : formatProbeKbps(c.kbps)}
+                      {status}
                     </span>
-                    {bestKey === cardKey && (
-                      <span className="absolute top-1.5 left-1.5 tag bg-accent/90 text-on-accent">最快</span>
+                    {best === c && (
+                      <span className="absolute top-1.5 left-1.5 tag bg-accent/90 text-on-accent">推荐</span>
                     )}
                     {isCurrent && (
                       <span className="absolute inset-x-0 bottom-0 bg-accent/90 text-on-accent text-xs text-center py-1">当前播放</span>
